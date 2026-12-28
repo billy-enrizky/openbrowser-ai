@@ -60,7 +60,7 @@ The extension does not sell data, run advertising, or include third-party analyt
 
 ## 6. Privacy policy
 
-https://openbrowser.me/privacy
+https://openbrowser.me/privacy (source: `extension/privacy.html`)
 
 ## 7. Permission justifications
 
