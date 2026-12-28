@@ -371,12 +371,12 @@ def test_codex_profile_discovery_and_cascade_argv(tmp_path: Path) -> None:
             {
                 "models": [
                     {
-                        "slug": "rits/Amazon-FMR/Ergo",
-                        "display_name": "Ergo",
+                        "slug": "team/example-large",
+                        "display_name": "Example Large",
                         "supported_reasoning_levels": [{"effort": "high"}, {"effort": "max"}],
                     },
                     {
-                        "slug": "rits/zai-org/glm-5-3",
+                        "slug": "team/example-small",
                         "display_name": "GLM-5.3",
                         "supported_reasoning_levels": [{"effort": "medium"}, {"effort": "high"}],
                     },
@@ -387,16 +387,16 @@ def test_codex_profile_discovery_and_cascade_argv(tmp_path: Path) -> None:
     )
     (codex_dir / "config.toml").write_text(
         'model = "gpt-6.1-sol"\n'
-        'model_provider = "ica"\n'
+        'model_provider = "gateway"\n'
         'model_reasoning_effort = "low"\n\n'
-        "[model_providers.ica]\n"
-        'env_key = "CODEX_ICA_API_KEY"\n\n'
+        "[model_providers.gateway]\n"
+        'env_key = "CODEX_GATEWAY_API_KEY"\n\n'
         "[model_providers.litellm]\n"
         'env_key = "LITELLM_API_KEY"\n',
         encoding="utf-8",
     )
-    (codex_dir / "litellm-ergo.config.toml").write_text(
-        'model = "rits/Amazon-FMR/Ergo"\n'
+    (codex_dir / "litellm-team.config.toml").write_text(
+        'model = "team/example-large"\n'
         'model_provider = "litellm"\n'
         'model_reasoning_effort = "max"\n'
         f'model_catalog_json = "{litellm_catalog}"\n',
@@ -404,7 +404,7 @@ def test_codex_profile_discovery_and_cascade_argv(tmp_path: Path) -> None:
     )
     (fake_home / ".zshrc").write_text(
         'export LITELLM_API_KEY="sk-litellm-test-secret-0123456789"\n'
-        'export CODEX_ICA_API_KEY="sk-ica-test-secret-0123456789"\n',
+        'export CODEX_GATEWAY_API_KEY="sk-gateway-test-secret-0123456789"\n',
         encoding="utf-8",
     )
 
@@ -416,25 +416,25 @@ def test_codex_profile_discovery_and_cascade_argv(tmp_path: Path) -> None:
     codex = next(h for h in caps["harnesses"] if h["id"] == "codex")
     profiles = {p["id"]: p for p in codex["profiles"]}
     assert "default" in profiles
-    assert "litellm-ergo" in profiles
-    ergo = profiles["litellm-ergo"]
+    assert "litellm-team" in profiles
+    ergo = profiles["litellm-team"]
     assert ergo["model_provider"] == "litellm"
     assert ergo["env_key"] == "LITELLM_API_KEY"
     assert ergo["env_key_detected"] is True
-    assert ergo["default_model"] == "rits/Amazon-FMR/Ergo"
+    assert ergo["default_model"] == "team/example-large"
     assert ergo["default_effort"] == "max"
-    assert [m["id"] for m in ergo["models"]] == ["rits/Amazon-FMR/Ergo", "rits/zai-org/glm-5-3"]
+    assert [m["id"] for m in ergo["models"]] == ["team/example-large", "team/example-small"]
 
     built = registry.build_run_argv(
         "codex",
-        "rits/Amazon-FMR/Ergo",
+        "team/example-large",
         "max",
         "supervised",
         "say ok",
-        profile_id="litellm-ergo",
+        profile_id="litellm-team",
     )
-    assert built["argv"][1:4] == ["exec", "-p", "litellm-ergo"]
-    assert "-m" in built["argv"] and "rits/Amazon-FMR/Ergo" in built["argv"]
+    assert built["argv"][1:4] == ["exec", "-p", "litellm-team"]
+    assert "-m" in built["argv"] and "team/example-large" in built["argv"]
     assert "model_reasoning_effort=max" in built["argv"]
 
 

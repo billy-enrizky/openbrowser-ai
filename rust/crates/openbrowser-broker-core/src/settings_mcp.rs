@@ -1723,21 +1723,21 @@ mod tests {
         prefs
             .apply_patch(&serde_json::json!({
                 "default_harness": "codex",
-                "default_profile": "litellm-ergo",
-                "default_model": "rits/Amazon-FMR/Ergo",
+                "default_profile": "litellm-team",
+                "default_model": "team/example-large",
                 "default_effort": "max",
                 "fallback_model": "gpt-5.6-luna"
             }))
             .unwrap();
         assert_eq!(prefs.default_harness, "codex");
-        assert_eq!(prefs.default_profile.as_deref(), Some("litellm-ergo"));
-        assert_eq!(prefs.default_model.as_deref(), Some("rits/Amazon-FMR/Ergo"));
+        assert_eq!(prefs.default_profile.as_deref(), Some("litellm-team"));
+        assert_eq!(prefs.default_model.as_deref(), Some("team/example-large"));
         assert_eq!(prefs.default_effort.as_deref(), Some("max"));
         assert_eq!(prefs.fallback_model.as_deref(), Some("gpt-5.6-luna"));
         let serialized = serde_json::to_value(&prefs).unwrap();
         assert_eq!(
             serialized["default_profile"],
-            serde_json::json!("litellm-ergo")
+            serde_json::json!("litellm-team")
         );
         assert_eq!(
             serialized["fallback_model"],

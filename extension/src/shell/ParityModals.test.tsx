@@ -830,12 +830,12 @@ describe("Parity modals and workbench surfaces", () => {
           ],
         },
         {
-          id: "litellm-ergo",
-          name: "litellm-ergo",
-          default_model: "rits/Amazon-FMR/Ergo",
+          id: "litellm-team",
+          name: "litellm-team",
+          default_model: "team/example-large",
           default_effort: "max",
           models: [
-            { id: "rits/Amazon-FMR/Ergo", name: "Ergo", provider: "codex", efforts: [{ id: "high", name: "High" }, { id: "max", name: "Max" }], image_support: false },
+            { id: "team/example-large", name: "Example Large", provider: "codex", efforts: [{ id: "high", name: "High" }, { id: "max", name: "Max" }], image_support: false },
           ],
         },
       ],
@@ -901,28 +901,28 @@ describe("Parity modals and workbench surfaces", () => {
     const fallbackSelect = () => container.querySelector("[data-testid=threads-fallback-model-select]") as HTMLSelectElement;
 
     expect([...harnessSelect().options].map((item) => item.value)).toEqual(["codex", "claude-code"]);
-    expect([...profileSelect().options].map((item) => item.value)).toEqual(["", "default", "litellm-ergo"]);
+    expect([...profileSelect().options].map((item) => item.value)).toEqual(["", "default", "litellm-team"]);
     expect([...modelSelect().options].map((item) => item.value)).toEqual(["", "gpt-5-codex", "gpt-5-mini"]);
     expect([...effortSelect().options].map((item) => item.value)).toEqual(["", "high", "max"]);
     expect([...fallbackSelect().options].map((item) => item.value)).toEqual(["", "gpt-5-codex", "gpt-5-mini"]);
 
     await act(async () => {
-      setNativeValue(profileSelect(), "litellm-ergo");
+      setNativeValue(profileSelect(), "litellm-team");
     });
     await settle();
     expect(patchCalls[0]).toEqual({
-      default_profile: "litellm-ergo",
+      default_profile: "litellm-team",
       default_model: null,
       default_effort: null,
       fallback_model: null,
     });
-    expect([...modelSelect().options].map((item) => item.value)).toEqual(["", "rits/Amazon-FMR/Ergo"]);
+    expect([...modelSelect().options].map((item) => item.value)).toEqual(["", "team/example-large"]);
 
     await act(async () => {
-      setNativeValue(modelSelect(), "rits/Amazon-FMR/Ergo");
+      setNativeValue(modelSelect(), "team/example-large");
     });
     await settle();
-    expect(patchCalls[1]).toEqual({ default_model: "rits/Amazon-FMR/Ergo", default_effort: null });
+    expect(patchCalls[1]).toEqual({ default_model: "team/example-large", default_effort: null });
 
     await act(async () => {
       setNativeValue(effortSelect(), "high");
@@ -931,10 +931,10 @@ describe("Parity modals and workbench surfaces", () => {
     expect(patchCalls[2]).toEqual({ default_effort: "high" });
 
     await act(async () => {
-      setNativeValue(fallbackSelect(), "rits/Amazon-FMR/Ergo");
+      setNativeValue(fallbackSelect(), "team/example-large");
     });
     await settle();
-    expect(patchCalls[3]).toEqual({ fallback_model: "rits/Amazon-FMR/Ergo" });
+    expect(patchCalls[3]).toEqual({ fallback_model: "team/example-large" });
 
     await act(async () => {
       setNativeValue(harnessSelect(), "claude-code");

@@ -209,9 +209,9 @@ describe("Workspace views schema resilience", () => {
       profiles: [
         {
           id: "default",
-          name: "Default (ica)",
-          model_provider: "ica",
-          env_key: "CODEX_ICA_API_KEY",
+          name: "Default (gateway)",
+          model_provider: "gateway",
+          env_key: "CODEX_GATEWAY_API_KEY",
           env_key_detected: true,
           default_model: "gpt-6.1-sol",
           default_effort: "low",
@@ -221,23 +221,23 @@ describe("Workspace views schema resilience", () => {
           ],
         },
         {
-          id: "litellm-ergo",
-          name: "litellm-ergo",
+          id: "litellm-team",
+          name: "litellm-team",
           model_provider: "litellm",
           env_key: "LITELLM_API_KEY",
           env_key_detected: true,
-          default_model: "rits/Amazon-FMR/Ergo",
+          default_model: "team/example-large",
           default_effort: "max",
           is_default: false,
           models: [
-            { id: "rits/Amazon-FMR/Ergo", name: "Ergo", provider: "codex", efforts: [{ id: "high", name: "High" }, { id: "max", name: "Max" }], image_support: false },
-            { id: "rits/zai-org/glm-5-3", name: "GLM-5.3", provider: "codex", efforts: [{ id: "medium", name: "Medium" }], image_support: false },
+            { id: "team/example-large", name: "Example Large", provider: "codex", efforts: [{ id: "high", name: "High" }, { id: "max", name: "Max" }], image_support: false },
+            { id: "team/example-small", name: "GLM-5.3", provider: "codex", efforts: [{ id: "medium", name: "Medium" }], image_support: false },
           ],
         },
       ],
       models: [
         { id: "gpt-6.1-sol", name: "GPT-6.1 Sol", provider: "codex", efforts: [{ id: "low", name: "Low" }], image_support: false },
-        { id: "rits/Amazon-FMR/Ergo", name: "Ergo", provider: "codex", efforts: [{ id: "high", name: "High" }, { id: "max", name: "Max" }], image_support: false },
+        { id: "team/example-large", name: "Example Large", provider: "codex", efforts: [{ id: "high", name: "High" }, { id: "max", name: "Max" }], image_support: false },
       ],
       permission_modes: [
         { id: "supervised", name: "Read-only", terminal: "cli-read-only" },
@@ -252,15 +252,15 @@ describe("Workspace views schema resilience", () => {
     expect(defSel.model_id).toBe("gpt-6.1-sol");
     expect(defSel.effort_id).toBe("low");
 
-    const litellmSel = selectionForProfile(codex, "litellm-ergo", "full-access");
-    expect(litellmSel.profile_id).toBe("litellm-ergo");
-    expect(litellmSel.model_id).toBe("rits/Amazon-FMR/Ergo");
+    const litellmSel = selectionForProfile(codex, "litellm-team", "full-access");
+    expect(litellmSel.profile_id).toBe("litellm-team");
+    expect(litellmSel.model_id).toBe("team/example-large");
     expect(litellmSel.effort_id).toBe("max");
     expect(litellmSel.permission_mode).toBe("full-access");
 
-    expect(modelsForProfile(codex, "litellm-ergo").map((m) => m.id)).toEqual([
-      "rits/Amazon-FMR/Ergo",
-      "rits/zai-org/glm-5-3",
+    expect(modelsForProfile(codex, "litellm-team").map((m) => m.id)).toEqual([
+      "team/example-large",
+      "team/example-small",
     ]);
   });
 
