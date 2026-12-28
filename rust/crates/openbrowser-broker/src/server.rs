@@ -21,6 +21,8 @@ use crate::terminal::{
 };
 use crate::tls::TlsServerMaterial;
 use async_tungstenite::tokio::accept_hdr_async;
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use futures_util::StreamExt;
 use openbrowser_broker_core::capabilities::{
     atomic_switch_harness, atomic_switch_harness_with_profile, intersect_permission_mode,
@@ -178,7 +180,10 @@ impl BrokerState {
 
         let mut events = EventStore::open(config.data_dir.join("events.jsonl"), max_journal_bytes)?;
         crate::python_data::upgrade(&config.data_dir, &events)?;
-        let outbox = OutboxStore::rebuild(&events);
+        let mut outbox = OutboxStore::rebuild(&events);
+        if let Err(reason) = outbox.fail_interrupted(&mut events) {
+            eprintln!("interrupted actions stay marked as running: {reason}");
+        }
         let tab_audits = TabActionAuditLedger::rebuild(&events);
         let sessions = SessionStore::open(config.data_dir.join("sessions.json"))?;
         let secrets = default_secret_store(&config.data_dir)?;
@@ -237,7 +242,9 @@ impl BrokerState {
 
         let mut terminals = TerminalManager::open(config.data_dir.join("terminals.json"))?;
         let _ = terminals.reconcile()?;
-        cancel_unresolved_approvals(&mut events, &terminals)?;
+        if let Err(reason) = cancel_unresolved_approvals(&mut events, &terminals) {
+            eprintln!("old approval requests stay open: {reason}");
+        }
 
         let mut threads = ThreadAndQueueStore::open(&config.data_dir)?;
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -466,6 +473,47 @@ impl BrokerState {
             }
         }
         Ok(ev)
+    }
+
+    /// Records that an effect is about to happen. When this fails, it must not happen. Returns
+    /// the earlier result when the same effect already happened.
+    fn begin_effect(
+        &mut self,
+        effect_type: &str,
+        key: &str,
+        payload: Value,
+    ) -> Result<Option<Value>, (String, String)> {
+        let entry = self
+            .outbox
+            .next_start(effect_type, key, payload)
+            .map_err(|reason| ("retryable".to_string(), reason))?;
+        let Some(entry) = entry else {
+            return Ok(self.outbox.finished(key));
+        };
+        let event = self.emit_event("effect.started", entry).map_err(map_err)?;
+        self.outbox.apply(&event["payload"]);
+        Ok(None)
+    }
+
+    /// Records how an effect ended and passes its result on.
+    fn end_effect(
+        &mut self,
+        key: &str,
+        result: Result<Value, (String, String)>,
+    ) -> Result<Value, (String, String)> {
+        let (name, reason) = match &result {
+            Ok(_) => ("effect.succeeded", None),
+            Err((_, reason)) => ("effect.failed", Some(reason.as_str())),
+        };
+        let end = match (&result, reason) {
+            (Ok(value), _) => self.outbox.next_end(key, Ok(value)),
+            (Err(_), reason) => self.outbox.next_end(key, Err(reason.unwrap_or(""))),
+        };
+        if let Some(entry) = end {
+            let event = self.emit_event(name, entry).map_err(map_err)?;
+            self.outbox.apply(&event["payload"]);
+        }
+        result
     }
 
     pub fn host_payload(&self) -> Value {
@@ -4436,6 +4484,181 @@ async fn run_environment_prepare(
     Ok(receipt)
 }
 
+/// Starts an approved command and sends its output to the extension.
+async fn start_command(
+    state: &Arc<Mutex<BrokerState>>,
+    terminals: Arc<Mutex<TerminalManager>>,
+    request_id: &str,
+    hash: Option<&str>,
+) -> Result<Value, (String, String)> {
+    let approved = {
+        let mut tm = terminals.lock().await;
+        tm.consume_approved(request_id, hash).map_err(map_err)?
+    };
+    let terminal_id = new_id();
+    let launch = {
+        let s = state.lock().await;
+        Launch {
+            terminal_id: terminal_id.clone(),
+            request: approved,
+            redactor: s.redactor.clone(),
+            shell_env: Some(s.shell_env.clone()),
+            extra_env: BTreeMap::new(),
+            stdin: None,
+            format: Format::Text,
+        }
+    };
+    let on_output: OnOutput = {
+        let state = state.clone();
+        let sent = Arc::new(AtomicUsize::new(0));
+        Arc::new(move |chunk, _| {
+            // One endless command must not fill the journal, which would stop every
+            // later action. The end of the output is in the record of the command.
+            if sent.fetch_add(chunk.len(), Ordering::Relaxed) > MAX_LIVE_OUTPUT_BYTES {
+                return Box::pin(std::future::ready(Ok(())));
+            }
+            let state = state.clone();
+            let event = json!({"terminal_id": terminal_id, "chunk": chunk});
+            Box::pin(async move {
+                let mut s = state.lock().await;
+                s.emit_event("terminal.output", event).map(|_| ())
+            })
+        })
+    };
+    let on_exit: OnExit = {
+        let state = state.clone();
+        Arc::new(move |record| {
+            let state = state.clone();
+            Box::pin(async move {
+                let mut s = state.lock().await;
+                s.emit_event("terminal.exited", json!(record)).map(|_| ())
+            })
+        })
+    };
+    let rec = TerminalManager::start(terminals, launch, on_output, on_exit)
+        .await
+        .map_err(map_err)?;
+    let mut s = state.lock().await;
+    let _ = s.emit_event("terminal.started", serde_json::to_value(&rec).unwrap());
+    named_reply("terminal", &rec)
+}
+
+/// Asks the extension for a browser action. The journal knows about it before and after.
+async fn browser_action(
+    state: Arc<Mutex<BrokerState>>,
+    client_id: &str,
+    method: &str,
+    payload: Value,
+) -> Result<Value, (String, String)> {
+    let mut audit = json!({"method": method});
+    for key in ["tab_id", "window_id"] {
+        if let Some(value) = payload.get(key) {
+            audit[key] = value.clone();
+        }
+    }
+    let mut requested = audit.clone();
+    requested["operation_id"] = json!(new_id());
+    state
+        .lock()
+        .await
+        .emit_event("browser.action.requested", requested)
+        .map_err(map_err)?;
+    let result = request_browser_rpc(state.clone(), client_id, method, payload).await?;
+    let mut name = "browser.action";
+    match method {
+        "tabs.list" => {
+            let count = |key: &str| result[key].as_array().map_or(0, Vec::len);
+            name = "browser.tabs.listed";
+            audit = json!({"count": count("tabs"), "window_count": count("windows")});
+        }
+        "tab.read" => {
+            audit["title"] = result["title"].clone();
+            audit["url"] = result["url"].clone();
+        }
+        "tab.screenshot" => {
+            let encoded = result["base64"].as_str().unwrap_or("");
+            let picture = STANDARD.decode(encoded).unwrap_or_default();
+            audit["mime"] = result["mime"].clone();
+            audit["bytes"] = json!(picture.len());
+            audit["sha256"] = json!((!picture.is_empty()).then(|| sha256_hex(&picture)));
+        }
+        _ => {}
+    }
+    let mut s = state.lock().await;
+    s.emit_event(name, audit).map_err(map_err)?;
+    Ok(result)
+}
+
+/// Requests that only read, or that stop something. Every other request changes something, so it
+/// is refused while the journal cannot record it.
+const WORKS_WITHOUT_JOURNAL: &[&str] = &[
+    "ping",
+    "terminal.stop",
+    "run.stop",
+    "orchestrator.stop",
+    "sessions.revoke",
+    "capabilities.get",
+    "env.get",
+    "env.refresh",
+    "selection.resolve",
+    "auth.status",
+    "approval.list",
+    "terminal.list",
+    "events.since",
+    "audit.list",
+    "outbox.list",
+    "receipt.get",
+    "thread.list",
+    "thread.get",
+    "thread.search",
+    "thread.queue.list",
+    "run.get",
+    "run.list",
+    "project.list",
+    "project.environment",
+    "project.pick_folder",
+    "project.add_source.preview",
+    "project.files",
+    "project.read",
+    "project.diff",
+    "project.pull_request",
+    "git.status",
+    "git.pr.checks",
+    "links.list",
+    "issues.list",
+    "workflow_runs.list",
+    "checks.list",
+    "ports.list",
+    "notes.list",
+    "snapshots.list",
+    "artifacts.list",
+    "artifacts.inspect",
+    "artifacts.read",
+    "plugins.list",
+    "plugins.receipts",
+    "plugins.manifest_digest",
+    "boards.get",
+    "agent_sessions.list",
+    "agent_sessions.open",
+    "agent_sessions.get",
+    "agent_sessions.retention.get",
+    "settings.get",
+    "mcp.inspect",
+    "mcp.diff",
+    "remote.hosts.list",
+    "orchestrator.get",
+    "orchestrator.list",
+    "worker.list",
+    "skills.inventory",
+    "imports.discover",
+    "imports.status",
+    "imports.sessions",
+    "sessions.list",
+    "automation.list",
+    "connector.list",
+    "search.query",
+];
+
 async fn dispatch_rpc(
     state: Arc<Mutex<BrokerState>>,
     terminals: Arc<Mutex<TerminalManager>>,
@@ -4446,6 +4669,10 @@ async fn dispatch_rpc(
 ) -> Result<Value, (String, String)> {
     if !payload.is_object() {
         return Err(map_err("payload must be an object".into()));
+    }
+    if !WORKS_WITHOUT_JOURNAL.contains(&msg_type) {
+        let s = state.lock().await;
+        s.events.ensure_writable().map_err(map_err)?;
     }
     match msg_type {
         "ping" => Ok(json!({"pong": true, "ts": now_ms(), "engine": "openbrowser-broker-rust"})),
@@ -4766,56 +4993,17 @@ async fn dispatch_rpc(
         "terminal.start" => {
             let request_id = payload["request_id"].as_str().unwrap_or("");
             let hash = payload.get("command_hash").and_then(Value::as_str);
-            let approved = {
-                let mut tm = terminals.lock().await;
-                tm.consume_approved(request_id, hash).map_err(map_err)?
-            };
-            let terminal_id = new_id();
-            let launch = {
-                let s = state.lock().await;
-                Launch {
-                    terminal_id: terminal_id.clone(),
-                    request: approved,
-                    redactor: s.redactor.clone(),
-                    shell_env: Some(s.shell_env.clone()),
-                    extra_env: BTreeMap::new(),
-                    stdin: None,
-                    format: Format::Text,
-                }
-            };
-            let on_output: OnOutput = {
-                let state = state.clone();
-                let sent = Arc::new(AtomicUsize::new(0));
-                Arc::new(move |chunk, _| {
-                    // One endless command must not fill the journal, which would stop every
-                    // later action. The end of the output is in the record of the command.
-                    if sent.fetch_add(chunk.len(), Ordering::Relaxed) > MAX_LIVE_OUTPUT_BYTES {
-                        return Box::pin(std::future::ready(Ok(())));
-                    }
-                    let state = state.clone();
-                    let event = json!({"terminal_id": terminal_id, "chunk": chunk});
-                    Box::pin(async move {
-                        let mut s = state.lock().await;
-                        s.emit_event("terminal.output", event).map(|_| ())
-                    })
-                })
-            };
-            let on_exit: OnExit = {
-                let state = state.clone();
-                Arc::new(move |record| {
-                    let state = state.clone();
-                    Box::pin(async move {
-                        let mut s = state.lock().await;
-                        s.emit_event("terminal.exited", json!(record)).map(|_| ())
-                    })
-                })
-            };
-            let rec = TerminalManager::start(terminals, launch, on_output, on_exit)
+            let key = format!("terminal.start:{request_id}");
+            let intent = json!({"request_id": request_id});
+            let earlier = state
+                .lock()
                 .await
-                .map_err(map_err)?;
-            let mut s = state.lock().await;
-            let _ = s.emit_event("terminal.started", serde_json::to_value(&rec).unwrap());
-            named_reply("terminal", &rec)
+                .begin_effect("terminal.start", &key, intent)?;
+            if let Some(earlier) = earlier {
+                return Ok(earlier);
+            }
+            let started = start_command(&state, terminals, request_id, hash).await;
+            state.lock().await.end_effect(&key, started)
         }
         "terminal.stop" => {
             let terminal_id = payload["terminal_id"].as_str().unwrap_or("");
@@ -4855,11 +5043,11 @@ async fn dispatch_rpc(
             }
             Ok(json!({"record": row, "duplicate": duplicate}))
         }
-        "browser.tabs.list" => request_browser_rpc(state, client_id, "tabs.list", json!({})).await,
-        "browser.tab.focus" => request_browser_rpc(state, client_id, "tab.focus", payload).await,
-        "browser.tab.read" => request_browser_rpc(state, client_id, "tab.read", payload).await,
+        "browser.tabs.list" => browser_action(state, client_id, "tabs.list", json!({})).await,
+        "browser.tab.focus" => browser_action(state, client_id, "tab.focus", payload).await,
+        "browser.tab.read" => browser_action(state, client_id, "tab.read", payload).await,
         "browser.tab.screenshot" => {
-            request_browser_rpc(state, client_id, "tab.screenshot", payload).await
+            browser_action(state, client_id, "tab.screenshot", payload).await
         }
 
         // --- Events / Audit / Outbox / Receipt ---
@@ -4930,6 +5118,8 @@ async fn dispatch_rpc(
                 "chain_hash": s.events.chain_hash,
                 "outbox_sha256": s.outbox.sha256(),
                 "domain_sha256": s.domain.canonical_summary_sha(),
+                "journal_bytes": s.events.current_bytes,
+                "journal_quota_bytes": s.events.max_bytes,
                 "generated_at_ms": now_ms(),
             }))
         }
@@ -7449,41 +7639,52 @@ async fn dispatch_rpc(
             let s = state.lock().await;
             Ok(json!({"connectors": s.connectors.list(s.secrets.as_ref())}))
         }
-        "connector.configure" => match connectors::parse_configure(&payload).map_err(map_err)? {
-            ConfigureRequest::Webhook { url, secret } => {
-                let mut guard = state.lock().await;
-                let s = &mut *guard;
-                s.connectors
-                    .save_webhook(&url, secret.as_deref(), s.secrets.as_ref(), &mut s.redactor)
-                    .map_err(map_err)
+        "connector.configure" => {
+            let request = connectors::parse_configure(&payload).map_err(map_err)?;
+            let named = json!({"connector_id": payload["connector_id"]});
+            state
+                .lock()
+                .await
+                .emit_event("connector.configure_requested", named)
+                .map_err(map_err)?;
+            match request {
+                ConfigureRequest::Webhook { url, secret } => {
+                    let mut guard = state.lock().await;
+                    let s = &mut *guard;
+                    s.connectors
+                        .save_webhook(&url, secret.as_deref(), s.secrets.as_ref(), &mut s.redactor)
+                        .map_err(map_err)
+                }
+                ConfigureRequest::Key { id, key } => {
+                    let github_api = {
+                        let mut s = state.lock().await;
+                        s.redactor.add_secret(&key);
+                        s.connectors.github_api()
+                    };
+                    let verified = match connectors::check_key(&id, &key, &github_api)
+                        .await
+                        .map_err(map_err)?
+                    {
+                        KeyCheck::Verified => true,
+                        KeyCheck::NotChecked => false,
+                        KeyCheck::TryAgain(reason) => {
+                            return Ok(connectors::try_again_reply(&id, &reason));
+                        }
+                    };
+                    let mut guard = state.lock().await;
+                    let s = &mut *guard;
+                    s.connectors
+                        .save_api_key(&id, &key, verified, s.secrets.as_ref(), &mut s.redactor)
+                        .map_err(map_err)
+                }
             }
-            ConfigureRequest::Key { id, key } => {
-                let github_api = {
-                    let mut s = state.lock().await;
-                    s.redactor.add_secret(&key);
-                    s.connectors.github_api()
-                };
-                let verified = match connectors::check_key(&id, &key, &github_api)
-                    .await
-                    .map_err(map_err)?
-                {
-                    KeyCheck::Verified => true,
-                    KeyCheck::NotChecked => false,
-                    KeyCheck::TryAgain(reason) => {
-                        return Ok(connectors::try_again_reply(&id, &reason));
-                    }
-                };
-                let mut guard = state.lock().await;
-                let s = &mut *guard;
-                s.connectors
-                    .save_api_key(&id, &key, verified, s.secrets.as_ref(), &mut s.redactor)
-                    .map_err(map_err)
-            }
-        },
+        }
         "connector.clear" => {
             let id = payload["connector_id"].as_str().unwrap_or("").to_string();
             let mut guard = state.lock().await;
             let s = &mut *guard;
+            s.emit_event("connector.clear_requested", json!({"connector_id": id}))
+                .map_err(map_err)?;
             s.connectors.clear(&id, s.secrets.as_ref()).map_err(map_err)
         }
         "connector.test_webhook" => {
@@ -7494,22 +7695,22 @@ async fn dispatch_rpc(
                     "connector.test_webhook requires a caller-stable operation_id".into(),
                 ));
             }
-            let effect = format!("connector.test_webhook:{operation_id}");
+            let key = format!("connector.test_webhook:{operation_id}");
             let delivery = {
-                let s = state.lock().await;
-                if let Some(done) = s.projects.effect_lookup(&effect) {
-                    return Ok(done);
+                let mut s = state.lock().await;
+                let intent = json!({"connector_id": "webhooks", "operation_id": operation_id});
+                if let Some(earlier) = s.begin_effect("connector.test_webhook", &key, intent)? {
+                    return Ok(earlier);
                 }
-                s.connectors
-                    .webhook_delivery(s.secrets.as_ref())
-                    .map_err(map_err)?
+                s.connectors.webhook_delivery(s.secrets.as_ref())
             };
-            let result = connectors::deliver(delivery)
-                .await
-                .map_err(|message| ("retryable".to_string(), message))?;
-            let mut s = state.lock().await;
-            let _ = s.projects.effect_record(&effect, &result);
-            Ok(result)
+            let result = match delivery {
+                Ok(delivery) => connectors::deliver(delivery)
+                    .await
+                    .map_err(|message| ("retryable".to_string(), message)),
+                Err(message) => Err(map_err(message)),
+            };
+            state.lock().await.end_effect(&key, result)
         }
         "search.query" => {
             let s = state.lock().await;
