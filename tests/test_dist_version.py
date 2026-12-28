@@ -113,6 +113,7 @@ def test_lean_mcp_distribution_version_does_not_import_importlib_metadata():
     assert result.returncode == 0, result.stderr
     assert "metadata_imported False" in result.stdout
 
+
 def test_scan_prefers_the_first_matching_path_entry(tmp_path, monkeypatch):
     (tmp_path / "first").mkdir()
     (tmp_path / "second").mkdir()
