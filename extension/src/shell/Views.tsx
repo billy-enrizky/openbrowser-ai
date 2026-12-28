@@ -10,7 +10,6 @@ import {
   ChevronUp,
   CircleAlert,
   Clock3,
-  CornerUpRight,
   FileText,
   FolderGit2,
   FolderOpen,
@@ -31,10 +30,9 @@ import { Badge, Button, Card, CardHeader, EmptyState, Field, InlineMeta, Input, 
 import { ExternalLink } from "../components/ExternalLink";
 import { RichText } from "../components/RichText";
 import { isRichText } from "../lib/rich-text";
-import { activeProfileForHarness, defaultSelectionForHarness, MAX_ATTACHMENT_CONTENT_CHARS, modelsForProfile, profilesForHarness, selectionForProfile, usageBreakdown, userErrorMessage, type BrokerClient, type Capabilities, type Selection } from "../lib/protocol";
+import { activeProfileForHarness, defaultSelectionForHarness, GIT_NETWORK_TIMEOUT_MS, MAX_ATTACHMENT_CONTENT_CHARS, modelsForProfile, PICK_FOLDER_TIMEOUT_MS, profilesForHarness, selectionForProfile, usageBreakdown, userErrorMessage, type BrokerClient, type Capabilities, type Selection } from "../lib/protocol";
 import { useWorkspaceStore } from "../state/store";
 import { activeSubagents, isActiveSubagent, mergeSubagent, subagentStatusLabel } from "../lib/subagents";
-import { followupActionHint, followupActionLabel, followupModeFromPreferences, resolveFollowupMode, type FollowupMode } from "../lib/followup";
 import { eventLabel, type AgentRun, type Automation, type Connector, type ImportedHarness, type ImportedSession, type ImportStatus, type Project, type RunSubagent, type Worktree, type RunTool, type SkillInventory, type Thread, type ThreadMessage, type ThreadQueueState } from "../lib/workspace-types";
 import { SessionMessages } from "./SessionMessages";
 import { HostsSettings } from "./HostsSettings";
@@ -416,7 +414,6 @@ export function ThreadsView({
     [profileModels, selectedHarness, selection],
   );
   const canRun = Boolean(selectedHarness?.supports.agent_run);
-  const followupMode = followupModeFromPreferences(store.preferences);
   const subagentSurface = store.preferences.subagent_surface === "inline" ? "inline" : "side-panel";
   const [messages, setMessages] = useState<ThreadMessage[]>([]);
   const [draft, setDraft] = useState("");
@@ -1034,36 +1031,25 @@ export function ThreadsView({
     }
   };
 
-  const followUp = async (mode: FollowupMode) => {
+  const followUp = async () => {
     if (!thread || !draft.trim() || queuePausedWithPending) return;
     closeMentionPicker();
     const prompt = takeDraft();
     try {
-      if (mode === "queue") {
-        await broker.request("thread.queue.add", {
-          thread_id: thread.thread_id,
-          prompt,
-          harness_id: selection?.harness_id,
-          model_id: selection?.model_id,
-          effort_id: selection?.effort_id,
-          permission_mode: selection?.permission_mode ?? "supervised",
-        });
-        await refreshQueue();
-        onRefresh();
-        toast.success("Follow-up queued (FIFO)");
-      } else {
-        await broker.request("thread.queue.steer", {
-          thread_id: thread.thread_id,
-          instruction: prompt,
-          permission_mode: selection?.permission_mode ?? "supervised",
-        });
-        await refreshQueue();
-        onRefresh();
-        toast.success("Steer sent to active run");
-      }
+      await broker.request("thread.queue.add", {
+        thread_id: thread.thread_id,
+        prompt,
+        harness_id: selection?.harness_id,
+        model_id: selection?.model_id,
+        effort_id: selection?.effort_id,
+        permission_mode: selection?.permission_mode ?? "supervised",
+      });
+      await refreshQueue();
+      onRefresh();
+      toast.success("Follow-up queued (FIFO)");
     } catch (err) {
       returnDraft(prompt);
-      toast.error(userErrorMessage(err, mode === "queue" ? "Could not queue follow-up" : "Could not steer run"));
+      toast.error(userErrorMessage(err, "Could not queue follow-up"));
     }
   };
 
@@ -1370,7 +1356,7 @@ export function ThreadsView({
             <ChevronUp size={13} aria-hidden="true" />
           </button>
         ) : null}
-      {queueState && (queueState.queue.length > 0 || queueState.paused || queueState.steers.length > 0) ? (
+      {queueState && (queueState.queue.length > 0 || queueState.paused) ? (
         <section className="thread-queue-panel" data-testid="thread-queue-panel" data-paused={queueState.paused ? "true" : "false"} aria-label="Thread queue">
           <div className="thread-queue-head">
             <strong>Queue</strong>
@@ -1406,17 +1392,6 @@ export function ThreadsView({
                 </li>
               ))}
             </ol>
-          ) : null}
-          {queueState.steers.length > 0 ? (
-            <div className="thread-queue-steers">
-              <span className="thread-queue-steers-label">Steer records</span>
-              {queueState.steers.slice(-5).map((steer) => (
-                <p key={steer.steer_id} className="thread-queue-steer" data-testid="thread-steer-item">
-                  <span>{steer.instruction}</span>
-                  <span className="thread-queue-mode">{steer.effective_permission_mode}</span>
-                </p>
-              ))}
-            </div>
           ) : null}
         </section>
       ) : null}
@@ -1501,7 +1476,7 @@ export function ThreadsView({
             if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();
               if (activeRun) {
-                void followUp(resolveFollowupMode(followupMode, event.metaKey || event.ctrlKey));
+                void followUp();
               } else {
                 void submit();
               }
@@ -1604,15 +1579,15 @@ export function ThreadsView({
             {usageLabel(runDraft?.usage ?? {}) ? <span className="usage-chip" data-testid="composer-usage"><Wrench size={13} /> {usageLabel(runDraft?.usage ?? {})}</span> : null}
             {activeRun && draft.trim() ? (
               <Button
-                data-testid={followupMode === "queue" ? "queue-followup" : "steer-run"}
-                data-followup-mode={followupMode}
+                data-testid="queue-followup"
+                data-followup-mode="queue"
                 size="sm"
                 variant="secondary"
-                title={followupActionHint(followupMode)}
-                onClick={(event) => void followUp(resolveFollowupMode(followupMode, event.metaKey || event.ctrlKey))}
+                title="Queue this follow-up after the active run"
+                onClick={() => void followUp()}
               >
-                {followupMode === "queue" ? <ListPlus size={14} aria-hidden="true" /> : <CornerUpRight size={14} aria-hidden="true" />}
-                {followupActionLabel(followupMode)}
+                <ListPlus size={14} aria-hidden="true" />
+                Queue
               </Button>
             ) : null}
             {activeRun ? <Button data-testid="stop-run-composer" size="sm" variant="danger" onClick={() => void stopRun()} loading={stopping}><Square size={13} /> Stop</Button> : null}
@@ -1751,10 +1726,14 @@ export function ProjectsView({
     setPicking(true);
     setChooseError("");
     try {
-      const picked = await broker.request("project.pick_folder", {
-        initial_dir: projectInput.trim() || undefined,
-        prompt: "Choose a local project folder",
-      });
+      const picked = await broker.request(
+        "project.pick_folder",
+        {
+          initial_dir: projectInput.trim() || undefined,
+          prompt: "Choose a local project folder",
+        },
+        PICK_FOLDER_TIMEOUT_MS,
+      );
       if (picked?.cancelled || !picked?.path) return;
       const pickedPath = String(picked.path);
       setProjectInput(pickedPath);
@@ -1804,12 +1783,16 @@ export function ProjectsView({
         kind === "git_url" || kind === "github_repo"
           ? trimmed
           : String(resolved?.resolved_path ?? trimmed);
-      const committed = await broker.request("project.add_source.commit", {
+      const commitPayload = {
         source_kind: kind,
         target: commitTarget,
         name: typeof resolved?.name === "string" ? resolved.name : undefined,
         confirmed: true,
-      });
+      };
+      const committed =
+        kind === "git_url" || kind === "github_repo"
+          ? await broker.request("project.add_source.commit", commitPayload, GIT_NETWORK_TIMEOUT_MS)
+          : await broker.request("project.add_source.commit", commitPayload);
       await load();
       const added = committed?.project as Project | undefined;
       toast.success(resolved?.will_create ? `Created ${added?.name ?? "project"}` : `Opened ${added?.name ?? "project"}`);

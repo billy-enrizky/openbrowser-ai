@@ -53,6 +53,22 @@ async fn run(
     terminals: &Arc<Mutex<TerminalManager>>,
     automation_id: &str,
 ) {
+    // An unanswered prompt must not pile up run after run and fill every approval slot.
+    let waiting = {
+        let tm = terminals.lock().await;
+        tm.approvals.values().any(|request| {
+            request.status == "pending"
+                && request
+                    .provenance
+                    .get("automation_id")
+                    .and_then(Value::as_str)
+                    == Some(automation_id)
+        })
+    };
+    if waiting {
+        update(state, automation_id, json!({})).await;
+        return;
+    }
     let started = now_ms();
     // The next time is saved before anything happens, so a crash cannot repeat this run.
     let changes = json!({

@@ -948,7 +948,7 @@ def test_source_manifest_separates_harness_and_application_content(monkeypatch, 
     assert first["harness_digest"] == second["harness_digest"]
     assert first["expected_app_digest"] != second["expected_app_digest"]
     assert first["source_digest"] != second["source_digest"]
-    assert first["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 16
+    assert first["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 17
     assert first["configuration_digest"] == second["configuration_digest"]
     assert any("effective UID" in item and "Known ancestry" in item for item in first["limitations"])
 
@@ -2883,7 +2883,7 @@ def test_sampler_skips_cmdline_for_non_browser_processes():
     result = sampler.result()
     assert calls == []
     assert result["fatal_read_errors"] == 0
-    assert result["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 16
+    assert result["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 17
 
 
 def test_sampler_skips_cmdline_for_helper_and_crashpad():
@@ -3190,6 +3190,112 @@ def test_sampler_child_identity_failure_keeps_sentinel_unknown():
     assert detail["resolution_error_type"] == "ValueError"
 
 
+def test_child_identity_value_error_with_gone_child_is_an_expected_exit_race():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    root.descendants = [child]
+    processes = {10: root, 20: child}
+
+    def vanished():
+        processes.pop(20, None)
+        raise ValueError("could not convert string to float: b''")
+
+    child.create_time = vanished
+    sampler = fake_sampler(module, processes)
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 0
+    assert result["expected_exit_races"] == 1
+    assert result["unverified_processes"] == 0
+    assert result["cleanup_unverified_processes"] == 0
+    detail = result["read_error_details"][0]
+    assert detail["operation"] == "child_identity"
+    assert detail["pid"] == 20
+    assert detail["resolution"] == "gone"
+    assert detail["resolution_source"] == "identity_fence"
+    assert detail["resolution_probe"]["stage"] == "identity"
+    assert detail["resolution_probe"]["running"] is False
+    assert (20, -1.0) not in sampler._child_identity_unverified
+    assert (20, 2.0) not in sampler._known
+
+
+def test_child_identity_value_error_with_zombie_child_resolves_zombie():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    child.state = "zombie"
+    root.descendants = [child]
+    calls = {"count": 0}
+
+    def first_read_fails():
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise ValueError("partial /proc stat read")
+        return 2.0
+
+    child.create_time = first_read_fails
+    sampler = fake_sampler(module, {10: root, 20: child})
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 0
+    assert result["expected_exit_races"] == 1
+    detail = result["read_error_details"][0]
+    assert detail["operation"] == "child_identity"
+    assert detail["resolution"] == "zombie"
+    assert (20, -1.0) not in sampler._child_identity_unverified
+
+
+def test_child_identity_value_error_with_live_child_probe_latches():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    root.descendants = [child]
+    calls = {"count": 0}
+
+    def first_read_fails():
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise ValueError("partial /proc stat read")
+        return 2.0
+
+    child.create_time = first_read_fails
+    sampler = fake_sampler(module, {10: root, 20: child})
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["expected_exit_races"] == 0
+    detail = result["read_error_details"][0]
+    assert detail["operation"] == "child_identity"
+    assert detail["resolution"] == "unknown"
+    assert (20, -1.0) in sampler._child_identity_unverified
+
+
+def test_child_identity_value_error_with_inconclusive_probe_latches():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    root.descendants = [child]
+    child.create_time = lambda: (_ for _ in ()).throw(ValueError("partial /proc stat read"))
+    sampler = fake_sampler(module, {10: root, 20: child})
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["fatal_read_errors"] == 1
+    assert result["expected_exit_races"] == 0
+    detail = result["read_error_details"][0]
+    assert detail["operation"] == "child_identity"
+    assert detail["resolution"] == "unknown"
+    assert (20, -1.0) in sampler._child_identity_unverified
+
+
 def test_browser_cmdline_failure_is_fatal_and_unverified():
     module = resource_module()
     root = FakeProcess(10, 1.0)
@@ -3363,7 +3469,7 @@ def test_lane_writes_strict_terminal_metadata(monkeypatch, tmp_path):
     raw = [json.loads(line) for line in output.read_text().splitlines()]
 
     assert raw[0]["expected_observations"] == 4
-    assert raw[-1]["sampler_method_version"] == 16
+    assert raw[-1]["sampler_method_version"] == 17
     assert raw[-1]["expected_observations"] == 4
     assert raw[-1]["observations"] == 4
     assert raw[-1]["valid"] is True
@@ -4013,8 +4119,8 @@ def test_sampler7_end_gone_records_effective_disposition(monkeypatch):
     sampler.record_discovery_end_fences()
 
     result = sampler.result()
-    assert module.SAMPLER_METHOD_VERSION == 16
-    assert result["sampler_method_version"] == 16
+    assert module.SAMPLER_METHOD_VERSION == 17
+    assert result["sampler_method_version"] == 17
     assert result["raw_fatal_read_errors"] == 1
     assert result["fatal_read_errors"] == 0
     assert result["fatal_read_identities"] == []
@@ -8817,3 +8923,230 @@ def test_service_invalid_create_time_with_false_running_is_conflict(tmp_path):
         item["pid"] == 50 and item["reason"] == "service_identity_conflict"
         for item in result["cleanup_uncertain_identities"]
     )
+
+
+def test_observation_integrity_ok_accepts_task_failure_without_browser():
+    module = resource_module()
+    resources = valid_resource_observation(module, observed_child_processes=0, observed_browser_during_native_run=0)
+    cleanup = {"verified": True}
+
+    assert module.observation_integrity_ok(resources, cleanup) is True
+    assert module.observation_ok(resources, cleanup) is False
+    assert module.observation_integrity_ok({**resources, "fatal_read_errors": 1}, cleanup) is False
+    assert module.observation_integrity_ok({**resources, "unverified_processes": 1}, cleanup) is False
+    assert module.observation_integrity_ok(resources, {"verified": False}) is False
+
+
+def test_observation_valid_separates_task_failure_from_supervision_failure():
+    module = resource_module()
+    resources = valid_resource_observation(module, observed_child_processes=0, observed_browser_during_native_run=0)
+    cleanup = {"verified": True}
+    record = {"ok": False, "error": "comparator has no tab control"}
+    kwargs = {"worker_record_read": True, "supervision_failed": False, "resources": resources, "cleanup": cleanup}
+
+    assert module.observation_valid(record, **kwargs) is True
+    assert module.observation_valid(record, **{**kwargs, "worker_record_read": False}) is False
+    assert module.observation_valid(record, **{**kwargs, "supervision_failed": True}) is False
+    assert module.observation_valid({**record, "unavailable": True}, **kwargs) is False
+    assert module.observation_valid({**record, "error": "adapter crashed: boom"}, **kwargs) is False
+    assert module.observation_valid(record, **{**kwargs, "resources": {**resources, "fatal_read_errors": 1}}) is False
+    assert module.observation_valid(record, **{**kwargs, "cleanup": {"verified": False}}) is False
+    assert module.observation_valid({"ok": True, "error": None}, **kwargs) is True
+
+
+def _lane_records(monkeypatch, module, tmp_path, record):
+    monkeypatch.setattr(module, "source_manifest", lambda: {"source_digest": "stable"})
+    monkeypatch.setattr(
+        module,
+        "binding_snapshot",
+        lambda arms: {"verified": True, "entry_sha256": "entry", "actual_app_digest": "a", "expected_app_digest": "a"},
+    )
+    monkeypatch.setattr(module, "arm_versions", lambda arms: {})
+
+    def run_sample(task, arm, sample, **kwargs):
+        return {
+            "task": task,
+            "arm": arm,
+            "sample": sample,
+            "resources": {"peak_tree_rss_bytes": 100},
+            "cleanup": {"verified": True, "remaining": [], "unverified_processes": 0, "errors": []},
+            "worker_timed_out": False,
+            **record,
+        }
+
+    monkeypatch.setattr(module, "run_sample", run_sample)
+    output = tmp_path / "lane.jsonl"
+    records = module.run_lane(["a"], ["tabs"], 1, output, workdir=tmp_path / "runs", interval=0.02, worker_timeout=1)
+    raw = [json.loads(line) for line in output.read_text().splitlines()]
+    return records, raw[-1]
+
+
+def test_lane_accepts_an_observed_task_failure_without_invalidating(monkeypatch, tmp_path):
+    module = resource_module()
+    records, terminal = _lane_records(
+        monkeypatch,
+        module,
+        tmp_path,
+        {"ok": False, "resource_ok": False, "observation_valid": True, "error": "comparator has no tab control"},
+    )
+
+    assert terminal["valid"] is True
+    assert terminal["failures"] == 0
+    assert terminal["observation_failures"] == 0
+    assert terminal["task_failures"] == 1
+    assert terminal["ok_implies_comparable"] is True
+    assert terminal["cleanup_verified"] is True
+    assert records[0]["observation_valid"] is True
+
+
+def test_lane_rejects_an_observation_invalid_task_failure(monkeypatch, tmp_path):
+    module = resource_module()
+    _records, terminal = _lane_records(
+        monkeypatch,
+        module,
+        tmp_path,
+        {"ok": False, "resource_ok": False, "observation_valid": False, "error": "adapter crashed: boom"},
+    )
+
+    assert terminal["valid"] is False
+    assert terminal["failures"] == 1
+    assert terminal["observation_failures"] == 1
+    assert terminal["task_failures"] == 0
+
+
+def test_lane_rejects_a_success_without_comparable_resources(monkeypatch, tmp_path):
+    module = resource_module()
+    _records, terminal = _lane_records(
+        monkeypatch,
+        module,
+        tmp_path,
+        {"ok": True, "resource_ok": False, "observation_valid": True, "error": None},
+    )
+
+    assert terminal["valid"] is False
+    assert terminal["failures"] == 0
+    assert terminal["task_failures"] == 0
+    assert terminal["ok_implies_comparable"] is False
+
+
+def test_lane_rejects_a_record_without_the_observation_flag_or_success(monkeypatch, tmp_path):
+    module = resource_module()
+    _records, terminal = _lane_records(monkeypatch, module, tmp_path, {"ok": True, "resource_ok": True, "error": None})
+    assert terminal["valid"] is True
+    assert terminal["task_failures"] == 0
+
+    _records, failed = _lane_records(
+        monkeypatch,
+        module,
+        tmp_path / "no-flag",
+        {"ok": False, "resource_ok": False, "error": "legacy failure"},
+    )
+    assert failed["valid"] is False
+    assert failed["failures"] == 1
+
+
+def test_lane_warmup_task_failure_is_a_result_not_an_observation_failure(monkeypatch, tmp_path):
+    module = resource_module()
+    monkeypatch.setattr(module, "source_manifest", lambda: {"source_digest": "stable"})
+    monkeypatch.setattr(
+        module,
+        "binding_snapshot",
+        lambda arms: {"verified": True, "entry_sha256": "entry", "actual_app_digest": "a", "expected_app_digest": "a"},
+    )
+    monkeypatch.setattr(module, "arm_versions", lambda arms: {})
+
+    def run_sample(task, arm, sample, **kwargs):
+        if sample >= 1000:
+            return {
+                "task": task,
+                "arm": arm,
+                "sample": sample,
+                "ok": False,
+                "resource_ok": False,
+                "observation_valid": True,
+                "error": "comparator has no tab control",
+                "resources": {"peak_tree_rss_bytes": 100},
+                "cleanup": {"verified": True, "remaining": [], "unverified_processes": 0, "errors": []},
+                "worker_timed_out": False,
+            }
+        return {
+            "task": task,
+            "arm": arm,
+            "sample": sample,
+            "ok": True,
+            "resource_ok": True,
+            "observation_valid": True,
+            "resources": {"peak_tree_rss_bytes": 100},
+            "cleanup": {"verified": True, "remaining": [], "unverified_processes": 0, "errors": []},
+            "worker_timed_out": False,
+        }
+
+    monkeypatch.setattr(module, "run_sample", run_sample)
+    output = tmp_path / "warmup-task-failure.jsonl"
+    module.run_lane(["a"], ["tabs"], 1, output, workdir=tmp_path / "runs", interval=0.02, worker_timeout=1, warmups=1)
+    terminal = json.loads(output.read_text().splitlines()[-1])
+
+    assert terminal["valid"] is True
+    assert terminal["failures"] == 0
+    assert terminal["task_failures"] == 0
+    assert terminal["warmup_failures"] == []
+    assert terminal["warmup_observations_valid"] is True
+    assert len(terminal["warmup_task_failures"]) == 1
+    assert terminal["warmup_task_failures"][0]["error"] == "comparator has no tab control"
+
+
+def test_main_exit_code_ignores_task_failures_but_not_observation_failures(monkeypatch, tmp_path):
+    module = resource_module()
+    monkeypatch.setenv("OPENBROWSER_BIN", "/fake/openbrowser")
+    monkeypatch.setattr(module, "arm_versions", lambda arms: {})
+
+    def write_lane(task_failures: int, observation_failures: int):
+        def fake_run_lane(arms, tasks, samples, output, **kwargs):
+            complete = not observation_failures
+            record = {
+                "task": tasks[0],
+                "arm": arms[0],
+                "sample": 0,
+                "ok": task_failures == 0,
+                "resource_ok": task_failures == 0,
+                "observation_valid": complete,
+                "provenance_verified": True,
+            }
+            terminal = {
+                "record_type": "end",
+                "terminal": True,
+                "valid": complete,
+                "failures": observation_failures,
+                "observation_failures": observation_failures,
+                "task_failures": task_failures,
+            }
+            with output.open("x") as handle:
+                handle.write(json.dumps(record) + "\n")
+                handle.write(json.dumps(terminal) + "\n")
+            return [record]
+
+        return fake_run_lane
+
+    for name, task_failures, observation_failures, expected in (
+        ("task-failure", 1, 0, 0),
+        ("observation-failure", 1, 1, 1),
+        ("success", 0, 0, 0),
+    ):
+        output = tmp_path / f"{name}.jsonl"
+        monkeypatch.setattr(module, "run_lane", write_lane(task_failures, observation_failures))
+        monkeypatch.setattr(
+            module.sys,
+            "argv",
+            [
+                "resources",
+                "--arms",
+                "openbrowser-fast",
+                "--tasks",
+                "tabs",
+                "--samples",
+                "1",
+                "--output",
+                str(output),
+            ],
+        )
+        assert module.main() == expected

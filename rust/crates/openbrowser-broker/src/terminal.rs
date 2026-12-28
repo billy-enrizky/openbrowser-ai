@@ -61,8 +61,9 @@ pub const SAFE_RUN_ENV_KEYS: &[&str] = &[
     "USERNAME",
 ];
 
-/// Windows programs fail to start without most of these. The last two lead PowerShell to its
-/// saved list of commands; without it, PowerShell reads every module before each command.
+/// Basic account, locale and temp variables every command needs. Windows programs fail to
+/// start without most of these. The last two lead PowerShell to its saved list of commands;
+/// without it, PowerShell reads every module before each command.
 #[cfg(windows)]
 const ALWAYS_PASSED: &[&str] = &[
     "SYSTEMROOT",
@@ -73,9 +74,17 @@ const ALWAYS_PASSED: &[&str] = &[
     "TMP",
     "LOCALAPPDATA",
     "PSMODULEANALYSISCACHEPATH",
+    "USERPROFILE",
+    "APPDATA",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
 ];
 #[cfg(not(windows))]
-const ALWAYS_PASSED: &[&str] = &[];
+const ALWAYS_PASSED: &[&str] = &[
+    "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TMPDIR",
+];
 
 /// How long output may stay open after the program itself has ended.
 const OUTPUT_GRACE: Duration = Duration::from_millis(500);
@@ -641,8 +650,11 @@ pub fn check_program(program: &str, path: &str) -> Result<(), String> {
 fn command(launch: &Launch) -> Command {
     let request = &launch.request;
     let shell_env = launch.shell_env.as_ref();
-    let mut command = Command::new(&request.argv[0]);
-    command.args(&request.argv[1..]);
+    let path = shell_env
+        .map(ShellEnvSnapshot::resolved_path)
+        .or_else(|| std::env::var("PATH").ok())
+        .unwrap_or_else(|| "/usr/bin:/bin".into());
+    let mut command = command_for(&request.argv, &path);
     command.current_dir(&request.cwd);
     command.env_clear();
     let requested = request.env_keys.iter().map(String::as_str);
@@ -655,10 +667,6 @@ fn command(launch: &Launch) -> Command {
         }
     }
     command.envs(&launch.extra_env);
-    let path = shell_env
-        .map(ShellEnvSnapshot::resolved_path)
-        .or_else(|| std::env::var("PATH").ok())
-        .unwrap_or_else(|| "/usr/bin:/bin".into());
     command.env("PATH", path);
     command.env("TERM", "xterm-256color");
     command.env("NO_COLOR", "1");
@@ -669,6 +677,70 @@ fn command(launch: &Launch) -> Command {
     command.stdout(Stdio::piped());
     command.stderr(Stdio::piped());
     command
+}
+
+#[cfg(not(windows))]
+fn command_for(argv: &[String], _path: &str) -> Command {
+    let mut command = Command::new(&argv[0]);
+    command.args(&argv[1..]);
+    command
+}
+
+#[cfg(windows)]
+fn command_for(argv: &[String], path: &str) -> Command {
+    let program = resolve_windows_program(&argv[0], path);
+    if is_batch_program(&program) {
+        let mut command = Command::new(windows_command_shell());
+        command.args(["/D", "/S", "/C"]);
+        command.raw_arg(batch_command_line(&program, &argv[1..]));
+        command
+    } else {
+        let mut command = Command::new(program);
+        command.args(&argv[1..]);
+        command
+    }
+}
+
+#[cfg(windows)]
+fn resolve_windows_program(program: &str, path: &str) -> PathBuf {
+    if program.contains('/') || program.contains('\\') {
+        return PathBuf::from(program);
+    }
+    platform::find_program(program, &platform::path_dirs(path))
+        .unwrap_or_else(|| PathBuf::from(program))
+}
+
+#[cfg(windows)]
+fn is_batch_program(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("cmd") || extension.eq_ignore_ascii_case("bat")
+        })
+}
+
+#[cfg(windows)]
+fn windows_command_shell() -> PathBuf {
+    std::env::var_os("COMSPEC")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("SystemRoot")
+                .filter(|value| !value.is_empty())
+                .map(|root| PathBuf::from(root).join("System32").join("cmd.exe"))
+        })
+        .unwrap_or_else(|| PathBuf::from("cmd.exe"))
+}
+
+#[cfg(windows)]
+fn batch_command_line(program: &Path, args: &[String]) -> String {
+    let quote = |value: &str| format!("\"{}\"", value.replace('"', "\\\""));
+    let mut line = quote(&program.to_string_lossy());
+    for arg in args {
+        line.push(' ');
+        line.push_str(&quote(arg));
+    }
+    format!("\"{line}\"")
 }
 
 fn ended_status(gone: bool, when_gone: &str) -> String {

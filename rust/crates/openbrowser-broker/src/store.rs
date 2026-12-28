@@ -20,6 +20,9 @@ use uuid::Uuid;
 pub const GENESIS_CHAIN_HASH: &str =
     "0000000000000000000000000000000000000000000000000000000000000000";
 const MARKER_TYPE: &str = "journal.migration";
+const CONTINUED_TYPE: &str = "journal.continued";
+const MAX_OLD_JOURNAL_FILES: usize = 16;
+pub const DEFAULT_MAX_JOURNAL_BYTES: usize = 64 * 1024 * 1024;
 pub const SESSION_ABSOLUTE_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 pub const SESSION_IDLE_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 
@@ -84,7 +87,14 @@ pub fn read_versioned(path: &Path) -> Result<(u32, Option<Value>), String> {
     if !path.exists() {
         return Ok((SCHEMA_VERSION, None));
     }
-    let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let bytes = fs::read(path).map_err(|e| e.to_string())?;
+    let text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(_) => {
+            set_aside(path)?;
+            return Ok((SCHEMA_VERSION, None));
+        }
+    };
     let parsed: Value = match serde_json::from_str(&text) {
         Ok(v) => v,
         Err(_) => {
@@ -163,13 +173,52 @@ impl BrokerLock {
 }
 
 /// EX16: Hash-chained append-only event journal (`events.jsonl`) with gapless sequence checks.
+/// Each file holds up to `max_bytes`; a full one moves to `journal/events-<first>-<last>.jsonl`
+/// and the journal goes on in a new file, so a long-lived broker never fills its quota.
 pub struct EventStore {
     pub path: PathBuf,
     pub max_bytes: usize,
     pub sequence: u64,
     pub chain_hash: String,
     pub current_bytes: usize,
+    current_events: u64,
+    current_first_seq: Option<u64>,
     events: Vec<Value>,
+}
+
+fn journal_archive_dir(path: &Path) -> PathBuf {
+    path.parent()
+        .map_or_else(|| PathBuf::from("journal"), |parent| parent.join("journal"))
+}
+
+/// The old files in `journal/`, oldest first, with the first and last event number of each.
+fn archive_files(dir: &Path) -> Result<Vec<(u64, u64, PathBuf)>, String> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("read journal folder {}: {error}", dir.display())),
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("read journal folder {}: {e}", dir.display()))?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let Some(rest) = name
+            .strip_prefix("events-")
+            .and_then(|name| name.strip_suffix(".jsonl"))
+        else {
+            continue;
+        };
+        let Some((first, last)) = rest.split_once('-') else {
+            continue;
+        };
+        let (Ok(first), Ok(last)) = (first.parse::<u64>(), last.parse::<u64>()) else {
+            continue;
+        };
+        files.push((first, last, entry.path()));
+    }
+    files.sort_by_key(|(first, last, _)| (*first, *last));
+    Ok(files)
 }
 
 fn event_core(event: &Value) -> Value {
@@ -188,6 +237,22 @@ impl EventStore {
         if let Some(parent) = path.parent() {
             ensure_private_dir(parent)?;
         }
+        let mut store = Self {
+            path: path.clone(),
+            max_bytes,
+            sequence: 0,
+            chain_hash: GENESIS_CHAIN_HASH.to_string(),
+            current_bytes: 0,
+            current_events: 0,
+            current_first_seq: None,
+            events: Vec::new(),
+        };
+        let mut chained = false;
+        for (_, _, archive) in archive_files(&journal_archive_dir(&path))? {
+            store.read_file(&archive, &mut chained, false)?;
+        }
+        store.prune_archives()?;
+
         if !path.exists() {
             let f = platform::private_options()
                 .write(true)
@@ -199,39 +264,48 @@ impl EventStore {
             platform::protect_file(&path)
                 .map_err(|e| format!("protect {}: {e}", path.display()))?;
         }
-
         end_last_line(&path)?;
+        store.read_file(&path, &mut chained, true)?;
+        store.current_bytes = fs::metadata(&path)
+            .map_err(|e| format!("journal metadata {}: {e}", path.display()))?
+            .len() as usize;
+        if store.sequence > 0 && !chained {
+            store.write_marker()?;
+        }
+        Ok(store)
+    }
 
-        let mut store = Self {
-            path: path.clone(),
-            max_bytes,
-            sequence: 0,
-            chain_hash: GENESIS_CHAIN_HASH.to_string(),
-            current_bytes: 0,
-            events: Vec::new(),
-        };
-
-        let file = File::open(&path).map_err(|e| e.to_string())?;
-        let metadata = file.metadata().map_err(|e| e.to_string())?;
-        store.current_bytes = metadata.len() as usize;
-
-        let mut chained = false;
+    fn read_file(
+        &mut self,
+        path: &Path,
+        chained: &mut bool,
+        count_current: bool,
+    ) -> Result<(), String> {
+        let file = File::open(path).map_err(|e| format!("open journal {}: {e}", path.display()))?;
         for (at, line) in BufReader::new(file).lines().enumerate() {
             let at = at + 1;
             let line = line.map_err(|e| format!("journal read line {at}: {e}"))?;
             let record: Value = serde_json::from_str(&line)
                 .map_err(|e| format!("corrupt journal line {at}: {e}"))?;
-            store.load(record, &mut chained).map_err(|reason| {
+            let before = self.events.len();
+            self.load(record, chained).map_err(|reason| {
                 format!(
                     "journal line {at} of {} is refused: {reason}",
                     path.display()
                 )
             })?;
+            if count_current && self.events.len() > before {
+                self.current_events += 1;
+                if self.current_first_seq.is_none() {
+                    self.current_first_seq = self
+                        .events
+                        .last()
+                        .and_then(|event| event.get("seq"))
+                        .and_then(Value::as_u64);
+                }
+            }
         }
-        if store.sequence > 0 && !chained {
-            store.write_marker()?;
-        }
-        Ok(store)
+        Ok(())
     }
 
     /// Checks one line against everything before it.
@@ -241,6 +315,31 @@ impl EventStore {
             return Err("it has an unsupported version".into());
         }
         let recorded = record.get("chain_hash").and_then(Value::as_str);
+        if record["type"] == CONTINUED_TYPE {
+            let sequence = record.get("sequence").and_then(Value::as_u64);
+            return match (sequence, recorded) {
+                (Some(sequence), Some(hash))
+                    if self.sequence == 0 && self.chain_hash == GENESIS_CHAIN_HASH =>
+                {
+                    // The files before this one were dropped; this line says where it goes on.
+                    self.sequence = sequence;
+                    self.chain_hash = hash.to_string();
+                    *chained = true;
+                    Ok(())
+                }
+                (Some(sequence), Some(_)) if sequence != self.sequence => {
+                    Err(format!("expected seq {}, found {sequence}", self.sequence))
+                }
+                (Some(_), Some(hash)) if !constant_time_eq(hash, &self.chain_hash) => {
+                    Err("its chain does not match the events before it".into())
+                }
+                (Some(_), Some(_)) => {
+                    *chained = true;
+                    Ok(())
+                }
+                _ => Err("it does not say where the journal continues".into()),
+            };
+        }
         if record["type"] == MARKER_TYPE {
             // It ends the part that older versions wrote without a chain.
             *chained = true;
@@ -308,18 +407,65 @@ impl EventStore {
     /// Fails when the next event could not be written. Check it before a change, so nothing
     /// happens that the journal does not know.
     pub fn ensure_writable(&self) -> Result<(), String> {
-        self.ensure_room(1)?;
         self.writer().map(|_| ())
     }
 
-    fn ensure_room(&self, bytes: usize) -> Result<(), String> {
-        if self.current_bytes + bytes > self.max_bytes {
-            return Err(format!(
-                "the activity journal reached its quota of {} bytes",
-                self.max_bytes
-            ));
+    /// Moves the current file into `journal/` and starts a new one that goes on from here.
+    fn rotate(&mut self) -> Result<(), String> {
+        let dir = journal_archive_dir(&self.path);
+        ensure_private_dir(&dir)?;
+        let first = self.current_first_seq.unwrap_or(self.sequence);
+        let last = self.sequence;
+        let archive = dir.join(format!("events-{first}-{last}.jsonl"));
+        fs::rename(&self.path, &archive)
+            .map_err(|e| format!("rotate journal {}: {e}", self.path.display()))?;
+        self.current_bytes = 0;
+        self.current_events = 0;
+        self.current_first_seq = None;
+        let created = platform::private_options()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&self.path)
+            .map_err(|e| format!("create journal {}: {e}", self.path.display()));
+        if let Err(error) = created {
+            let _ = fs::rename(&archive, &self.path);
+            return Err(error);
+        }
+        let continued = json!({
+            "v": PROTOCOL_VERSION,
+            "schema": SCHEMA_VERSION,
+            "type": CONTINUED_TYPE,
+            "ts": now_ms(),
+            "sequence": last,
+            "chain_hash": self.chain_hash,
+        });
+        self.write_line(&canonical_json(&continued))?;
+        self.prune_archives()?;
+        Ok(())
+    }
+
+    fn prune_archives(&mut self) -> Result<(), String> {
+        let files = archive_files(&journal_archive_dir(&self.path))?;
+        let excess = files.len().saturating_sub(MAX_OLD_JOURNAL_FILES);
+        for (_, last, path) in files.into_iter().take(excess) {
+            match fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(format!("remove old journal {}: {error}", path.display()));
+                }
+            }
+            self.forget_events_through(last);
         }
         Ok(())
+    }
+
+    fn forget_events_through(&mut self, last: u64) {
+        let keep = self
+            .events
+            .partition_point(|event| event["seq"].as_u64().unwrap_or(0) <= last);
+        self.events.drain(..keep);
     }
 
     pub fn append(&mut self, event_type: &str, payload: Value) -> Result<Value, String> {
@@ -343,11 +489,17 @@ impl EventStore {
                 "event exceeds max event size ({MAX_EVENT_BYTES} bytes)"
             ));
         }
-        self.ensure_room(line.len() + 1)?;
+        if self.current_bytes + line.len() + 1 > self.max_bytes && self.current_events > 0 {
+            self.rotate()?;
+        }
         self.write_line(&line)?;
 
         self.sequence = next_seq;
         self.chain_hash = next_hash;
+        if self.current_events == 0 {
+            self.current_first_seq = Some(next_seq);
+        }
+        self.current_events += 1;
         self.events.push(event.clone());
         Ok(event)
     }
@@ -409,20 +561,21 @@ impl EventStore {
 /// was never confirmed, so it is cut off, and a copy of the file is kept.
 fn end_last_line(path: &Path) -> Result<(), String> {
     let fail = |e: std::io::Error| format!("repair journal {}: {e}", path.display());
+    let size = fs::metadata(path).map_err(fail)?.len();
+    let mut last = *b"\n";
+    if size > 0 {
+        let mut reader = File::open(path).map_err(fail)?;
+        reader.seek(SeekFrom::End(-1)).map_err(fail)?;
+        reader.read_exact(&mut last).map_err(fail)?;
+    }
+    if last == *b"\n" {
+        return Ok(());
+    }
     let mut file = File::options()
         .read(true)
         .write(true)
         .open(path)
         .map_err(fail)?;
-    let size = file.metadata().map_err(fail)?.len();
-    let mut last = *b"\n";
-    if size > 0 {
-        file.seek(SeekFrom::End(-1)).map_err(fail)?;
-        file.read_exact(&mut last).map_err(fail)?;
-    }
-    if last == *b"\n" {
-        return Ok(());
-    }
     let bytes = fs::read(path).map_err(fail)?;
     let start = bytes
         .iter()
@@ -430,7 +583,8 @@ fn end_last_line(path: &Path) -> Result<(), String> {
         .map_or(0, |at| at + 1);
     if serde_json::from_slice::<Value>(&bytes[start..]).is_ok() {
         return file
-            .write_all(b"\n")
+            .seek(SeekFrom::End(0))
+            .and_then(|_| file.write_all(b"\n"))
             .and_then(|()| file.sync_all())
             .map_err(fail);
     }
@@ -475,6 +629,14 @@ impl OutboxStore {
         (entry["status"] == "succeeded").then(|| entry["result"].clone())
     }
 
+    /// True when this operation was already recorded with different values.
+    pub(crate) fn started_with_other_values(&self, key: &str, payload: &Value) -> bool {
+        self.entries
+            .get(key)
+            .and_then(|entry| entry.get("payload"))
+            .is_some_and(|stored| stored != payload)
+    }
+
     /// The entry to record before an effect runs. `None` when it already happened.
     pub fn next_start(
         &self,
@@ -482,6 +644,9 @@ impl OutboxStore {
         key: &str,
         payload: Value,
     ) -> Result<Option<Value>, String> {
+        if self.started_with_other_values(key, &payload) {
+            return Err("this action was started with other values".into());
+        }
         let now = now_ms();
         let earlier = self.entries.get(key);
         match earlier.and_then(|entry| entry["status"].as_str()) {

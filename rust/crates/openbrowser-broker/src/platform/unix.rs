@@ -323,10 +323,12 @@ pub fn private_options() -> OpenOptions {
     options
 }
 
-/// Removes access for everyone except the owner from an existing file.
+/// Removes access for everyone except the owner from an existing file. Access the owner
+/// already lacks stays as it is, so a read-only file stays read-only.
 pub fn protect_file(path: &Path) -> io::Result<()> {
-    if fs::metadata(path)?.permissions().mode() & 0o777 != 0o600 {
-        fs::set_permissions(path, Permissions::from_mode(0o600))?;
+    let mode = fs::metadata(path)?.permissions().mode();
+    if mode & 0o077 != 0 {
+        fs::set_permissions(path, Permissions::from_mode(mode & !0o077))?;
     }
     Ok(())
 }

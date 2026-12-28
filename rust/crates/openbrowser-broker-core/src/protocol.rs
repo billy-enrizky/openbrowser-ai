@@ -100,6 +100,10 @@ pub fn broker_error_guidance(code: &str) -> ErrorGuidance {
             message: "OpenBrowser cannot find this folder.".into(),
             action: "Put it back, or add the project again.".into(),
         },
+        "hidden_keys" => ErrorGuidance {
+            message: "OpenBrowser hides a key in this file.".into(),
+            action: "Change it in another program.".into(),
+        },
         "retryable" => ErrorGuidance {
             message: "The runtime could not complete the operation yet.".into(),
             action: "Retry the same operation with the same idempotency key.".into(),
@@ -158,6 +162,13 @@ mod tests {
         let guidance = broker_error_guidance("folder_missing");
         assert_eq!(guidance.message, "OpenBrowser cannot find this folder.");
         assert_eq!(guidance.action, "Put it back, or add the project again.");
+    }
+
+    #[test]
+    fn a_hidden_key_is_explained_in_plain_words() {
+        let guidance = broker_error_guidance("hidden_keys");
+        assert_eq!(guidance.message, "OpenBrowser hides a key in this file.");
+        assert_eq!(guidance.action, "Change it in another program.");
     }
 
     #[test]

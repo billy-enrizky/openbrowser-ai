@@ -1576,13 +1576,14 @@ def run_warm_lane(
                             and getattr(native_before, "eligible", False) is True
                             and getattr(native_after, "eligible", False) is True
                         )
+                        browser_observed = resources.get("observed_browser_during_native_run", 0) > 0
                         resource_ok = bool(
                             rss_valid
                             and worker_rss_valid
                             and native_ok
                             and resources.get("fatal_read_errors") == 0
                             and unverified == 0
-                            and resources.get("observed_browser_during_native_run", 0) > 0
+                            and (browser_observed if record.get("ok") is True else True)
                             and cpu_delta is not None
                         )
                         oracle = ORACLES[entry.task](
@@ -1714,14 +1715,14 @@ def run_warm_lane(
             )
             for row in records:
                 row["provenance_verified"] = verified
-            failures = sum(
-                not item.get("ok")
-                or not item.get("adapter_ok")
-                or not item.get("oracle_ok")
-                or not keychain_gate_passes(
-                    str(item.get("arm") or ""), item.get("keychain_verified"), item.get("keychain_status")
-                )
-                or not item.get("resource_ok")
+            def row_observation_valid(item: dict) -> bool:
+                warmup = warmups.get(item.get("arm"))
+                ready = warmup.get("native_service") if isinstance(warmup, dict) else None
+                return _warm_resource_row_valid(item, ready)
+
+            failures = sum(not row_observation_valid(item) for item in records)
+            task_failures = sum(
+                row_observation_valid(item) and (item.get("ok") is not True or item.get("oracle_ok") is not True)
                 for item in records
             )
             terminal = {
@@ -1732,6 +1733,7 @@ def run_warm_lane(
                 "observations": len(records),
                 "expected_observations": expected_observations,
                 "failures": failures,
+                "task_failures": task_failures,
                 "warmups": warmups,
                 "worker_facts": worker_facts,
                 "worker_envelopes": worker_envelopes,
@@ -1824,7 +1826,7 @@ def _native_public_proof(read: object) -> dict | None:
     return proof
 
 
-def _native_snapshot_valid(snapshot: object, proof: dict, *, final: bool) -> bool:
+def _native_snapshot_valid(snapshot: object, proof: dict, *, final: bool, require_browser: bool = True) -> bool:
     if not isinstance(snapshot, dict):
         return False
     for key, version in (
@@ -1833,10 +1835,10 @@ def _native_snapshot_valid(snapshot: object, proof: dict, *, final: bool) -> boo
     ):
         if type(snapshot.get(key)) is not int or snapshot[key] != version:
             return False
-    if any(
-        not _integer_counter(snapshot.get(key), minimum=1)
-        for key in ("samples", "observed_child_processes", "observed_browser_processes")
-    ):
+    counter_keys = ("samples", "observed_child_processes", "observed_browser_processes")
+    if not require_browser:
+        counter_keys = ("samples", "observed_child_processes")
+    if any(not _integer_counter(snapshot.get(key), minimum=1) for key in counter_keys):
         return False
     if any(
         not _finite_counter(snapshot.get(key), positive=True)
@@ -1906,19 +1908,28 @@ def _native_snapshot_valid(snapshot: object, proof: dict, *, final: bool) -> boo
         == snapshot["unverified_processes"]
         == snapshot["read_error_details_truncated"]
         == 0
-        and _integer_counter(snapshot.get("observed_browser_during_native_run"), minimum=1)
+        and (not require_browser or _integer_counter(snapshot.get("observed_browser_during_native_run"), minimum=1))
     )
 
 
 def _warm_resource_row_valid(row: dict, ready: object) -> bool:
+    """One row is a valid warm resource observation, task outcome aside.
+
+    A task failure is a benchmark result; the observation is valid when the
+    worker record is internally consistent and every measurement field holds.
+    """
     if not keychain_gate_passes(str(row.get("arm") or ""), row.get("keychain_verified"), row.get("keychain_status")):
+        return False
+    ok, adapter_ok, oracle_ok = row.get("ok"), row.get("adapter_ok"), row.get("oracle_ok")
+    if type(ok) is not bool or type(adapter_ok) is not bool or type(oracle_ok) is not bool:
+        return False
+    if ok is not adapter_ok:
+        return False
+    if oracle_ok and not ok:
         return False
     if any(
         row.get(key) is not True
         for key in (
-            "ok",
-            "adapter_ok",
-            "oracle_ok",
             "resource_ok",
             "provenance_verified",
             "warm_native_roots_observed",
@@ -1948,7 +1959,10 @@ def _warm_resource_row_valid(row: dict, ready: object) -> bool:
         ):
             return False
     baseline, final = row.get("warm_baseline_resources"), row.get("warm_final_resources")
-    if not _native_snapshot_valid(baseline, proof, final=False) or not _native_snapshot_valid(final, proof, final=True):
+    require_browser = ok is True
+    if not _native_snapshot_valid(
+        baseline, proof, final=False, require_browser=require_browser
+    ) or not _native_snapshot_valid(final, proof, final=True, require_browser=require_browser):
         return False
     assert isinstance(baseline, dict) and isinstance(final, dict)
     if final["samples"] <= baseline["samples"]:
@@ -2004,6 +2018,9 @@ def lane_valid(
         return False
     failures = terminal.get("failures")
     if isinstance(failures, bool) or not isinstance(failures, int) or failures != 0:
+        return False
+    task_failures = terminal.get("task_failures")
+    if isinstance(task_failures, bool) or not isinstance(task_failures, int) or task_failures < 0:
         return False
     expected = terminal.get("expected_observations")
     observations = terminal.get("observations")
@@ -2064,6 +2081,7 @@ def lane_valid(
         ready_pids.add(proof["pid"])
         ready_scopes.add(proof["scope_digest"])
     seen: set[tuple[str, str, int]] = set()
+    observed_task_failures = 0
     for row in records:
         if not isinstance(row, dict):
             return False
@@ -2099,6 +2117,10 @@ def lane_valid(
         if key in seen:
             return False
         seen.add(key)
+        if row.get("ok") is not True or row.get("oracle_ok") is not True:
+            observed_task_failures += 1
+    if observed_task_failures != task_failures:
+        return False
     actual_arms = {arm for _, arm, _ in seen}
     if set(warmups) != actual_arms or set(cleanup) != actual_arms:
         return False

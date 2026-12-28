@@ -213,17 +213,53 @@ impl ThreadQueueState {
 
     /// Explicit resume for either a stop-paused queue or a queue that became idle
     /// without an active run (for example after a failed drain spawn). Automatic
-    /// draining owns the `draining` state and must not be raced.
+    /// draining owns the `draining` state and must not be raced. Messages that
+    /// failed to start are kept as failed records and skipped; resume starts the
+    /// next waiting message.
     pub fn resume_pending(&mut self) -> bool {
-        if self.active_run_id.is_some() || self.queue.is_empty() || self.state == "draining" {
+        if self.active_run_id.is_some() || self.state == "draining" {
+            return false;
+        }
+        if self.queue.is_empty() {
+            return false;
+        }
+        while self
+            .queue
+            .front()
+            .is_some_and(|item| item.status == "failed")
+        {
+            self.queue.pop_front();
+        }
+        if self.queue.is_empty() {
+            self.paused = false;
+            self.state = "idle".into();
             return false;
         }
         self.paused = false;
         for item in &mut self.queue {
-            if item.status == "paused" || item.status == "failed" {
+            if item.status == "paused" {
                 item.status = "queued".into();
             }
         }
+        self.state = "queued".into();
+        true
+    }
+
+    /// A message that could not start during an automatic drain is marked failed
+    /// and the queue pauses so the thread never stays stuck in `draining`. Only
+    /// the message that was draining can fail.
+    pub fn drain_failed(&mut self, queue_id: &str) -> bool {
+        if self.state != "draining" {
+            return false;
+        }
+        let Some(front) = self.queue.front_mut() else {
+            return false;
+        };
+        if front.queue_id != queue_id {
+            return false;
+        }
+        front.status = "failed".into();
+        self.paused = true;
         self.state = "queued".into();
         true
     }
@@ -426,6 +462,31 @@ mod tests {
         assert!(!q.paused);
         let started = q.start_drained("q1", "run-1".into()).unwrap();
         assert_eq!(started.status, "running");
+    }
+
+    #[test]
+    fn a_drain_failure_marks_the_front_failed_and_resume_skips_it() {
+        let mut q = ThreadQueueState::new("th-7");
+        q.enqueue("q1".into(), "first".into(), "supervised".into(), 1)
+            .unwrap();
+        q.enqueue("q2".into(), "second".into(), "supervised".into(), 2)
+            .unwrap();
+        q.start_next("run-1".into()).unwrap();
+        let next = q.complete_active().unwrap();
+        assert_eq!(next.queue_id, "q2");
+        assert_eq!(q.state, "draining");
+        assert!(!q.drain_failed("q1"), "only the draining message can fail");
+        assert!(q.drain_failed("q2"));
+        assert_eq!(q.state, "queued");
+        assert!(q.paused);
+        assert_eq!(q.queue.front().unwrap().status, "failed");
+        q.enqueue("q3".into(), "third".into(), "supervised".into(), 3)
+            .unwrap();
+        assert!(q.resume_pending());
+        assert!(!q.paused);
+        assert_eq!(q.queue.len(), 1);
+        assert_eq!(q.queue.front().unwrap().queue_id, "q3");
+        assert_eq!(q.queue.front().unwrap().status, "queued");
     }
 
     #[test]

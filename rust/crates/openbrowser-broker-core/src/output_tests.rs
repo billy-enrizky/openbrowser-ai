@@ -160,8 +160,8 @@ fn a_secret_in_two_pieces_is_removed() {
         ),
         (
             vec![],
-            vec!["s", "xxsk-abcdefghij", "klmnop"],
-            "sxx[REDACTED_API_KEY]",
+            vec!["s", "xx sk-abcdefghij", "klmnop"],
+            "sxx [REDACTED_API_KEY]",
         ),
         (
             vec![],
@@ -236,4 +236,25 @@ fn text_between_json_lines_is_cleaned_as_one_text() {
         text,
         "{\"a\":1}\nplain text\n[REDACTED_PRIVATE_KEY]\n{\"b\":2}"
     );
+}
+
+#[test]
+fn names_that_contain_the_start_of_a_key_are_kept_wherever_the_output_is_cut() {
+    for text in [
+        "open task-scheduler-service now",
+        "cd ~/Projects/desk-booking-application",
+        "disk-utilization-percent: 40",
+    ] {
+        for at in 0..=text.len() {
+            assert_eq!(whole(&[], &[&text[..at], &text[at..]]), text, "{at}");
+        }
+    }
+    let text = r"answer\nsk-abcdefghijklmnop1234";
+    for at in 0..=text.len() {
+        let clean = whole(&[], &[&text[..at], &text[at..]]);
+        // One or two letters may already be shown.
+        assert!(clean.starts_with(r"answer\n"), "{at}: {clean}");
+        assert!(clean.ends_with("[REDACTED_API_KEY]"), "{at}: {clean}");
+        assert!(!clean.contains("sk-"), "{at}: {clean}");
+    }
 }

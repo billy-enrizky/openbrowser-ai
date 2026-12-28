@@ -218,7 +218,7 @@ def test_summary_without_reference_has_no_cold_ratio_fields():
     assert "speedup" not in row
 
 
-def _fake_warm_cli(tmp_path, monkeypatch, *, cold_file=None):
+def _fake_warm_cli(tmp_path, monkeypatch, *, cold_file=None, arm_factory=None, expect_code=0):
     def forbidden(*args, **kwargs):
         raise AssertionError("fake warm CLI attempted a real process or socket")
 
@@ -258,7 +258,7 @@ def _fake_warm_cli(tmp_path, monkeypatch, *, cold_file=None):
     monkeypatch.setattr(warm_benchmark, "TaskTimer", lambda: TaskTimer(clock=lambda: int(next(clock) * 1_000_000_000)))
     monkeypatch.setattr(warm_benchmark, "platform", SimpleNamespace(platform=lambda: "fake", machine=lambda: "fake"))
     monkeypatch.setattr(warm_benchmark, "_loads", lambda: (0, 0, 0))
-    monkeypatch.setattr(warm_benchmark, "make_arm", lambda name: FakeArm())
+    monkeypatch.setattr(warm_benchmark, "make_arm", lambda name: (arm_factory or FakeArm)())
     monkeypatch.setattr(warm_benchmark, "_write_config", lambda *args, **kwargs: None)
     monkeypatch.setattr(warm_benchmark, "start_fixture", lambda: (server, None))
     monkeypatch.setattr(warm_benchmark, "stop_fixture", lambda *args: None)
@@ -279,7 +279,7 @@ def _fake_warm_cli(tmp_path, monkeypatch, *, cold_file=None):
     if cold_file is not None:
         argv.extend(["--cold-results", str(cold_file)])
     monkeypatch.setattr(sys, "argv", argv)
-    assert warm_benchmark.main() == 0
+    assert warm_benchmark.main() == expect_code
     return json.loads(output.with_suffix(".summary.json").read_text())
 
 
@@ -405,3 +405,41 @@ def test_cli_reset_rejects_failure_and_unconfirmed_browser_shutdown(monkeypatch,
         arm._reset_browser(_ctx())
     assert arm._result.process_starts == 1
     assert arm._result.tool_calls == 1
+
+
+def test_warm_cli_exit_code_treats_a_task_failure_as_a_result(tmp_path, monkeypatch):
+    from benchmarks.interactive.adapters.base import ArmResult as BenchmarkResult
+
+    class FailingArm:
+        binary = ""
+
+        def warmup(self, ctx):
+            return {"ok": True, "browser_version": "fake"}, 0.0
+
+        def run(self, ctx, *, cleanup=True):
+            return BenchmarkResult(ok=False, error="comparator has no tab control")
+
+        def cleanup(self, ctx):
+            return None
+
+    report = _fake_warm_cli(tmp_path, monkeypatch, arm_factory=FailingArm)
+    assert report["rows"][0]["runs"] == 1
+    assert report["rows"][0]["ok"] == 0
+
+
+def test_warm_cli_exit_code_fails_when_an_arm_cannot_be_prepared(tmp_path, monkeypatch):
+    class UnavailableArm:
+        binary = ""
+
+        def warmup(self, ctx):
+            raise FileNotFoundError("missing comparator binary")
+
+        def run(self, ctx, *, cleanup=True):
+            raise AssertionError("unavailable arm must not run")
+
+        def cleanup(self, ctx):
+            return None
+
+    report = _fake_warm_cli(tmp_path, monkeypatch, arm_factory=UnavailableArm, expect_code=1)
+    assert report["rows"] == []
+    assert report["environment"]["arms"]["openbrowser-fast"]["unavailable"]

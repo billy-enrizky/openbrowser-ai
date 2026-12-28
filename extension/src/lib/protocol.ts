@@ -246,7 +246,14 @@ type BrokerEventListener = (event: BrokerEvent) => void | Promise<void>;
 export const MAX_BROKER_MESSAGE_BYTES = 1_048_576;
 export const MAX_ATTACHMENT_CONTENT_CHARS = 262_144 + 4_096;
 
-export type BrokerErrorCode = "permission_denied" | "invalid_request" | "folder_missing" | "retryable" | "internal_error";
+/** The folder window stays open until the user picks a folder or closes it. */
+export const PICK_FOLDER_TIMEOUT_MS = 60 * 60 * 1000;
+/** Clone and push wait on the network, so the page waits as long as the broker does. */
+export const GIT_NETWORK_TIMEOUT_MS = 10 * 60 * 1000;
+/** The broker stops a GitHub CLI call after 30 seconds; the page waits a little longer. */
+export const GITHUB_CLI_TIMEOUT_MS = 45 * 1000;
+
+export type BrokerErrorCode = "permission_denied" | "invalid_request" | "folder_missing" | "hidden_keys" | "retryable" | "internal_error";
 
 export interface BrokerErrorInit {
   message: string;
@@ -289,6 +296,10 @@ const BROKER_ERROR_GUIDANCE: Record<BrokerErrorCode, BrokerErrorGuidance> = {
   folder_missing: {
     message: "OpenBrowser cannot find this folder.",
     action: "Put it back, or add the project again.",
+  },
+  hidden_keys: {
+    message: "OpenBrowser hides a key in this file.",
+    action: "Change it in another program.",
   },
   retryable: {
     message: "The runtime could not complete the operation yet.",

@@ -520,11 +520,11 @@ def test_all_four_warm_tasks_record_eligible_metrics(tmp_path):
     assert terminal["cleanup_verified"] is True
     assert terminal["provenance_verified"] is True
     assert terminal["observations"] == 8
-    assert terminal["sampler_method_version"] == warm.SAMPLER_METHOD_VERSION == 16
+    assert terminal["sampler_method_version"] == warm.SAMPLER_METHOD_VERSION == 17
     assert terminal["native_service_method_version"] == warm.NATIVE_SERVICE_METHOD_VERSION == 1
-    assert lines[0]["sampler_method_version"] == 16
+    assert lines[0]["sampler_method_version"] == 17
     assert lines[0]["native_service_method_version"] == 1
-    assert all(record["sampler_method_version"] == 16 for record in records)
+    assert all(record["sampler_method_version"] == 17 for record in records)
     assert all(record["native_service_method_version"] == 1 for record in records)
     assert all(session.closed for session in sessions)
 
@@ -1004,7 +1004,7 @@ def test_warm_header_keeps_warm_method_when_source_manifest_returns_cold_method(
     header = json.loads(output.read_text().splitlines()[0])
 
     assert header["method"] == warm.METHOD == "warm-session-resources-v3"
-    assert header["sampler_method_version"] == warm.SAMPLER_METHOD_VERSION == 16
+    assert header["sampler_method_version"] == warm.SAMPLER_METHOD_VERSION == 17
     assert header["native_service_method_version"] == warm.NATIVE_SERVICE_METHOD_VERSION == 1
 
 
@@ -1033,10 +1033,10 @@ def test_preflight_failure_writes_terminal_footer(tmp_path, monkeypatch):
     lines = [json.loads(line) for line in output.read_text().splitlines()]
     assert lines[0]["preflight_error"] == "RuntimeError"
     assert lines[0]["method"] == warm.METHOD == "warm-session-resources-v3"
-    assert lines[0]["sampler_method_version"] == warm.SAMPLER_METHOD_VERSION == 16
+    assert lines[0]["sampler_method_version"] == warm.SAMPLER_METHOD_VERSION == 17
     assert lines[0]["native_service_method_version"] == warm.NATIVE_SERVICE_METHOD_VERSION == 1
     assert lines[-1]["valid"] is False
-    assert lines[-1]["sampler_method_version"] == 16
+    assert lines[-1]["sampler_method_version"] == 17
     assert lines[-1]["native_service_method_version"] == 1
 
 
@@ -3043,3 +3043,92 @@ def test_warm_native_root_supplies_the_browser_use_start_fingerprint_reader(tmp_
         )
 
     assert captured["host"].start_reader is readers.process_start_fingerprint
+
+
+def test_warm_lane_accepts_a_task_failure_with_an_intact_observation(tmp_path):
+    output, records, _ = run_lane(
+        tmp_path,
+        arms=("a",),
+        session_options={"record_override": {"ok": False, "adapter_ok": False, "error": "no tab control"}},
+        fixture_factory=lambda: (FakeServer({}), None),
+    )
+    record = records[0]
+    terminal = json.loads(output.read_text().splitlines()[-1])
+
+    assert record["ok"] is record["adapter_ok"] is record["oracle_ok"] is False
+    assert record["resource_ok"] is True
+    assert terminal["failures"] == 0
+    assert terminal["task_failures"] == 1
+    assert terminal["valid"] is True
+    assert warm.lane_valid(records, terminal, arms=["a"], tasks=["wizard"], samples=1) is True
+
+
+def test_warm_lane_accepts_an_oracle_failure_with_a_successful_adapter(tmp_path):
+    output, records, _ = run_lane(
+        tmp_path,
+        arms=("a",),
+        fixture_factory=lambda: (FakeServer({}), None),
+    )
+    record = records[0]
+    terminal = json.loads(output.read_text().splitlines()[-1])
+
+    assert record["ok"] is record["adapter_ok"] is True
+    assert record["oracle_ok"] is False
+    assert record["resource_ok"] is True
+    assert terminal["failures"] == 0
+    assert terminal["task_failures"] == 1
+    assert terminal["valid"] is True
+
+
+def test_warm_lane_rejects_an_inconsistent_ok_pair(tmp_path):
+    output, records, _ = run_lane(tmp_path, arms=("a",), session_options={"record_override": {"ok": False}})
+    terminal = json.loads(output.read_text().splitlines()[-1])
+
+    assert records[0]["adapter_ok"] is True
+    assert terminal["failures"] == 1
+    assert terminal["valid"] is False
+
+
+def test_warm_lane_requires_an_observed_browser_only_when_the_adapter_succeeds(tmp_path):
+    def no_browser_sampler(pid, marker):
+        class NoBrowserSampler(FakeSampler):
+            def result(self):
+                data = super().result()
+                data["observed_browser_during_native_run"] = 0
+                return data
+
+        return NoBrowserSampler([{"cpu": 1.0, "rss": 100, "footprint": 50}, {"cpu": 2.0, "rss": 120, "footprint": 60}])
+
+    failed_output, failed_records, _ = run_lane(
+        tmp_path / "task-failure",
+        arms=("a",),
+        session_options={"record_override": {"ok": False, "adapter_ok": False, "error": "no tab control"}},
+        fixture_factory=lambda: (FakeServer({}), None),
+        sampler_factory=no_browser_sampler,
+    )
+    failed_terminal = json.loads(failed_output.read_text().splitlines()[-1])
+    assert failed_records[0]["warm_observed_browser_during_native_run"] == 0
+    assert failed_records[0]["resource_ok"] is True
+    assert failed_terminal["failures"] == 0
+    assert failed_terminal["task_failures"] == 1
+    assert failed_terminal["valid"] is True
+
+    ok_output, ok_records, _ = run_lane(
+        tmp_path / "adapter-ok",
+        arms=("a",),
+        sampler_factory=no_browser_sampler,
+    )
+    ok_terminal = json.loads(ok_output.read_text().splitlines()[-1])
+    assert ok_records[0]["ok"] is True
+    assert ok_records[0]["resource_ok"] is False
+    assert ok_terminal["failures"] == 1
+    assert ok_terminal["valid"] is False
+
+
+def test_lane_valid_requires_the_terminal_task_failure_count_to_match(tmp_path):
+    output, records, _ = run_lane(tmp_path, arms=("a",), fixture_factory=lambda: (FakeServer({}), None))
+    terminal = json.loads(output.read_text().splitlines()[-1])
+    assert terminal["task_failures"] == 1
+    assert warm.lane_valid(records, terminal) is True
+    assert warm.lane_valid(records, {**terminal, "task_failures": 0}) is False
+    assert warm.lane_valid(records, {**terminal, "task_failures": True}) is False

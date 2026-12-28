@@ -628,21 +628,6 @@ export function SettingsModal({
             {section === "chat" && (
               <div data-testid="settings-chat-pane" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                 <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 13 }}>
-                  <span>Follow-up behavior</span>
-                  <select
-                    data-testid="settings-followup-mode"
-                    value={prefs.followup_mode ?? "steer"}
-                    onChange={(e) => void patchPreference({ followup_mode: e.target.value })}
-                  >
-                    <option value="steer">Steer the active run</option>
-                    <option value="queue">Queue after the active run</option>
-                  </select>
-                  <span style={{ fontSize: 12, opacity: 0.75 }}>
-                    Queue follow-ups while the agent runs or steer the current run. Hold Cmd or Ctrl on the
-                    composer action to do the opposite for one message.
-                  </span>
-                </label>
-                <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 13 }}>
                   <span>Subagents and side chats</span>
                   <select
                     data-testid="settings-subagent-surface"

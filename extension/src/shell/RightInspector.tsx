@@ -27,7 +27,7 @@ import {
 import { listDecoratedTabs } from "../lib/tab-aliases";
 import { tabMentionLabel } from "../lib/tab-mentions";
 import { resolveBrowserAddress } from "../lib/browser-address";
-import { BrokerError, userErrorMessage, utf8ByteLength, type BrokerClient } from "../lib/protocol";
+import { BrokerError, GIT_NETWORK_TIMEOUT_MS, GITHUB_CLI_TIMEOUT_MS, userErrorMessage, utf8ByteLength, type BrokerClient } from "../lib/protocol";
 import { clampInspectorWidth, INSPECTOR_MAX, INSPECTOR_MIN, useWorkspaceStore, type LocalReceipt, type RunSnapshot, type StopReceipt, type TerminalRequest } from "../state/store";
 import { shellArgv } from "../lib/shell-command";
 import { activeSubagents, isActiveSubagent, mergeSubagent, subagentActionLabel, subagentDuration, subagentStatusLabel, subagentStepLabel, subagentStepStatusVisible } from "../lib/subagents";
@@ -1369,7 +1369,7 @@ export function TerminalPanel({ broker, thread }: { broker: BrokerClient; thread
           <code>{shellArgv(store.host?.platform, command).join(" ")}</code>
           <dl>
             <div><dt>Working directory</dt><dd>{effectiveCwd || "Connect to resolve"}</dd></div>
-            <div><dt>Environment</dt><dd>PATH, TERM=xterm-256color, NO_COLOR=1. No provider secrets.</dd></div>
+            <div><dt>Environment</dt><dd>PATH, the account's basic OS variables (HOME on macOS and Linux; USERPROFILE and APPDATA on Windows), TERM=xterm-256color, NO_COLOR=1. No provider secrets.</dd></div>
             <div><dt>Provenance</dt><dd>User request</dd></div>
             <div><dt>Mode</dt><dd>{store.selection?.permission_mode ?? "not selected"}</dd></div>
           </dl>
@@ -1503,7 +1503,7 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
   };
 
   const openSaveApproval = () => {
-    if (!project || !file || !dirty || saving || conflict) return;
+    if (!project || !file || file.hidden_keys || !dirty || saving || conflict) return;
     setSaveError("");
     setApprovalOpen(true);
   };
@@ -1514,7 +1514,7 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
   };
 
   const approveFileSave = async () => {
-    if (!project || !file || !dirty || saving || conflict) return;
+    if (!project || !file || file.hidden_keys || !dirty || saving || conflict) return;
     setSaving(true);
     setSaveError("");
     try {
@@ -1567,6 +1567,7 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
       });
       setFile(latest);
       setEditContent(String(latest?.content ?? ""));
+      if (latest?.hidden_keys) resetEditorState();
       setConflict("");
       setApprovalOpen(false);
       setSaveError("");
@@ -1625,11 +1626,13 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
   const crumbs = segments.map((name, index) => ({ name, path: segments.slice(0, index + 1).join("/") }));
   const needle = filter.trim().toLowerCase();
   const visible = needle ? entries.filter((entry) => entry.name.toLowerCase().includes(needle)) : entries;
-  const footerNote = conflict
-    ? "Reload from disk before saving again."
-    : editing
-      ? "Editing. Saves require explicit approval."
-      : "Read-only preview. Writes require an approved typed intent.";
+  const footerNote = file?.hidden_keys
+    ? "This file holds a key. OpenBrowser hides it, so the file cannot be changed here."
+    : conflict
+      ? "Reload from disk before saving again."
+      : editing
+        ? "Editing. Saves require explicit approval."
+        : "Read-only preview. Writes require an approved typed intent.";
 
   return (
     <div className="explorer" data-testid="file-explorer">
@@ -1718,7 +1721,7 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
               </span>
             ) : null}
             <span className="machine-text" data-testid="file-editor-bytes">{file.binary ? "Binary" : formatBytes(file.bytes)}</span>
-            {!file.binary ? (
+            {!file.binary && !file.hidden_keys ? (
               <Button
                 size="sm"
                 variant="secondary"
@@ -1740,7 +1743,7 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
               </Button>
             ) : null}
           </div>
-          {editing && !file.binary ? (
+          {editing && !file.binary && !file.hidden_keys ? (
             <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: 8 }}>
               <textarea
                 ref={textareaRef}
@@ -1822,7 +1825,7 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
           ) : (
             <pre data-testid="file-editor-preview">{file.binary ? "Binary preview is not available. Run a typed command to inspect it." : file.content}</pre>
           )}
-          <p className="explorer-note" data-testid="file-editor-footer">{footerNote}</p>
+          <p className="explorer-note" data-testid={file.hidden_keys ? "file-editor-hidden-keys" : "file-editor-footer"}>{footerNote}</p>
         </div>
       ) : (
         <>
@@ -1973,8 +1976,8 @@ export function DiffPanel({ broker, project, initialWorktreeId, onProjectChanged
     if (!window.confirm(`Approve ${method} on ${selectedWorktree.slug} (${selectedWorktree.branch})?`)) return;
     setGitBusy(true);
     try {
-      const operationKey = `${method}:${project.id}:${selectedWorktree.id}:${commitMessage.trim()}`;
-      const result = await broker.requestWithOperation(method, operationKey, {
+      const operationKey = `${method}:${project.id}:${selectedWorktree.id}:${selectedWorktree.head ?? ""}:${commitMessage.trim()}`;
+      const payload = {
         project_id: project.id,
         worktree_id: selectedWorktree.id,
         root: project.path,
@@ -1982,7 +1985,13 @@ export function DiffPanel({ broker, project, initialWorktreeId, onProjectChanged
         branch: selectedWorktree.branch,
         approved: true,
         ...extra,
-      });
+      };
+      const result =
+        method === "git.push"
+          ? await broker.requestWithOperation(method, operationKey, payload, GIT_NETWORK_TIMEOUT_MS)
+          : method === "git.pr.create"
+            ? await broker.requestWithOperation(method, operationKey, payload, GITHUB_CLI_TIMEOUT_MS)
+            : await broker.requestWithOperation(method, operationKey, payload);
       if (method === "git.pr.create" && result?.url) {
         setPrUrl(String(result.url));
         toast.success(`Pull request created: ${result.url}`);
@@ -2139,11 +2148,11 @@ export function PullRequestPanel({ broker, project, initialWorktreeId }: { broke
     try {
       const base = { project_id: project.id || project.path, root: project.path, worktree_id: worktreeId || undefined };
       const [prRes, checksRes, linksRes, issuesRes, runsRes] = await Promise.all([
-        broker.request("project.pull_request", base).catch(() => null),
-        broker.request("git.pr.checks", base).catch(() => null),
+        broker.request("project.pull_request", base, GITHUB_CLI_TIMEOUT_MS).catch(() => null),
+        broker.request("git.pr.checks", base, GITHUB_CLI_TIMEOUT_MS).catch(() => null),
         broker.request("links.list", base).catch(() => null),
-        broker.request("issues.list", base).catch(() => null),
-        broker.request("workflow_runs.list", base).catch(() => null),
+        broker.request("issues.list", base, GITHUB_CLI_TIMEOUT_MS).catch(() => null),
+        broker.request("workflow_runs.list", base, GITHUB_CLI_TIMEOUT_MS).catch(() => null),
       ]);
       if (sequence !== loadSequence.current) return;
       if (prRes) setResult(prRes);

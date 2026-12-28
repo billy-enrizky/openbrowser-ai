@@ -73,7 +73,7 @@ fn default_permission() -> String {
     "supervised".into()
 }
 fn default_followup() -> String {
-    "steer".into()
+    "queue".into()
 }
 fn default_subagent_surface() -> String {
     "side-panel".into()
