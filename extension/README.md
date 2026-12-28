@@ -6,6 +6,7 @@
 - [1. What it does](#1-what-it-does)
 - [2. Architecture](#2-architecture)
 - [3. Install](#3-install)
+  - [3.1. First setup](#31-first-setup)
 - [4. Local harness execution and imports](#4-local-harness-execution-and-imports)
 - [5. Permissions](#5-permissions)
 - [6. Security and data flow](#6-security-and-data-flow)
@@ -22,6 +23,7 @@ A full-tab agent IDE and optional side panel for OpenBrowser. The extension is a
 ## 1. What it does
 
 - Opens a full-tab workspace from the extension action and connects automatically to the local runtime via the origin-pinned Chrome Native Messaging host (`com.openbrowser.broker`), starting the local broker on demand when needed. Manual loopback pairing remains available at any time. The workspace topbar and command palette open the optional side panel.
+- Opens the setup on a new install, beside the 14-icon sidebar: a Start step, install OpenBrowser on this computer (macOS: copy the `curl -fsSL https://openbrowser.me/install.sh | bash` line; Windows and Linux: Download OpenBrowser, then Open), install Codex, Claude Code, Cursor or OpenCode with each maker's own installer, sign in with each agent's own command or save an API key or company account, create or choose a project, then watch the example. "Finish later" leaves one card and one button. "Start my first chat" creates the first thread in the chosen project and opens the four-stop tour; Settings, General has "Show the tour again".
 - Recognizes user shell and OS configuration variables across macOS (`~/.zshrc`, `~/.zprofile`, `~/.zshenv`, `~/.bashrc`, `~/.profile`), Linux (`/etc/environment`, `~/.config/environment.d/*.conf`, `~/.bashrc`, `~/.zshrc`, `~/.config/fish/config.fish`), and Windows (`HKLM`/`HKCU` Environment registry keys and PowerShell profiles) for `PATH` discovery, provider API key detection, and local harness execution while redacting all secret values.
 - Pairs with the local broker using a pairing code and first-message authentication. No bearer token is placed in a WebSocket URL.
 - Shows connection, host, harness, model, effort, permission mode, run state, and memory.
@@ -92,6 +94,19 @@ The bootstrap code is valid for 15 minutes. To pair a new surface after that win
 
 The command writes a mode-0600 renewal file for the running broker and exits. It does not restart the broker or restore a revoked session.
 
+### 3.1. First setup
+
+The first page of a new install is the setup. It replaces the thread list, the conversation and the inspector, and the sidebar keeps all 14 icons. The state comes from the computer each time, so a closed tab or a restart continues at the right step.
+
+1. **Start.** One heading, one sentence, one button, "Get started".
+2. **Install OpenBrowser on this computer.** macOS shows `curl -fsSL https://openbrowser.me/install.sh | bash` with a Copy button; paste it into Terminal and the page continues by itself. Windows and Linux show Download OpenBrowser, then Open; the `downloads` and `downloads.open` permissions are requested at that click, and a refusal shows a normal download link. No administrator password is asked.
+3. **Which agents do you want to use?** Codex and Claude Code are selected at first; Cursor and OpenCode are offered. The broker downloads and runs each maker's own installer on its own machine (HTTPS only, the maker's hosts only) and finds the new agent without a restart. No Node or administrator password is needed.
+4. **Sign in to your agents.** "Sign in" runs the agent's own command (`codex login`, `claude auth login`, `cursor-agent login`) and waits for its own status command; OpenBrowser never reads, copies or stores those sign-in tokens. Or fill in one account form: API key, Amazon Bedrock, Google Vertex AI (Codex only when the Google Cloud program is found), Microsoft Azure or LiteLLM. "Save and test" sends one small request ("Reply with OK.") and reports each agent separately. Secrets go to the broker secret store under `agent-account:<agent>`; non-secret fields (region, project, model, base URL) go to the broker's `accounts.json`. Codex company accounts use the generated profile `openbrowser`, which holds no key; the person's own `config.toml` is left alone.
+5. **Where should your agents work?** "Create a new project" makes a folder in `~/Projects`, with a first empty version when Git is usable; "Choose a folder I already have" opens the system folder window and leaves the folder unchanged.
+6. **One message, several agents.** An example that uses none of the person's plan and sends no request to the broker. "Start my first chat" creates the first thread in the chosen project and starts the four-stop tour: write what you want, `@` to show a tab, Several agents, and New thread. Escape, "Skip the tour" or "Done" ends it; it runs once; Settings, General, "Show the tour again" opens it again.
+
+"Finish later" appears in steps 2 to 4 and leaves one card ("Setup is not finished") with one button ("Finish setup"). New thread, Send and Choose a folder open the first unfinished step. The runtime address and pairing code are in Settings, section Connection.
+
 For a packaged build:
 
 ```sh
@@ -111,7 +126,7 @@ Links and session files with credential-like names are skipped. Titles and messa
 
 ## 5. Permissions
 
-The extension requests the narrowest permissions that work. Required permissions are `tabs`, `storage`, `sidePanel`, `debugger`, and `nativeMessaging`. Optional permissions are `identity` and `tabGroups`. No host permissions are declared, and page-text extraction is not implemented. Chrome does not allow `debugger` as an optional permission, so attachment remains gated by explicit per-tab HTTP(S) scope inclusion, a visible indicator, 30-second expiry, and automatic detach.
+The extension requests the narrowest permissions that work. Required permissions are `tabs`, `storage`, `sidePanel`, `debugger`, and `nativeMessaging`. Optional permissions are `identity`, `tabGroups`, `downloads`, and `downloads.open`. No host permissions are declared, and page-text extraction is not implemented. Chrome does not allow `debugger` as an optional permission, so attachment remains gated by explicit per-tab HTTP(S) scope inclusion, a visible indicator, 30-second expiry, and automatic detach.
 
 See [permission-justifications.md](permission-justifications.md) for the per-permission rationale and [privacy.html](privacy.html) for the privacy policy.
 

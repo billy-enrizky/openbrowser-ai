@@ -392,6 +392,9 @@ pub fn common_program_dirs() -> Vec<PathBuf> {
     [
         dirs::config_dir().map(|dir| dir.join("npm")),
         dirs::data_local_dir().map(|dir| dir.join("Microsoft/WinGet/Links")),
+        // The Cursor installer puts cursor-agent.cmd here and adds no PATH entry this
+        // process sees before its first probe.
+        dirs::data_local_dir().map(|dir| dir.join("cursor-agent")),
     ]
     .into_iter()
     .flatten()
@@ -456,6 +459,15 @@ mod tests {
             std::thread::sleep(time);
             drop(file);
         })
+    }
+
+    #[test]
+    fn common_dirs_include_the_cursor_installer_folder() {
+        let dirs = common_program_dirs();
+        assert!(
+            dirs.iter().any(|dir| dir.ends_with("cursor-agent")),
+            "{dirs:?}"
+        );
     }
 
     #[test]

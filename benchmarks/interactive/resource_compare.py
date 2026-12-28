@@ -43,6 +43,9 @@ MODULE = "benchmarks.interactive.resource_compare"
 LOGGER = logging.getLogger(__name__)
 DEFAULT_WORKDIR = Path("/tmp") if os.name != "nt" else Path(tempfile.gettempdir())
 SAMPLE_PREFIX = "r-"
+# 21 reconciles an out-of-tree enumerated child through the bounded exit fence when it is
+# proven gone or zombie and records the rejected child probe, so an unknown transient child
+# that exits mid-read does not latch the sample;
 # 20 skips the lineage walk for already-admitted or excluded child identities, so a known
 # child reparented to pid 1 between enumeration and its ppid read does not latch the sample;
 # 19 records the rejected child-identity check, gives an ambiguous exit fence a 100 ms bound,
@@ -51,8 +54,8 @@ SAMPLE_PREFIX = "r-"
 # 17 re-probes a child whose identity read fails mid-exit before it latches unknown;
 # 16 fails closed on inconsistent running rechecks, prunes incomplete discovery reuse,
 # rejects invalid service create times, and measures every cleanup orphan before signaling;
-# do not mix with v20 evidence.
-SAMPLER_METHOD_VERSION = 20
+# do not mix with v21 evidence.
+SAMPLER_METHOD_VERSION = 21
 NATIVE_SERVICE_METHOD_VERSION = 1
 _NATIVE_LIVE_STATUSES = frozenset(
     {"running", "sleeping", "disk-sleep", "idle", "waking", "parked", "locked", "waiting"}
@@ -2613,12 +2616,23 @@ class ProcessTreeSampler:
                 error_identity = (child_identity[0], -1.0)
                 lineage_error = ValueError("child lineage does not reach the enumerating parent")
                 setattr(lineage_error, "ob_stage", "child_lineage_out_of_tree")
+                exit_probe, final_probe = self._child_identity_exit_fence(child_identity[0])
+                if exit_probe is not None:
+                    self._record_child_identity_exit(lineage_error, child_identity[0], exit_probe, phase=phase)
+                    continue
+                probe_payload = self._child_identity_probe_payload(
+                    child_identity[0],
+                    final_probe,
+                    lineage_error,
+                    resolution="unknown",
+                )
                 self._note_read_error(
                     lineage_error,
                     identity=error_identity,
                     operation="child_identity",
                     phase=phase,
                     sample_index=self._ledger.samples,
+                    resolution_probe_override=probe_payload,
                 )
                 self._unverified.add(error_identity)
                 self._child_identity_unverified.add(error_identity)

@@ -99,10 +99,16 @@ def test_docs_navigation_root_readme_and_skill_reference_extension() -> None:
     surfaces = readme + page + skill + (EXT / "README.md").read_text(encoding="utf-8")
     assert "local or remote" not in surfaces.lower()
     assert "remote runtimes must use wss://" not in surfaces.lower()
-    app_source = (EXT / "src/App.tsx").read_text(encoding="utf-8")
-    chrome_source = (EXT / "src/lib/chrome.ts").read_text(encoding="utf-8")
+    sources = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in (EXT / "src").rglob("*")
+        if path.suffix in {".ts", ".tsx"} and ".test." not in path.name
+    )
     for permission in manifest["optional_permissions"]:
-        assert f'permissions.request({{ permissions: ["{permission}"]' in app_source + chrome_source, permission
+        pattern = re.compile(
+            r"permissions\.request\(\{\s*permissions:\s*\[[^\]]*[\"']" + re.escape(permission) + r"[\"']"
+        )
+        assert pattern.search(sources), permission
 
 
 def test_loopback_surfaces_do_not_claim_remote_hosts() -> None:

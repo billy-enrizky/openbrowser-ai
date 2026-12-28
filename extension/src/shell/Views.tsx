@@ -379,6 +379,7 @@ export function ThreadsView({
   onOpenWorkers,
   onOpenBrowser,
   onRunChange,
+  onNeedsSetup,
   orchestratedWorkers = 0,
 }: {
   broker: BrokerClient;
@@ -388,6 +389,7 @@ export function ThreadsView({
   onOpenWorkers: () => void;
   onOpenBrowser?: () => void;
   onRunChange?: (run: AgentRun) => void;
+  onNeedsSetup?: () => boolean;
   orchestratedWorkers?: number;
 }) {
   const store = useWorkspaceStore();
@@ -414,6 +416,7 @@ export function ThreadsView({
     [profileModels, selectedHarness, selection],
   );
   const canRun = Boolean(selectedHarness?.supports.agent_run);
+  const severalAgents = Boolean(thread?.several_agents);
   const subagentSurface = store.preferences.subagent_surface === "inline" ? "inline" : "side-panel";
   const [messages, setMessages] = useState<ThreadMessage[]>([]);
   const [draft, setDraft] = useState("");
@@ -995,7 +998,17 @@ export function ThreadsView({
     await applySelection({ ...selection, model_id: model.id, effort_id: nextEffort, provider_id: model.provider });
   };
 
+  const toggleSeveralAgents = async () => {
+    if (!thread) return;
+    try {
+      await update({ several_agents: !thread.several_agents });
+    } catch (error) {
+      toast.error(userErrorMessage(error, "Could not change the Several agents switch"));
+    }
+  };
+
   const submit = async () => {
+    if (onNeedsSetup?.()) return;
     if (!thread || !draft.trim() || sending || activeRun || queuePausedWithPending) return;
     closeMentionPicker();
     const prompt = takeDraft();
@@ -1006,6 +1019,7 @@ export function ThreadsView({
           thread_id: thread.thread_id,
           prompt,
           ...selection,
+          several_agents: Boolean(thread.several_agents),
           timeout_seconds: 0,
           provenance: {
             kind: "user",
@@ -1526,6 +1540,7 @@ export function ThreadsView({
               }}
             />
             <Button
+              id="at"
               className="composer-attach"
               size="icon"
               variant="ghost"
@@ -1568,6 +1583,22 @@ export function ThreadsView({
                   {selectedHarness?.permission_modes.map((mode) => <option key={mode.id} value={mode.id}>{mode.name}</option>)}
                 </Select>
               </>
+            ) : null}
+            {selectedHarness?.supports?.subagents ? (
+              <Button
+                id="many"
+                type="button"
+                size="sm"
+                variant={severalAgents ? "secondary" : "ghost"}
+                className="composer-several-agents"
+                data-testid="thread-several-agents"
+                aria-pressed={severalAgents}
+                title="Let the agent split this message between helpers"
+                onClick={() => void toggleSeveralAgents()}
+              >
+                <Users size={14} aria-hidden="true" />
+                Several agents
+              </Button>
             ) : null}
           </div>
           <div className="composer-submit">
@@ -1637,11 +1668,13 @@ export function ProjectsView({
   broker,
   onOpenProject,
   onSelectProject,
+  onNeedsSetup,
   revision = 0,
 }: {
   broker: BrokerClient;
   onOpenProject: (project: Project, tab: "files" | "diff" | "pull-request", worktree?: Worktree | null) => void;
   onSelectProject?: (project: Project, worktree?: Worktree | null) => void;
+  onNeedsSetup?: () => boolean;
   revision?: number;
 }) {
   const [projects, setProjects] = useState<Project[]>([]);
@@ -1720,6 +1753,7 @@ export function ProjectsView({
 
   const pickLocalFolder = async () => {
     if (broker.status !== "connected") {
+      if (onNeedsSetup?.()) return;
       setChooseError("Connect the runtime first to open the file manager.");
       return;
     }
@@ -1760,6 +1794,7 @@ export function ProjectsView({
     const trimmed = projectInput.trim();
     if (!trimmed) return;
     if (broker.status !== "connected") {
+      if (onNeedsSetup?.()) return;
       setChooseError("Connect the runtime first.");
       return;
     }
@@ -1853,7 +1888,6 @@ export function ProjectsView({
   return (
     <div className="view-stack" data-testid="choose-project-view">
       <header className="view-header"><h1>Choose a project</h1><Button variant="secondary" onClick={load}>Refresh</Button></header>
-      {broker.status !== "connected" ? <RuntimeConnectionCard broker={broker} /> : null}
       <Card>
         <div className="choose-project-card" data-testid="choose-project-card">
           <CardHeader title="Open or create a project" />

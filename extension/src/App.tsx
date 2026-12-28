@@ -1,12 +1,9 @@
 import {
   Activity,
-  Check,
-  ChevronRight,
   Moon,
   PanelRight,
   ShieldCheck,
   Sun,
-  X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast, Toaster } from "sonner";
@@ -48,57 +45,6 @@ async function sha256DataUrl(dataUrl: string): Promise<string> {
     .join("");
 }
 
-function SetupChecklist({
-  connected,
-  providerReady,
-  selection,
-  skillsInstalled,
-  busy,
-  onInstallSkills,
-  onDismiss,
-}: {
-  connected: boolean;
-  providerReady: boolean;
-  selection: Selection | null;
-  skillsInstalled: boolean;
-  busy: boolean;
-  onInstallSkills: () => void;
-  onDismiss: () => void;
-}) {
-  const steps = [
-    { label: "Connect the OpenBrowser runtime", done: connected },
-    { label: "Sign in with OAuth or an API key", done: providerReady },
-    { label: "Choose a harness", done: Boolean(selection?.harness_id) },
-    { label: "Choose a model and effort", done: Boolean(selection?.model_id && selection?.effort_id) },
-    { label: "Choose a permission mode", done: Boolean(selection?.permission_mode) },
-    { label: "Install OpenBrowser CLI and MCP skills", done: skillsInstalled },
-  ];
-  return (
-    <section className="setup-checklist" aria-label="First run setup" data-testid="onboarding">
-      <div className="setup-head">
-        <div>
-          <h2>Set up OpenBrowser</h2>
-        </div>
-        <Button variant="ghost" size="sm" onClick={onDismiss} aria-label="Dismiss setup checklist"><X size={15} /></Button>
-      </div>
-      <ol className="setup-steps">
-        {steps.map((step) => (
-          <li key={step.label} className={step.done ? "done" : ""}>
-            <span aria-hidden="true">{step.done ? <Check size={14} /> : <ChevronRight size={14} />}</span>
-            <span>{step.label}</span>
-            <span className="sr-only">{step.done ? "complete" : "not complete"}</span>
-          </li>
-        ))}
-      </ol>
-      <div className="button-row">
-        <Button data-testid="install-skills" variant="secondary" size="sm" onClick={onInstallSkills} loading={busy} disabled={!connected || skillsInstalled}>
-          Install CLI and MCP skills
-        </Button>
-      </div>
-    </section>
-  );
-}
-
 export function App({ surface, embedded = false, broker: externalBroker, manageConnection = true, activeThreadId = null, restoring = false }: { surface: "workspace" | "sidepanel"; embedded?: boolean; broker?: BrokerClient; manageConnection?: boolean; activeThreadId?: string | null; restoring?: boolean }) {
   const brokerRef = useRef<BrokerClient | null>(null);
   if (!brokerRef.current) brokerRef.current = new BrokerClient(surface);
@@ -120,9 +66,6 @@ export function App({ surface, embedded = false, broker: externalBroker, manageC
   const [receiptHash, setReceiptHash] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [theme, setTheme] = useState<"dark" | "light">("dark");
-  const [onboardingDismissed, setOnboardingDismissed] = useState(false);
-  const [skillsInstalled, setSkillsInstalled] = useState(false);
-  const [skillBusy, setSkillBusy] = useState(false);
   const [windowId, setWindowId] = useState<number | undefined>(undefined);
   const [internalRestoring, setInternalRestoring] = useState(manageConnection);
   const [logLimit, setLogLimit] = useState(50);
@@ -240,10 +183,9 @@ export function App({ surface, embedded = false, broker: externalBroker, manageC
 
   useEffect(() => {
     void (async () => {
-      const stored = await chrome.storage.local.get(["openbrowser.broker.url", "openbrowser.starPromptDismissed", "openbrowser.theme", "openbrowser.onboardingDismissed"]);
+      const stored = await chrome.storage.local.get(["openbrowser.broker.url", "openbrowser.starPromptDismissed", "openbrowser.theme"]);
       if (!brokerUrlDirty.current && typeof stored["openbrowser.broker.url"] === "string") setBrokerUrl(stored["openbrowser.broker.url"]);
       if (stored["openbrowser.starPromptDismissed"] === true) useWorkspaceStore.getState().setStarDismissed(true);
-      if (stored["openbrowser.onboardingDismissed"] === true) setOnboardingDismissed(true);
       const storedTheme = stored["openbrowser.theme"];
       if (storedTheme === "light" || storedTheme === "dark") setTheme(storedTheme);
       else if (window.matchMedia("(prefers-color-scheme: light)").matches) setTheme("light");
@@ -676,26 +618,6 @@ export function App({ surface, embedded = false, broker: externalBroker, manageC
 
   useEffect(() => broker.setBrowserRequestHandler(handleBrowserRequest), [broker, handleBrowserRequest]);
 
-  const installSkills = async () => {
-    setSkillBusy(true);
-    try {
-      const result = await broker.request("skills.install");
-      const linked = (result.targets ?? []).some((target: any) => target.status === "linked" || target.status === "current");
-      setSkillsInstalled(linked);
-      if (linked) toast.success("OpenBrowser skills installed or refreshed");
-      else toast.error("No skill target was linked. Review the install receipt.");
-    } catch (error) {
-      toast.error(userErrorMessage(error, "Skill installation failed"));
-    } finally {
-      setSkillBusy(false);
-    }
-  };
-
-  const dismissOnboarding = async () => {
-    setOnboardingDismissed(true);
-    await chrome.storage.local.set({ "openbrowser.onboardingDismissed": true });
-  };
-
   const buildReceipt = async () => {
     setBusy("receipt");
     try {
@@ -822,18 +744,6 @@ export function App({ surface, embedded = false, broker: externalBroker, manageC
 
       <main className="workspace-main">
         <h1 className="sr-only">Workspace</h1>
-
-        {!onboardingDismissed ? (
-          <SetupChecklist
-            connected={connected}
-            providerReady={Boolean(selectedModel && (selectedModel.provider === "none" || isNativeAuth || authStatus?.oauth?.authenticated || authStatus?.api_key?.authenticated))}
-            selection={store.selection}
-            skillsInstalled={skillsInstalled}
-            busy={skillBusy}
-            onInstallSkills={() => void installSkills()}
-            onDismiss={() => void dismissOnboarding()}
-          />
-        ) : null}
 
         <div className="grid">
           <div className="column">

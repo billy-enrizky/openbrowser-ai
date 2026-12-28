@@ -410,6 +410,8 @@ jobs:
           fi
       - name: Start, control and stop an agent from the extension
         run: uv run --no-project --with websockets==15.0.1 python scripts/ci/extension_smoke.py
+      - name: Click through the first setup to an answer that remembers
+        run: uv run --no-project --with websockets==15.0.1 python scripts/ci/extension_setup_check.py
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
@@ -417,6 +419,7 @@ jobs:
           path: |
             extension-smoke
             smoke-without-host
+            extension-setup-check
 
   record-timings:
     name: record-timings

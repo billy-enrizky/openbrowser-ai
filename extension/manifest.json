@@ -13,7 +13,9 @@
   ],
   "optional_permissions": [
     "identity",
-    "tabGroups"
+    "tabGroups",
+    "downloads",
+    "downloads.open"
   ],
   "background": {
     "service_worker": "background.js",

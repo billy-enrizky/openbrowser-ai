@@ -10,6 +10,7 @@ export interface Thread {
   model_id: string;
   effort_id: string;
   permission_mode: string;
+  several_agents?: boolean;
   status: "active" | "working" | "settled" | "snoozed" | "archived";
   pinned: boolean;
   snoozed_until_ms: number | null;
@@ -369,4 +370,54 @@ export interface ImportedSession {
   project: string;
   /// Null when the file is too large to count its messages.
   messages: number | null;
+}
+
+export type SetupAccountKind = "api_key" | "bedrock" | "vertex" | "azure" | "litellm";
+
+export type SetupNext = "agents" | "sign_in" | "project" | null;
+
+export interface SetupAgent {
+  id: string;
+  name: string;
+  installed: boolean;
+  version: string | null;
+  ready: boolean;
+  method: string | null;
+  accounts: SetupAccountKind[];
+  install: string;
+  sign_in: string;
+}
+
+export interface SetupStatus {
+  agents: SetupAgent[];
+  git: boolean;
+  project: boolean;
+  next: SetupNext;
+}
+
+export interface AgentInstallProgress {
+  agent_id: string;
+  state: "downloading" | "installing" | "done" | "failed";
+  error: string | null;
+}
+
+export interface AgentSignInProgress {
+  agent_id: string;
+  state: "waiting" | "done" | "failed" | "cancelled";
+  url: string | null;
+  error: string | null;
+}
+
+export interface AgentAccountSaveInput {
+  agent_ids: string[];
+  kind: SetupAccountKind;
+  fields: Record<string, string>;
+  model?: string | null;
+}
+
+export interface AgentAccountSaveResult {
+  agent_id: string;
+  ok: boolean;
+  error?: string;
+  models?: string[];
 }
