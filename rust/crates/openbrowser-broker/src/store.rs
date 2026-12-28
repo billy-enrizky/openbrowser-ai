@@ -482,6 +482,14 @@ impl OutboxStore {
         (entry["status"] == "succeeded").then(|| entry["result"].clone())
     }
 
+    /// True when this operation was already recorded with different values.
+    pub(crate) fn started_with_other_values(&self, key: &str, payload: &Value) -> bool {
+        self.entries
+            .get(key)
+            .and_then(|entry| entry.get("payload"))
+            .is_some_and(|stored| stored != payload)
+    }
+
     /// The entry to record before an effect runs. `None` when it already happened.
     pub fn next_start(
         &self,
@@ -489,6 +497,9 @@ impl OutboxStore {
         key: &str,
         payload: Value,
     ) -> Result<Option<Value>, String> {
+        if self.started_with_other_values(key, &payload) {
+            return Err("this action was started with other values".into());
+        }
         let now = now_ms();
         let earlier = self.entries.get(key);
         match earlier.and_then(|entry| entry["status"].as_str()) {

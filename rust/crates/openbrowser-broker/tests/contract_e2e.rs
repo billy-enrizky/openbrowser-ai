@@ -869,6 +869,31 @@ async fn automation_run_intent_is_marked_in_doubt_after_restart() {
 }
 
 #[tokio::test]
+async fn an_operation_id_with_other_values_is_refused() {
+    let home = TempDir::new().unwrap();
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let first = rpc(
+        &mut ws,
+        "worktree.cleanup",
+        json!({"operation_id": "op-stable", "path": "one"}),
+    )
+    .await;
+    assert_eq!(first["type"], "worktree.cleanup.error", "{first}");
+    let second = rpc(
+        &mut ws,
+        "worktree.cleanup",
+        json!({"operation_id": "op-stable", "path": "two"}),
+    )
+    .await;
+    assert_eq!(second["code"], "invalid_request", "{second}");
+    assert_eq!(
+        second["error"], "this action was started with other values",
+        "{second}"
+    );
+}
+
+#[tokio::test]
 async fn unusable_requests_are_refused() {
     let home = TempDir::new().unwrap();
     let broker = start_broker(home.path()).await;

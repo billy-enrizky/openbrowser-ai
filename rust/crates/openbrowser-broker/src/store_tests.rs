@@ -230,8 +230,10 @@ fn an_effect_is_recorded_before_it_runs_and_answers_again_afterwards() {
         .unwrap();
     outbox.apply(&started["payload"]);
     assert_eq!(outbox.entries["start:r1"]["status"], "running");
-    let again = outbox.next_start("terminal.start", "start:r1", json!({}));
+    let again = outbox.next_start("terminal.start", "start:r1", json!({"request_id": "r1"}));
     assert!(again.unwrap_err().contains("already running"));
+    let other = outbox.next_start("terminal.start", "start:r1", json!({"request_id": "r2"}));
+    assert!(other.unwrap_err().contains("other values"));
 
     let end = outbox.next_end("start:r1", Ok(&json!({"terminal_id": "t1"})));
     let ended = events.append("effect.succeeded", end.unwrap()).unwrap();

@@ -1976,7 +1976,7 @@ export function DiffPanel({ broker, project, initialWorktreeId, onProjectChanged
     if (!window.confirm(`Approve ${method} on ${selectedWorktree.slug} (${selectedWorktree.branch})?`)) return;
     setGitBusy(true);
     try {
-      const operationKey = `${method}:${project.id}:${selectedWorktree.id}:${commitMessage.trim()}`;
+      const operationKey = `${method}:${project.id}:${selectedWorktree.id}:${selectedWorktree.head ?? ""}:${commitMessage.trim()}`;
       const payload = {
         project_id: project.id,
         worktree_id: selectedWorktree.id,

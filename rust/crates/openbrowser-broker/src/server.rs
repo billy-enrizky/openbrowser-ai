@@ -499,6 +499,12 @@ impl BrokerState {
         key: &str,
         payload: Value,
     ) -> Result<Option<Value>, (String, String)> {
+        if self.outbox.started_with_other_values(key, &payload) {
+            return Err((
+                "invalid_request".into(),
+                "this action was started with other values".into(),
+            ));
+        }
         let entry = self
             .outbox
             .next_start(effect_type, key, payload)

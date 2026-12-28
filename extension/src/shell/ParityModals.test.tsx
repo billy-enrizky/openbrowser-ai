@@ -1269,6 +1269,81 @@ describe("Parity modals and workbench surfaces", () => {
     expect(container.querySelector("[data-testid=git-pr-url]")?.textContent).toContain("https://example.test/pr/1");
   });
 
+  it("uses a fresh operation key after a timed-out push and a new commit", async () => {
+    let head = "head-one";
+    const makeProject = (): Project => ({
+      id: "proj-op",
+      path: "/tmp/openbrowser-op",
+      name: "openbrowser",
+      branch: "main",
+      head: "abcdef0123456789",
+      dirty: false,
+      changed_files: 0,
+      is_default: true,
+      worktrees: [
+        {
+          id: "wt-op",
+          slug: "task-op",
+          path: "/tmp/openbrowser-op/.worktrees/task-op",
+          branch: "agent/task-op",
+          owned: true,
+          pushed: false,
+          pr_url: null,
+          created_at_ms: 1,
+          head,
+        },
+      ],
+    });
+    const project = makeProject();
+    const operationCalls: Array<{ method: string; key: string }> = [];
+    const broker = makeMockBroker(async (method) => {
+      if (method === "project.diff") return { diff: "" };
+      if (method === "project.list") return { projects: [makeProject()] };
+      if (method === "git.commit") return { committed: true };
+      return {};
+    });
+    let pushes = 0;
+    broker.requestWithOperation = vi.fn(async (method: string, key: string, params?: Record<string, unknown>) => {
+      operationCalls.push({ method, key });
+      if (method === "git.push") {
+        pushes += 1;
+        if (pushes === 1) throw new Error("timed out");
+        return { pushed: true };
+      }
+      if (method === "git.commit") {
+        head = "head-two";
+        return { committed: true };
+      }
+      return (broker.request as unknown as (method: string, params?: Record<string, unknown>) => Promise<unknown>)(method, params);
+    }) as unknown as typeof broker.requestWithOperation;
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    await act(async () => {
+      root.render(<DiffPanel broker={broker} project={project} />);
+    });
+    await settle();
+    await act(async () => {
+      (container.querySelector("[data-testid=git-push-btn]") as HTMLButtonElement).click();
+    });
+    await settle();
+    await act(async () => {
+      setNativeValue(container.querySelector("[data-testid=git-commit-message]") as HTMLInputElement, "new commit");
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid=git-commit-btn]") as HTMLButtonElement).click();
+    });
+    await settle();
+    await act(async () => {
+      (container.querySelector("[data-testid=git-push-btn]") as HTMLButtonElement).click();
+    });
+    await settle();
+    expect(confirmSpy).toHaveBeenCalled();
+    const pushCalls = operationCalls.filter((call) => call.method === "git.push");
+    expect(pushCalls).toHaveLength(2);
+    expect(pushCalls[0]?.key).toContain("head-one");
+    expect(pushCalls[1]?.key).toContain("head-two");
+    expect(pushCalls[1]?.key).not.toBe(pushCalls[0]?.key);
+  });
+
   it("ignores a stale main-checkout diff response after worktree selection (T3-GAP-08)", async () => {
     const project: Project = {
       id: "proj-race",
