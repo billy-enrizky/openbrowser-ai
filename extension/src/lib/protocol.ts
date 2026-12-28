@@ -316,6 +316,7 @@ const MAX_BROKER_DETAIL_CHARS = 240;
 export function brokerErrorDetail(message: string): string {
   const detail = message
     .replace(/\s+/g, " ")
+    .replace(/^ ?[a-z]+(?:_[a-z]+)+: /, "")
     .replace(/(bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1[redacted]")
     .replace(/([?&](?:access_token|api_key|key|secret|token)=)[^&\s]+/gi, "$1[redacted]")
     .trim();

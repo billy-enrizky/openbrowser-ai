@@ -795,3 +795,16 @@ describe("live event dispatch", () => {
     expect((client as any).lastSeq).toBe(3);
   });
 });
+
+describe("broker error text", () => {
+  it("drops the internal code in front of the reason", () => {
+    const error = new BrokerError({ code: "invalid_request", message: "approve_then_change_argv: The command changed.", method: "terminal.start", request_id: "r1" });
+    expect(userErrorMessage(error)).toContain("The command changed.");
+    expect(userErrorMessage(error)).not.toContain("approve_then_change_argv");
+  });
+
+  it("keeps a normal sentence that has a colon", () => {
+    const error = new BrokerError({ code: "invalid_request", message: "unknown project: sample", method: "project.read", request_id: "r2" });
+    expect(userErrorMessage(error)).toContain("unknown project: sample");
+  });
+});
