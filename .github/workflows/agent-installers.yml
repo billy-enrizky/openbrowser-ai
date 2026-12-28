@@ -1,0 +1,32 @@
+name: Agent installer probe
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/ci/agent_install_probe.py'
+      - '.github/workflows/agent-installers.yml'
+  workflow_dispatch:
+
+jobs:
+  probe:
+    name: agent installers (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Probe installers
+        run: python scripts/ci/agent_install_probe.py --output agent-install-facts-${{ matrix.os }}.jsonl
+      - name: Upload facts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-install-facts-${{ matrix.os }}
+          path: agent-install-facts-${{ matrix.os }}.jsonl
+          if-no-files-found: error
