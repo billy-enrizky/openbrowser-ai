@@ -43,11 +43,12 @@ MODULE = "benchmarks.interactive.resource_compare"
 LOGGER = logging.getLogger(__name__)
 DEFAULT_WORKDIR = Path("/tmp") if os.name != "nt" else Path(tempfile.gettempdir())
 SAMPLE_PREFIX = "r-"
+# 18 proves an exiting child through raw /proc when psutil fails before returning a process;
 # 17 re-probes a child whose identity read fails mid-exit before it latches unknown;
 # 16 fails closed on inconsistent running rechecks, prunes incomplete discovery reuse,
 # rejects invalid service create times, and measures every cleanup orphan before signaling;
 # do not mix with v16 evidence.
-SAMPLER_METHOD_VERSION = 17
+SAMPLER_METHOD_VERSION = 18
 NATIVE_SERVICE_METHOD_VERSION = 1
 _NATIVE_LIVE_STATUSES = frozenset(
     {"running", "sleeping", "disk-sleep", "idle", "waking", "parked", "locked", "waiting"}
@@ -116,6 +117,8 @@ _CLOCK_BOUNDARY_TOLERANCE_SECONDS = 0.05
 _DISCOVERY_CADENCE_SECONDS = 0.5
 _CHILD_IDENTITY_EXIT_PROBE_ATTEMPTS = 3
 _CHILD_IDENTITY_EXIT_PROBE_DELAY_SECONDS = 0.005
+_RAW_PROC_STAT_MAX_BYTES = 8192
+_RAW_PROC_LIVE_STATES = frozenset({b"R", b"S", b"D", b"T", b"t", b"I", b"K", b"W", b"P"})
 _MAX_PID = (1 << 31) - 1
 ReadIdentity = tuple[int | None, float | None]
 
@@ -679,6 +682,69 @@ def _valid_create_time(value: object) -> bool:
     return _positive_time_value(value) is not None
 
 
+def _raw_proc_exit_state(pid: int, *, procfs_path: str | None = None) -> str | None:
+    """Prove a PID gone or zombie from a bounded raw /proc stat read.
+
+    Linux psutil reads /proc/<pid>/stat inside Process.__init__. A child that
+    exits mid-read can raise ValueError before a Process object exists, so
+    psutil's own exception classes cannot prove the exit. This fence accepts
+    only a missing stat file or an explicit Z/X/x state. A live, unreadable,
+    malformed, or oversized record stays unknown and fails closed.
+    """
+    if not _valid_pid(pid):
+        return None
+    if procfs_path is None:
+        configured = getattr(psutil, "PROCFS_PATH", None)
+        if isinstance(configured, str) and configured:
+            procfs_path = configured
+        elif sys.platform.startswith("linux"):
+            procfs_path = "/proc"
+        else:
+            return None
+    if not isinstance(procfs_path, str) or not os.path.isabs(procfs_path):
+        return None
+    try:
+        if not os.path.isdir(procfs_path):
+            return None
+        if procfs_path == "/proc" and not os.path.isfile(os.path.join(procfs_path, "self", "stat")):
+            return None
+        stat_path = os.path.join(procfs_path, str(pid), "stat")
+        flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            descriptor = os.open(stat_path, flags)
+        except (FileNotFoundError, ProcessLookupError):
+            return "gone"
+        except OSError:
+            return None
+        try:
+            with os.fdopen(descriptor, "rb") as handle:
+                data = handle.read(_RAW_PROC_STAT_MAX_BYTES + 1)
+        except (OSError, ValueError):
+            return None
+    except OSError:
+        return None
+    if len(data) > _RAW_PROC_STAT_MAX_BYTES:
+        return None
+    left = data.find(b"(")
+    right = data.rfind(b")")
+    if left <= 0 or right <= left or right + 3 > len(data) or data[right + 1 : right + 2] != b" ":
+        return None
+    raw_pid = data[:left].strip()
+    if not raw_pid.isdigit() or int(raw_pid) != pid:
+        return None
+    fields = data[right + 2 :].split()
+    if len(fields) < 22:
+        return None
+    state = fields[0]
+    if state == b"Z":
+        return "zombie"
+    if state in {b"X", b"x"}:
+        return "gone"
+    if state in _RAW_PROC_LIVE_STATES:
+        return "alive"
+    return None
+
+
 def _clock_reading() -> tuple[float, float, float] | None:
     """Capture wall, monotonic, and boot time for boundary continuity checks."""
     try:
@@ -1053,6 +1119,14 @@ class ProcessTreeSampler:
         status: str | None = None
         running: bool | None = None
 
+        def raw_exit() -> tuple[str, str | None, bool] | None:
+            state = _raw_proc_exit_state(pid)
+            if state == "gone":
+                return "gone", None, False
+            if state == "zombie":
+                return "zombie", psutil.STATUS_ZOMBIE, False
+            return None
+
         def finish(
             resolution: str, error: BaseException | None = None, *, operation: str
         ) -> tuple[str, BaseException | None]:
@@ -1084,7 +1158,11 @@ class ProcessTreeSampler:
         except psutil.NoSuchProcess as error:
             resolution = "gone" if _exit_error_for_pid(error, pid) else "unknown"
             return finish(resolution, error, operation="factory")
-        except (psutil.Error, OSError) as error:
+        except (psutil.Error, OSError, TypeError, ValueError) as error:
+            raw = raw_exit()
+            if raw is not None:
+                resolution, status, running = raw
+                return finish(resolution, error, operation="factory")
             return finish("unknown", error, operation="factory")
         try:
             actual_pid = process.pid
@@ -1103,7 +1181,11 @@ class ProcessTreeSampler:
         except psutil.NoSuchProcess as error:
             resolution = "gone" if _exit_error_for_pid(error, pid) else "unknown"
             return finish(resolution, error, operation="is_running")
-        except (psutil.Error, OSError) as error:
+        except (psutil.Error, OSError, TypeError, ValueError) as error:
+            raw = raw_exit()
+            if raw is not None:
+                resolution, status, running = raw
+                return finish(resolution, error, operation="is_running")
             return finish("unknown", error, operation="is_running")
         running = running_value if type(running_value) is bool else None
         if running is None:
@@ -1116,7 +1198,11 @@ class ProcessTreeSampler:
         except psutil.NoSuchProcess as error:
             resolution = "gone" if _exit_error_for_pid(error, pid) else "unknown"
             return finish(resolution, error, operation="create_time")
-        except (psutil.Error, OSError) as error:
+        except (psutil.Error, OSError, TypeError, ValueError) as error:
+            raw = raw_exit()
+            if raw is not None:
+                resolution, status, running = raw
+                return finish(resolution, error, operation="create_time")
             return finish("unknown", error, operation="create_time")
         if not _valid_create_time(current):
             return finish("unknown", ValueError("invalid current create time"), operation="create_time")
@@ -1141,7 +1227,11 @@ class ProcessTreeSampler:
         except psutil.NoSuchProcess as error:
             resolution = "gone" if _exit_error_for_pid(error, pid) else "unknown"
             return finish(resolution, error, operation="status")
-        except (psutil.Error, OSError) as error:
+        except (psutil.Error, OSError, TypeError, ValueError) as error:
+            raw = raw_exit()
+            if raw is not None:
+                resolution, status, running = raw
+                return finish(resolution, error, operation="status")
             return finish("unknown", error, operation="status")
         status = status_value if isinstance(status_value, str) and status_value in _PROCESS_STATUSES else None
         if status_value == psutil.STATUS_ZOMBIE:
@@ -1198,8 +1288,10 @@ class ProcessTreeSampler:
             verification = "no_such_process" if _exit_error_for_pid(error, pid) else "pid_mismatch"
             resolution = "gone" if verification == "no_such_process" else "unknown"
             return finish(resolution, error, "identity_fence", verification, operation="factory")
-        except (psutil.Error, OSError) as error:
-            return finish("unknown", error, "identity_fence", "unknown", operation="factory")
+        except (psutil.Error, OSError, TypeError, ValueError) as error:
+            raw = _raw_proc_exit_state(pid)
+            resolution = "zombie" if raw == "zombie" else "gone" if raw == "gone" else "unknown"
+            return finish(resolution, error, "identity_fence", "unknown", operation="factory")
         try:
             actual_pid = process.pid
         except Exception as error:
@@ -1231,8 +1323,10 @@ class ProcessTreeSampler:
             verification = "no_such_process" if _exit_error_for_pid(error, pid) else "pid_mismatch"
             resolution = "gone" if verification == "no_such_process" else "unknown"
             return finish(resolution, error, "identity_fence", verification, operation="create_time")
-        except (psutil.Error, OSError) as error:
-            return finish("unknown", error, "identity_fence", "unknown", operation="create_time")
+        except (psutil.Error, OSError, TypeError, ValueError) as error:
+            raw = _raw_proc_exit_state(pid)
+            resolution = "zombie" if raw == "zombie" else "gone" if raw == "gone" else "unknown"
+            return finish(resolution, error, "identity_fence", "unknown", operation="create_time")
         if not _valid_create_time(current):
             return finish(
                 "unknown",
@@ -1404,6 +1498,8 @@ class ProcessTreeSampler:
                 return "gone", observed_ctime, None
             return "unknown", observed_ctime, error
         except (psutil.Error, OSError, TypeError, ValueError) as error:
+            if _raw_proc_exit_state(pid) in {"gone", "zombie"}:
+                return "gone", observed_ctime, None
             return "unknown", observed_ctime, error
         try:
             actual_pid = getattr(fresh, "pid", None)
@@ -1417,6 +1513,8 @@ class ProcessTreeSampler:
                 return "gone", observed_ctime, None
             return "unknown", observed_ctime, error
         except (psutil.Error, OSError, TypeError, ValueError) as error:
+            if _raw_proc_exit_state(pid) in {"gone", "zombie"}:
+                return "gone", observed_ctime, None
             return "unknown", observed_ctime, error
         if _valid_create_time(observed_ctime) and current != observed_ctime:
             return "reused", current, None
@@ -1427,6 +1525,8 @@ class ProcessTreeSampler:
                 return "gone", current, None
             return "unknown", current, error
         except (psutil.Error, OSError, TypeError, ValueError) as error:
+            if _raw_proc_exit_state(pid) in {"gone", "zombie"}:
+                return "gone", current, None
             return "unknown", current, error
         if type(status) is not str or status not in _PROCESS_STATUSES:
             return "unknown", current, ValueError("invalid running recheck status")
@@ -1439,6 +1539,8 @@ class ProcessTreeSampler:
                 return "gone", current, None
             return "unknown", current, error
         except (psutil.Error, OSError, TypeError, ValueError) as error:
+            if _raw_proc_exit_state(pid) in {"gone", "zombie"}:
+                return "gone", current, None
             return "unknown", current, error
         if running is False:
             return "unknown", current, ValueError("live status after false running recheck")
@@ -1448,6 +1550,16 @@ class ProcessTreeSampler:
 
     def _probe_identity(self, pid: int) -> _IdentityProbe:
         factory_pid: int | None = None
+
+        def raw_exit(error: BaseException) -> tuple[str | None, bool | None]:
+            if _exit_error_for_pid(error, pid):
+                return None, False
+            state = _raw_proc_exit_state(pid)
+            if state == "gone":
+                return None, False
+            if state == "zombie":
+                return psutil.STATUS_ZOMBIE, False
+            return None, None
 
         def result(
             ctime: float | None,
@@ -1476,8 +1588,8 @@ class ProcessTreeSampler:
             process = self._process(pid)
         except Exception as error:
             fact = _exception_pid_fact(error, pid)
-            running = False if _exit_error_for_pid(error, pid) else None
-            return result(None, None, running, type(error).__name__, _safe_errno(error), fact)
+            raw_status, running = raw_exit(error)
+            return result(None, raw_status, running, type(error).__name__, _safe_errno(error), fact)
         try:
             actual_pid = process.pid
         except Exception as error:
@@ -1494,8 +1606,8 @@ class ProcessTreeSampler:
             ctime = value
         except Exception as error:
             fact = _exception_pid_fact(error, pid)
-            running = False if _exit_error_for_pid(error, pid) else None
-            return result(None, None, running, type(error).__name__, _safe_errno(error), fact)
+            raw_status, running = raw_exit(error)
+            return result(None, raw_status, running, type(error).__name__, _safe_errno(error), fact)
         try:
             value = process.status()
             if not isinstance(value, str) or value not in _PROCESS_STATUSES:
@@ -1503,8 +1615,8 @@ class ProcessTreeSampler:
             status = value
         except Exception as error:
             fact = _exception_pid_fact(error, pid)
-            running = False if _exit_error_for_pid(error, pid) else None
-            return result(ctime, None, running, type(error).__name__, _safe_errno(error), fact)
+            raw_status, running = raw_exit(error)
+            return result(ctime, raw_status, running, type(error).__name__, _safe_errno(error), fact)
         try:
             value = process.is_running()
             if type(value) is not bool:
@@ -1512,7 +1624,9 @@ class ProcessTreeSampler:
             running = value
         except Exception as error:
             fact = _exception_pid_fact(error, pid)
-            running = False if _exit_error_for_pid(error, pid) else None
+            raw_status, running = raw_exit(error)
+            if running is False:
+                status = raw_status
             return result(ctime, status, running, type(error).__name__, _safe_errno(error), fact)
         if running is False:
             state, fresh_ctime, error = self._confirm_not_running(pid, ctime)
