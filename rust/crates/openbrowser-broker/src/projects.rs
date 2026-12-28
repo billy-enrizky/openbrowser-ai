@@ -3135,7 +3135,13 @@ mod tests {
         let checkout = ["-c", "core.autocrlf=true", "checkout", "--", "file.txt"];
         git_write_cmd(repo.path(), &checkout).unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "one\r\ntwo\r\n");
-        let status = |outside| {
+        let mut age = 0;
+        let mut status = |outside| {
+            // A new file time makes git compare the content and ignore its cache.
+            age += 100;
+            let time = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
+            let handle = fs::OpenOptions::new().write(true).open(&file).unwrap();
+            handle.set_modified(time).unwrap();
             git_read(repo.path(), &["status", "--porcelain"], outside)
                 .unwrap()
                 .trim()
@@ -3974,7 +3980,7 @@ mod tests {
 
         let bin = root.join("bin");
         fs::create_dir_all(&bin).unwrap();
-        let editor = bin.join("code");
+        let editor = bin.join(format!("code{}", std::env::consts::EXE_SUFFIX));
         let marker = root.join("editor-target.txt");
         let marker_s = marker.to_string_lossy().replace('\'', "'\"'\"'");
         fs::write(
