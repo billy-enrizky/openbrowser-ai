@@ -32,6 +32,14 @@ async function settle(ms = 15) {
   });
 }
 
+/** Waits for an element, since a busy machine needs longer than any fixed pause. */
+async function shown<T extends Element = HTMLElement>(selector: string): Promise<T> {
+  for (let tries = 0; tries < 200 && !document.querySelector(selector); tries += 1) await settle(10);
+  const element = document.querySelector<T>(selector);
+  expect(element, selector).not.toBeNull();
+  return element!;
+}
+
 describe("RightInspector icon tab bar", () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -1413,38 +1421,23 @@ describe("RightInspector all-tab browser controls", () => {
     render(broker);
     await settle(40);
 
-    await act(async () => {
-      (container.querySelector("[data-testid=inspector-menu-11]") as HTMLButtonElement).click();
-    });
-    await settle(30);
-    expect(document.querySelector("[data-testid=inspector-menu-popup-11]")).not.toBeNull();
-    await act(async () => {
-      (document.querySelector("[data-testid=inspector-rename-11]") as HTMLElement).click();
-    });
-    await settle(30);
-    const renameInput = container.querySelector<HTMLInputElement>("[data-testid=inspector-rename-input-11]");
-    expect(renameInput).not.toBeNull();
-    await act(async () => {
-      setNativeValue(renameInput!, "Runbook");
-    });
+    const menu = await shown("[data-testid=inspector-menu-11]");
+    await act(async () => menu.click());
+    const rename = await shown("[data-testid=inspector-rename-11]");
+    await act(async () => rename.click());
+    const renameInput = await shown<HTMLInputElement>("[data-testid=inspector-rename-input-11]");
+    await act(async () => setNativeValue(renameInput, "Runbook"));
     await act(async () => {
       container.querySelector<HTMLFormElement>("[data-testid=inspector-rename-form-11]")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
     await settle(40);
 
-    await act(async () => {
-      (container.querySelector("[data-testid=inspector-menu-11]") as HTMLButtonElement).click();
-    });
-    await settle(30);
-    await act(async () => {
-      (document.querySelector("[data-testid=inspector-navigate-11]") as HTMLElement).click();
-    });
-    await settle(30);
-    const navigateInput = container.querySelector<HTMLInputElement>("[data-testid=inspector-navigate-input-11]");
-    expect(navigateInput).not.toBeNull();
-    await act(async () => {
-      setNativeValue(navigateInput!, "https://docs.example.com/runbook");
-    });
+    const menuAgain = await shown("[data-testid=inspector-menu-11]");
+    await act(async () => menuAgain.click());
+    const navigate = await shown("[data-testid=inspector-navigate-11]");
+    await act(async () => navigate.click());
+    const navigateInput = await shown<HTMLInputElement>("[data-testid=inspector-navigate-input-11]");
+    await act(async () => setNativeValue(navigateInput, "https://docs.example.com/runbook"));
     await act(async () => {
       container.querySelector<HTMLFormElement>("[data-testid=inspector-navigate-form-11]")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
