@@ -66,6 +66,9 @@ def test_readme_privacy_permissions_and_store_listing_are_complete() -> None:
     ):
         assert phrase in privacy, phrase
     assert "extension/privacy.html" in listing
+    assert "https://openbrowser.me/privacy" in listing
+    summary = listing.split("## 2. Summary", 1)[1].split("## 3.", 1)[0].strip()
+    assert 0 < len(summary) <= 132, len(summary)
     assert "extension/store/screenshot-1280x800-dark.png" in listing
     assert "extension/store/promo-440x280.png" in listing
     assert "No host permissions are declared" in justifications
