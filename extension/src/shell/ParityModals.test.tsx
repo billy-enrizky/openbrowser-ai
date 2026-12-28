@@ -215,6 +215,17 @@ describe("Parity modals and workbench surfaces", () => {
     await settle();
     expect(container.querySelector("[data-testid=settings-mcp-pane]")?.textContent).toContain("No MCP configuration targets");
 
+    const chatBtn = container.querySelector("[data-testid=settings-section-chat]") as HTMLButtonElement;
+    await act(async () => {
+      chatBtn.click();
+    });
+    expect(container.querySelector("[data-testid=settings-chat-pane]")).not.toBeNull();
+    expect(container.querySelector("[data-testid=settings-followup-mode]")).toBeNull();
+    expect(
+      Array.from(container.querySelectorAll("option")).some((option) => /steer/i.test(option.textContent ?? "")),
+    ).toBe(false);
+    expect(container.querySelector("[data-testid=settings-chat-pane]")?.textContent?.toLowerCase()).not.toContain("steer");
+
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     });
@@ -1557,7 +1568,8 @@ describe("Parity modals and workbench surfaces", () => {
     expect(panel).not.toBeNull();
     expect(panel.getAttribute("data-paused")).toBe("true");
     expect(panel.textContent).toContain("Run the tests");
-    expect(panel.textContent).toContain("Focus on parser");
+    expect(panel.textContent).not.toContain("Focus on parser");
+    expect(container.querySelector("[data-testid=thread-steer-item]")).toBeNull();
     expect(panel.textContent).toContain("Paused after stop");
     expect(container.querySelector("[data-testid=queue-paused-note]")).not.toBeNull();
 
@@ -1733,7 +1745,7 @@ describe("Parity modals and workbench surfaces", () => {
     expect(container.querySelector("[data-testid=thread-draft-status]")?.textContent).toBe("Draft saved");
   });
 
-  it("routes the active-run follow-up control and Enter through the stored Chat preference (T3-SB-05, T3-SET-04)", async () => {
+  it("queues the follow-up from Enter and the button while an agent works, even when the saved preference says steer (T3-SB-05, T3-SET-04)", async () => {
     useWorkspaceStore.setState({
       status: "connected",
       capabilities: testCapabilities,
@@ -1748,7 +1760,6 @@ describe("Parity modals and workbench surfaces", () => {
       if (method === "audit.list") return { events: [] };
       if (method === "thread.queue.list") return { queue: null };
       if (method === "thread.queue.add") return { queued: { queue_id: "q-1" } };
-      if (method === "thread.queue.steer") return { steer: { steer_id: "s-1" } };
       if (method === "thread.draft.discard") return { discarded: true };
       return {};
     });
@@ -1760,33 +1771,19 @@ describe("Parity modals and workbench surfaces", () => {
     await settle();
     expect(container.querySelector("[data-testid=run-state]")?.getAttribute("data-status")).toBe("streaming");
 
-    const textarea = container.querySelector("#thread-composer") as HTMLTextAreaElement;
-    await act(async () => {
-      setNativeValue(textarea, "Steer now");
-    });
-    const steerButton = container.querySelector("[data-testid=steer-run]") as HTMLButtonElement;
-    expect(steerButton?.getAttribute("data-followup-mode")).toBe("steer");
-    expect(container.querySelector("[data-testid=queue-followup]")).toBeNull();
-    expect(container.querySelector("[data-testid=send-message]")).toBeNull();
-    await act(async () => {
-      steerButton.click();
-    });
-    await settle();
-    expect(broker.request).toHaveBeenCalledWith("thread.queue.steer", {
-      thread_id: "t-1",
-      instruction: "Steer now",
-      permission_mode: "supervised",
-    });
+    const steerControl = Array.from(container.querySelectorAll("button")).find(
+      (button) => (button.textContent ?? "").trim() === "Steer",
+    );
+    expect(steerControl).toBeUndefined();
 
-    await act(async () => {
-      useWorkspaceStore.setState({ preferences: { followup_mode: "queue" } });
-    });
+    const textarea = container.querySelector("#thread-composer") as HTMLTextAreaElement;
     await act(async () => {
       setNativeValue(textarea, "Follow up task");
     });
     const queueButton = container.querySelector("[data-testid=queue-followup]") as HTMLButtonElement;
-    expect(queueButton?.getAttribute("data-followup-mode")).toBe("queue");
+    expect(queueButton).not.toBeNull();
     expect(container.querySelector("[data-testid=steer-run]")).toBeNull();
+    expect(container.querySelector("[data-testid=send-message]")).toBeNull();
     await act(async () => {
       queueButton.click();
     });
@@ -1817,17 +1814,21 @@ describe("Parity modals and workbench surfaces", () => {
     });
 
     await act(async () => {
-      setNativeValue(textarea, "Modifier takes the other route");
+      setNativeValue(textarea, "Modifier still queues");
     });
     await act(async () => {
       textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true }));
     });
     await settle();
-    expect(broker.request).toHaveBeenCalledWith("thread.queue.steer", {
+    expect(broker.request).toHaveBeenCalledWith("thread.queue.add", {
       thread_id: "t-1",
-      instruction: "Modifier takes the other route",
+      prompt: "Modifier still queues",
+      harness_id: "codex",
+      model_id: "gpt-5-codex",
+      effort_id: "high",
       permission_mode: "supervised",
     });
+    expect(broker.request.mock.calls.some(([method]) => method === "thread.queue.steer")).toBe(false);
   });
 
   it("ignores Escape for stopping the active run while a dialog is open", async () => {

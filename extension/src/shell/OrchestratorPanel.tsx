@@ -1,4 +1,4 @@
-import { Bot, Check, CircleAlert, Clock3, FolderGit2, GitBranch, LoaderCircle, MessageSquare, Play, RefreshCw, Square, Users } from "lucide-react";
+import { Bot, Check, CircleAlert, Clock3, FolderGit2, GitBranch, LoaderCircle, Play, RefreshCw, Square, Users } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Button, EmptyState, Field, Input, Select, Skeleton } from "../components/ui";
@@ -173,7 +173,6 @@ function WorkerCard({
   harnessName,
   onOpenThread,
   onStopWorker,
-  onSteerWorker,
   stopping,
   now,
 }: {
@@ -182,33 +181,12 @@ function WorkerCard({
   harnessName: (id: string) => string;
   onOpenThread: (threadId: string) => void;
   onStopWorker: (worker: OrchestratorWorker) => void;
-  onSteerWorker: (worker: OrchestratorWorker, instruction: string) => Promise<boolean>;
   stopping: boolean;
   now: number;
 }) {
   const active = isActiveWorker(worker.status);
   const capped = capPermission(orchestrator.parent_permission_mode, worker.permission_mode);
   const modelName = worker.model_id || "model";
-  const [steerOpen, setSteerOpen] = useState(false);
-  const [steerText, setSteerText] = useState("");
-  const [steering, setSteering] = useState(false);
-  const [steerError, setSteerError] = useState<string | null>(null);
-  const steers = Array.isArray(worker.steers) ? worker.steers : [];
-  const lastSteer = steers.length ? steers[steers.length - 1] : null;
-  const submitSteer = async () => {
-    const instruction = steerText.trim();
-    if (!instruction || steering) return;
-    setSteering(true);
-    setSteerError(null);
-    const recorded = await onSteerWorker(worker, instruction);
-    setSteering(false);
-    if (recorded) {
-      setSteerText("");
-      setSteerOpen(false);
-    } else {
-      setSteerError("Steer was not recorded. The worker may have finished or the runtime refused the instruction.");
-    }
-  };
   return (
     <article
       className={`worker-card orchestrator-worker-card orchestrator-worker-${worker.status}`}
@@ -245,76 +223,9 @@ function WorkerCard({
         {worker.run_id ? <span className="orchestrator-fact orchestrator-mono">run {worker.run_id.slice(0, 8)}</span> : null}
       </div>
       {worker.error ? <p className="orchestrator-worker-error" role="alert">{worker.error}</p> : null}
-      {active && worker.run_id ? (
-        <div className="orchestrator-worker-steer" data-testid={`worker-steer-panel-${worker.worker_id}`}>
-          {lastSteer ? (
-            <p className="orchestrator-steer-record" data-testid={`worker-steer-record-${worker.worker_id}`}>
-              <MessageSquare size={11} aria-hidden="true" />
-              <span className="orchestrator-steer-instruction">{lastSteer.instruction}</span>
-              <span className="orchestrator-steer-mode">{lastSteer.effective_permission_mode}</span>
-            </p>
-          ) : null}
-          {steerOpen ? (
-            <form
-              className="orchestrator-steer-form"
-              data-testid={`worker-steer-form-${worker.worker_id}`}
-              onSubmit={(event) => {
-                event.preventDefault();
-                void submitSteer();
-              }}
-            >
-              <Input
-                aria-label={`Steer worker ${worker.summary || worker.worker_id}`}
-                data-testid={`worker-steer-input-${worker.worker_id}`}
-                value={steerText}
-                placeholder="Tell this worker what to change"
-                onChange={(event) => setSteerText(event.target.value)}
-              />
-              <Button
-                data-testid={`worker-steer-send-${worker.worker_id}`}
-                size="sm"
-                variant="secondary"
-                type="submit"
-                loading={steering}
-                disabled={!steerText.trim() || steering}
-              >
-                Send steer
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                type="button"
-                onClick={() => {
-                  setSteerOpen(false);
-                  setSteerError(null);
-                }}
-              >
-                Cancel
-              </Button>
-            </form>
-          ) : null}
-          {steerError ? (
-            <p className="orchestrator-worker-error" role="alert" data-testid={`worker-steer-error-${worker.worker_id}`}>
-              {steerError}
-            </p>
-          ) : null}
-        </div>
-      ) : null}
       <div className="orchestrator-worker-foot">
         <WorkerReceipt worker={worker} />
         <div className="orchestrator-worker-actions">
-          {active && worker.run_id ? (
-            <Button
-              data-testid={`worker-steer-toggle-${worker.worker_id}`}
-              size="sm"
-              variant="secondary"
-              aria-expanded={steerOpen}
-              aria-label={`Steer worker ${worker.summary || worker.worker_id}`}
-              onClick={() => setSteerOpen((open) => !open)}
-            >
-              <MessageSquare size={11} aria-hidden="true" /> Steer
-            </Button>
-          ) : null}
           {active && worker.run_id ? (
             <Button
               className="orchestrator-worker-stop"
@@ -577,28 +488,6 @@ export function OrchestratorPanel({
     }
   };
 
-  const steerWorker = async (
-    orchestratorId: string,
-    worker: OrchestratorWorker,
-    instruction: string,
-  ): Promise<boolean> => {
-    try {
-      await broker.request("orchestrator.worker.steer", {
-        orchestrator_id: orchestratorId,
-        worker_id: worker.worker_id,
-        instruction,
-        permission_mode: worker.permission_mode,
-      });
-      toast.success("Steer sent to worker");
-      onWorkersChanged?.();
-      await refresh();
-      return true;
-    } catch (err) {
-      toast.error(userErrorMessage(err, "Could not steer worker"));
-      return false;
-    }
-  };
-
   const stopOrchestrator = async (orchestratorId: string) => {
     setStoppingId(orchestratorId);
     try {
@@ -849,7 +738,6 @@ export function OrchestratorPanel({
                     harnessName={harnessName}
                     onOpenThread={onOpenThread}
                     onStopWorker={(target) => void stopWorker(target)}
-                    onSteerWorker={(target, instruction) => steerWorker(orchestrator.orchestrator_id, target, instruction)}
                     stopping={stoppingWorkerId === worker.worker_id}
                     now={now}
                   />
