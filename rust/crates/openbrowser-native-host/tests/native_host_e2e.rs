@@ -169,7 +169,8 @@ fn ensure_runtime(home: &std::path::Path, programs: &std::path::Path) -> Value {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let request = json!({"v": 1, "id": "m1", "type": "native.ensure_runtime", "payload": {"extension_id": EXT_ID}});
+    // Nothing listens on port 1. The default port can belong to the developer's own broker.
+    let request = json!({"v": 1, "id": "m1", "type": "native.ensure_runtime", "payload": {"extension_id": EXT_ID, "port": 1}});
     child
         .stdin
         .take()
