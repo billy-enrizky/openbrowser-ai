@@ -6,9 +6,9 @@ use crate::platform;
 use crate::projects::{ProjectManager, MAX_SNAPSHOTS_PER_PROJECT};
 use crate::remote_transport::{open_remote_client, RemoteAuth, RemoteClient, RemoteRequestFailure};
 use crate::secrets::{default_secret_store, SecretStore};
+use crate::skills::{pinned_digest, SkillInstaller};
 use crate::state_stores::{
-    ParityDomainStore, SettingsAndMcpStore, SkillInstaller, TabActionAuditLedger,
-    ThreadAndQueueStore,
+    ParityDomainStore, SettingsAndMcpStore, TabActionAuditLedger, ThreadAndQueueStore,
 };
 use crate::store::{
     constant_time_eq, ensure_private_dir, load_or_create_host_id, new_id, now_ms, read_versioned,
@@ -269,6 +269,7 @@ impl BrokerState {
             config.skill_source_root.clone(),
             config.data_dir.join("receipts"),
             config.skill_target_roots.clone(),
+            pinned_digest(|name| std::env::var(name).ok()),
         );
         if is_real_home {
             let _ = skills.ensure_installed();

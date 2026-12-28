@@ -1090,3 +1090,23 @@ async fn import_rpc_rejects_invalid_and_empty_payloads() {
         "a wrong request removes nothing: {kept}"
     );
 }
+
+/// Tests and second profiles name another home for the agents. The real one stays untouched.
+#[tokio::test]
+async fn skills_are_linked_only_into_the_home_of_the_agents() {
+    let home = TempDir::new().unwrap();
+    let account = TempDir::new().unwrap();
+    for root in [home.path(), account.path()] {
+        fs::create_dir(root.join(".codex")).unwrap();
+    }
+    let account_home = account.path().to_string_lossy().into_owned();
+    let mut broker = start_broker(home.path()).await;
+    broker.stop();
+    broker.start_with(&[("HOME", &account_home)]).await;
+    let mut ws = pair(&broker).await;
+    let reply = rpc(&mut ws, "skills.install", json!({})).await;
+    assert_eq!(reply["type"], "skills.install.ok", "{reply}");
+    let skill = ".codex/skills/openbrowser/setup/SKILL.md";
+    assert!(home.path().join(skill).is_file(), "{reply}");
+    assert!(!account.path().join(".codex/skills").exists(), "{reply}");
+}

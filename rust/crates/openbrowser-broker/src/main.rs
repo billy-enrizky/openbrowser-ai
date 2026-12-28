@@ -11,6 +11,7 @@ mod python_data;
 mod remote_transport;
 mod secrets;
 mod server;
+mod skills;
 mod state_stores;
 mod store;
 mod terminal;
@@ -215,7 +216,7 @@ async fn main() {
                 }
             }
         }
-        let staged = home.join(".openbrowser").join("skills-source");
+        let staged = harness_home.join(".openbrowser").join("skills-source");
         if staged.is_dir() {
             return staged;
         }
@@ -225,11 +226,9 @@ async fn main() {
             .join("skills")
     });
     let skill_target_roots = if args.skill_target_root.is_empty() {
-        vec![
-            home.join(".codex/skills"),
-            home.join(".agents/skills"),
-            home.join(".claude/skills"),
-        ]
+        [".codex", ".agents", ".claude"]
+            .map(|agent| harness_home.join(agent).join("skills"))
+            .to_vec()
     } else {
         args.skill_target_root
     };

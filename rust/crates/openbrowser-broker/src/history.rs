@@ -797,10 +797,7 @@ fn skill_name(path: &Path) -> Option<String> {
         .take(16 * 1024)
         .read_to_string(&mut start)
         .ok()?;
-    let header = start.strip_prefix("---")?.split("\n---").next()?;
-    let name = header.lines().find_map(|line| line.strip_prefix("name:"))?;
-    let name = name.trim().trim_matches('"');
-    (!name.is_empty()).then(|| name.to_string())
+    crate::skills::header_value(&start, "name")
 }
 
 /// Titles and folders that Antigravity and Cursor keep outside the session files, by session id.
