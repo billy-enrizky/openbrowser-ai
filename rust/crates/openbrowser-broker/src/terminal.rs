@@ -56,7 +56,8 @@ pub const SAFE_RUN_ENV_KEYS: &[&str] = &[
     "USERNAME",
 ];
 
-/// Windows programs, PowerShell included, fail to start without these.
+/// Windows programs fail to start without most of these. The last two lead PowerShell to its
+/// saved list of commands; without it, PowerShell reads every module before each command.
 #[cfg(windows)]
 const ALWAYS_PASSED: &[&str] = &[
     "SYSTEMROOT",
@@ -65,6 +66,8 @@ const ALWAYS_PASSED: &[&str] = &[
     "PATHEXT",
     "TEMP",
     "TMP",
+    "LOCALAPPDATA",
+    "PSMODULEANALYSISCACHEPATH",
 ];
 #[cfg(not(windows))]
 const ALWAYS_PASSED: &[&str] = &[];

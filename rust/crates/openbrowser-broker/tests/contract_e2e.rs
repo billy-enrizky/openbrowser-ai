@@ -962,7 +962,8 @@ async fn a_typed_command_runs_in_the_shell_of_the_system() {
     let start = json!({"request_id": request["request_id"]});
     let started = rpc(&mut ws, "terminal.start", start).await;
     assert_eq!(started["type"], "terminal.start.ok", "{started}");
-    let ended = wait_until(30, "the command ends", async || {
+    // PowerShell needs 22 seconds when it cannot find its saved list of commands.
+    let ended = wait_until(15, "the command ends", async || {
         let listed = rpc(&mut ws, "terminal.list", json!({})).await;
         let terminal = listed["payload"]["terminals"][0].clone();
         (terminal["status"] == "exited" || terminal["status"] == "failed").then_some(terminal)
