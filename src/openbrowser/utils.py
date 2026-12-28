@@ -597,10 +597,10 @@ def get_openbrowser_version() -> str:
 					os.environ['LIBRARY_VERSION'] = version  # used by bubus event_schema so all Event schemas include versioning
 					return version
 
-		# If pyproject.toml doesn't exist, try getting version from pip
-		from importlib.metadata import version as get_version
+		# If pyproject.toml doesn't exist, read the installed dist-info metadata
+		from openbrowser._dist_version import installed_version
 
-		version = str(get_version('openbrowser-ai'))
+		version = str(installed_version())
 		os.environ['LIBRARY_VERSION'] = version
 		return version
 

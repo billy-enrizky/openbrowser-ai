@@ -162,9 +162,7 @@ class TestSignalHandlerUtils:
             orig = _utils_mod._IS_WINDOWS
             _utils_mod._IS_WINDOWS = False
             try:
-                with patch.object(
-                    loop, "add_signal_handler", side_effect=RuntimeError("no support")
-                ):
+                with patch.object(loop, "add_signal_handler", side_effect=RuntimeError("no support")):
                     handler.register()  # Should not raise
             finally:
                 _utils_mod._IS_WINDOWS = orig
@@ -635,27 +633,21 @@ class TestMatchUrlWithDomainPattern:
         """Line 525: log_warnings=True for multiple wildcards."""
         from openbrowser.utils import match_url_with_domain_pattern
 
-        result = match_url_with_domain_pattern(
-            "https://sub.example.com", "*.*.example.com", log_warnings=True
-        )
+        result = match_url_with_domain_pattern("https://sub.example.com", "*.*.example.com", log_warnings=True)
         assert result is False
 
     def test_wildcard_tld_warning(self):
         """Line 531: log_warnings=True for wildcard TLD."""
         from openbrowser.utils import match_url_with_domain_pattern
 
-        result = match_url_with_domain_pattern(
-            "https://example.com", "example.*", log_warnings=True
-        )
+        result = match_url_with_domain_pattern("https://example.com", "example.*", log_warnings=True)
         assert result is False
 
     def test_embedded_wildcard_warning(self):
         """Line 538: log_warnings=True for embedded wildcard."""
         from openbrowser.utils import match_url_with_domain_pattern
 
-        result = match_url_with_domain_pattern(
-            "https://example.com", "ex*ple.com", log_warnings=True
-        )
+        result = match_url_with_domain_pattern("https://example.com", "ex*ple.com", log_warnings=True)
         assert result is False
 
     def test_exception_handling(self):
@@ -684,54 +676,42 @@ class TestMatchUrlWithDomainPattern:
         """Test pattern with * wildcard domain."""
         from openbrowser.utils import match_url_with_domain_pattern
 
-        result = match_url_with_domain_pattern(
-            "https://anything.com", "https://*"
-        )
+        result = match_url_with_domain_pattern("https://anything.com", "https://*")
         assert result is True
 
     def test_exact_match(self):
         """Test exact domain match."""
         from openbrowser.utils import match_url_with_domain_pattern
 
-        result = match_url_with_domain_pattern(
-            "https://example.com", "example.com"
-        )
+        result = match_url_with_domain_pattern("https://example.com", "example.com")
         assert result is True
 
     def test_scheme_mismatch(self):
         """Test scheme mismatch."""
         from openbrowser.utils import match_url_with_domain_pattern
 
-        result = match_url_with_domain_pattern(
-            "http://example.com", "example.com"
-        )
+        result = match_url_with_domain_pattern("http://example.com", "example.com")
         assert result is False  # Default scheme is https
 
     def test_port_in_pattern(self):
         """Test port in pattern is stripped."""
         from openbrowser.utils import match_url_with_domain_pattern
 
-        result = match_url_with_domain_pattern(
-            "https://example.com", "https://example.com:443"
-        )
+        result = match_url_with_domain_pattern("https://example.com", "https://example.com:443")
         assert result is True
 
     def test_star_dot_domain_matches_parent(self):
         """Test *.example.com matches bare example.com."""
         from openbrowser.utils import match_url_with_domain_pattern
 
-        result = match_url_with_domain_pattern(
-            "https://example.com", "https://*.example.com"
-        )
+        result = match_url_with_domain_pattern("https://example.com", "https://*.example.com")
         assert result is True
 
     def test_fnmatch_normal_glob(self):
         """Test normal glob matching."""
         from openbrowser.utils import match_url_with_domain_pattern
 
-        result = match_url_with_domain_pattern(
-            "https://sub.example.com", "https://*.example.com"
-        )
+        result = match_url_with_domain_pattern("https://sub.example.com", "https://*.example.com")
         assert result is True
 
 
@@ -771,7 +751,8 @@ class TestVersionFunctions:
         get_openbrowser_version.cache_clear()
         with patch("pathlib.Path.exists", return_value=False):
             with patch(
-                "importlib.metadata.version", side_effect=Exception("not found")
+                "openbrowser._dist_version.installed_version",
+                side_effect=Exception("not found"),
             ):
                 version = get_openbrowser_version()
                 assert version == "unknown"

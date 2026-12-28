@@ -1063,7 +1063,7 @@ class TestMainCommand:
 
     def test_version_flag(self):
         runner = CliRunner()
-        with patch("importlib.metadata.version", return_value="1.2.3"):
+        with patch("openbrowser._dist_version.installed_version", return_value="1.2.3"):
             result = runner.invoke(main, ["--version"])
             assert result.exit_code == 0
 
@@ -1146,7 +1146,7 @@ class TestRunMainInterface:
         ctx.params = {}
         kwargs = {"version": True, "mcp": False, "prompt": None}
         with (
-            patch("importlib.metadata.version", return_value="2.0.0"),
+            patch("openbrowser._dist_version.installed_version", return_value="2.0.0"),
             pytest.raises(SystemExit) as exc_info,
         ):
             run_main_interface(ctx, debug=False, **kwargs)
