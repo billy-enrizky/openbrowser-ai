@@ -42,6 +42,14 @@ def _no_native_io(monkeypatch):
     monkeypatch.setattr(socket, "create_connection", forbidden)
     monkeypatch.setattr(module, "_original_clock_reading", module._clock_reading, raising=False)
     monkeypatch.setattr(module, "_clock_reading", lambda: (1000.0, 500.0, 400.0))
+    original_raw_proc_exit_state = module._raw_proc_exit_state
+
+    def isolated_raw_proc_exit_state(pid, *, procfs_path=None):
+        if procfs_path is None:
+            return None
+        return original_raw_proc_exit_state(pid, procfs_path=procfs_path)
+
+    monkeypatch.setattr(module, "_raw_proc_exit_state", isolated_raw_proc_exit_state)
 
 
 def test_native_io_guard_is_not_swallowed_by_identity_probe():
@@ -3315,7 +3323,12 @@ def _proc_value_error_factory(module, root):
 
 
 def _proc_value_error_sampler(module, monkeypatch, procfs_root: Path, child_state: bytes | None):
-    monkeypatch.setattr(module.psutil, "PROCFS_PATH", str(procfs_root), raising=False)
+    delegate = module._raw_proc_exit_state
+    monkeypatch.setattr(
+        module,
+        "_raw_proc_exit_state",
+        lambda pid, **kwargs: delegate(pid, procfs_path=str(procfs_root)),
+    )
     root = FakeProcess(10, 1.0)
     child = FakeProcess(20, 2.0)
     child.create_time = lambda: (_ for _ in ()).throw(ValueError("could not convert string to float: b''"))
