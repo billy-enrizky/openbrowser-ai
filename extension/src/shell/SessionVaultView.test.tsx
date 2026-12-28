@@ -155,8 +155,10 @@ describe("SessionVaultView", () => {
               branch: "main",
               model: "gpt-5",
             },
-            preview: "Redacted preview only",
-            first_prompt: "Redacted first prompt",
+            preview: "First question",
+            first_prompt: "First question",
+            messages: [{ role: "user", kind: "chat", content: "A question from the agent file" }],
+            has_earlier: false,
             source_files_changed: false,
             retention: { max_age_days: 0, max_count: 0 },
           };
@@ -181,7 +183,7 @@ describe("SessionVaultView", () => {
       (container.querySelector("[data-testid=vault-session-open-s-1]") as HTMLButtonElement).click();
     });
     const detail = container.querySelector("[data-testid=vault-detail]");
-    expect(detail?.textContent).toContain("Redacted preview only");
+    expect(detail?.textContent).toContain("A question from the agent file");
     expect(detail?.textContent).toContain("source files unchanged");
     expect(detail?.textContent).not.toContain("source_path");
     expect(calls.find((call) => call.method === "agent_sessions.open")?.params).toEqual({ source: "codex", session_id: "s-1" });

@@ -1123,7 +1123,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace }: { sur
             {activeView === "skills" ? <SkillsView broker={broker} /> : null}
             {activeView === "plugins" ? <PluginsView broker={broker} shortcut={formatKeybinding(keybindings.openPlugins)} /> : null}
             {activeView === "boards" ? <BoardsView broker={broker} /> : null}
-            {activeView === "imports" ? <ImportsView broker={broker} onOpenThread={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }} onRefreshThreads={refreshThreads} /> : null}
+            {activeView === "imports" ? <ImportsView broker={broker} /> : null}
             {activeView === "session-vault" ? <SessionVaultView broker={broker} onOpenThread={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }} /> : null}
             {activeView === "search" ? <SearchView broker={broker} query={searchQuery} onQueryChange={updateSearchQuery} onOpenThread={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }} /> : null}
             {activeView === "notes" ? <NotesView broker={broker} onOpenSettings={() => setSettingsModalOpen(true)} /> : null}

@@ -181,11 +181,11 @@ describe("Workspace views schema resilience", () => {
     expect(container.textContent).toContain("No results");
   });
 
-  it("renders ImportsView cleanly with Rust discover payload fields", async () => {
+  it("renders ImportsView when a reply has only some fields", async () => {
     const broker = makeBroker(async (method) => {
       if (method === "imports.discover") {
         return {
-          harnesses: [{ harness_id: "codex", root: "/tmp/.codex", detected: true, enabled: true, imported_count: 3 }],
+          harnesses: [{ id: "codex", name: "codex", installed: true, enabled: true, session_files: 3 }],
         };
       }
       if (method === "imports.status") return { auto_import: false };
@@ -194,7 +194,7 @@ describe("Workspace views schema resilience", () => {
     });
 
     await act(async () => {
-      root.render(<ImportsView broker={broker} onOpenThread={vi.fn()} onRefreshThreads={vi.fn()} />);
+      root.render(<ImportsView broker={broker} />);
     });
 
     expect(container.textContent).toContain("codex");

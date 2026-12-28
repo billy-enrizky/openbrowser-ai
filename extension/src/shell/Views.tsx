@@ -36,6 +36,7 @@ import { useWorkspaceStore } from "../state/store";
 import { activeSubagents, isActiveSubagent, mergeSubagent, subagentStatusLabel } from "../lib/subagents";
 import { followupActionHint, followupActionLabel, followupModeFromPreferences, resolveFollowupMode, type FollowupMode } from "../lib/followup";
 import { eventLabel, type AgentRun, type Automation, type Connector, type ImportedHarness, type ImportedSession, type ImportStatus, type Project, type RunSubagent, type Worktree, type RunTool, type SkillInventory, type Thread, type ThreadMessage, type ThreadQueueState } from "../lib/workspace-types";
+import { SessionMessages } from "./SessionMessages";
 import { HostsSettings } from "./HostsSettings";
 import { WorktreeCard } from "./WorktreeCard";
 import { TabMentionPicker } from "./TabMentionPicker";
@@ -2585,7 +2586,7 @@ export function SettingsView({ broker, theme, setTheme }: { broker: BrokerClient
   );
 }
 
-export function ImportsView({ broker, onOpenThread, onRefreshThreads }: { broker: BrokerClient; onOpenThread: (threadId: string) => void; onRefreshThreads: () => void }) {
+export function ImportsView({ broker }: { broker: BrokerClient }) {
   const [harnesses, setHarnesses] = useState<ImportedHarness[]>([]);
   const [sessions, setSessions] = useState<ImportedSession[]>([]);
   const [status, setStatus] = useState<ImportStatus | null>(null);
@@ -2594,7 +2595,7 @@ export function ImportsView({ broker, onOpenThread, onRefreshThreads }: { broker
   const [sessionLimit, setSessionLimit] = useState(10);
   const [sessionHasMore, setSessionHasMore] = useState(false);
   const [sessionNextOffset, setSessionNextOffset] = useState(0);
-  const autoOverride = useRef<boolean | null>(null);
+  const [opened, setOpened] = useState<{ key: string; messages?: { role: string; content: string }[]; hasEarlier?: boolean; error?: string } | null>(null);
 
   const load = async () => {
     setLoading(true);
@@ -2604,45 +2605,28 @@ export function ImportsView({ broker, onOpenThread, onRefreshThreads }: { broker
         broker.request("imports.status"),
         broker.request("imports.sessions", { limit: 100 }),
       ]);
-      const rawHarnesses = Array.isArray(inventory?.harnesses) ? inventory.harnesses : [];
-      setHarnesses(
-        rawHarnesses.map((item: any) => ({
-          ...item,
-          id: String(item.id ?? item.harness_id ?? ""),
-          name: String(item.name ?? item.id ?? item.harness_id ?? ""),
-          installed: Boolean(item.installed ?? item.detected),
-          enabled: item.enabled !== false,
-          suppressed: Boolean(item.suppressed),
-          sessions_supported: item.sessions_supported !== false,
-          session_files: Number(item.session_files ?? item.imported_count ?? 0),
-          mcp_servers: Array.isArray(item.mcp_servers) ? item.mcp_servers : [],
-          skills: Array.isArray(item.skills) ? item.skills : [],
-        })),
-      );
-      setStatus(
-        autoOverride.current === null ? current : { ...current, auto_import: autoOverride.current },
-      );
+      setHarnesses(Array.isArray(inventory?.harnesses) ? inventory.harnesses : []);
+      setStatus(current);
       setSessions(imported.sessions ?? []);
       setSessionHasMore(Boolean(imported.has_more));
       setSessionNextOffset(Number(imported.next_offset ?? 0));
+    } catch (error) {
+      toast.error(userErrorMessage(error, "Could not load your sessions."));
     } finally {
       setLoading(false);
     }
   };
 
   const showMoreSessions = async () => {
-    if (sessionLimit < sessions.length) {
-      setSessionLimit((value) => value + 10);
-      return;
+    if (sessionLimit >= sessions.length && sessionHasMore) {
+      const next = await broker.request("imports.sessions", { limit: 100, offset: sessionNextOffset });
+      setSessions((current) => {
+        const seen = new Set(current.map(importedSessionKey));
+        return [...current, ...(next.sessions ?? []).filter((session: ImportedSession) => !seen.has(importedSessionKey(session)))];
+      });
+      setSessionHasMore(Boolean(next.has_more));
+      setSessionNextOffset(Number(next.next_offset ?? sessionNextOffset));
     }
-    if (!sessionHasMore) return;
-    const next = await broker.request("imports.sessions", { limit: 100, offset: sessionNextOffset });
-    setSessions((current) => {
-      const seen = new Set(current.map((session) => session.thread_id));
-      return [...current, ...(next.sessions ?? []).filter((session: ImportedSession) => !seen.has(session.thread_id))];
-    });
-    setSessionHasMore(Boolean(next.has_more));
-    setSessionNextOffset(Number(next.next_offset ?? sessionNextOffset));
     setSessionLimit((value) => value + 10);
   };
 
@@ -2655,61 +2639,67 @@ export function ImportsView({ broker, onOpenThread, onRefreshThreads }: { broker
     setRunning(true);
     try {
       const result = await broker.request("imports.run", { ...(selected ? { harnesses: selected } : {}), reimport: true });
-      const count = result.sessions?.messages ?? 0;
-      const notes = [
-        result.sessions?.session_files_truncated ? "Some sessions were not imported." : "",
-        Number(result.sessions?.abandoned_files ?? 0) > 0 ? "Some files could not be read." : "",
-      ].filter(Boolean).join(" ");
-      const suffix = notes ? ` ${notes}` : "";
-      if (result.status === "already_running") toast("Import is already running");
-      else if (result.budget_blocked) toast.error(`Import paused: journal budget reached.${suffix}`);
-      else if (result.has_more) toast.success(`${count ? `Imported ${count} messages. More history remains.` : "More history remains."}${suffix}`);
-      else {
-        const base = count ? `Imported ${count} messages` : notes ? "Import finished" : "Local history is up to date";
-        toast.success(`${base}${suffix}`);
-      }
+      const found = Number(result.newly_imported ?? 0);
+      if (result.error) toast.error(result.error);
+      else if (found) toast.success(`Found ${found} new ${found === 1 ? "session" : "sessions"}`);
+      else toast.success("Your sessions are up to date");
       await load();
-      onRefreshThreads();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Import failed");
+      toast.error(userErrorMessage(error, "Import failed"));
     } finally {
       setRunning(false);
     }
   };
 
   const toggleAuto = async (enabled: boolean) => {
-    autoOverride.current = enabled;
-    setStatus((current: ImportStatus | null) => (current ? { ...current, auto_import: enabled } : current));
     try {
       await broker.request("imports.auto.set", { enabled });
+      setStatus((current) => (current ? { ...current, auto_import: enabled } : current));
     } catch (error) {
-      autoOverride.current = !enabled;
-      setStatus((current: ImportStatus | null) => (current ? { ...current, auto_import: !enabled } : current));
-      toast.error(error instanceof Error ? error.message : "Could not change automatic import");
+      toast.error(userErrorMessage(error, "Could not change automatic import"));
     }
   };
 
   const toggleHarness = async (harness: ImportedHarness) => {
-    await broker.request("imports.harness.set", { harness_id: harness.id, enabled: !harness.enabled });
-    await load();
+    try {
+      await broker.request("imports.harness.set", { harness_id: harness.id, enabled: !harness.enabled });
+      await load();
+    } catch (error) {
+      toast.error(userErrorMessage(error, "Could not change this agent"));
+    }
   };
 
   const purge = async () => {
-    if (!window.confirm("Remove imported threads and skip automatic reimport for these harnesses? Source files are not changed. The journal keeps prior bytes.")) return;
-    const result = await broker.request("imports.purge", {});
-    const pending: string[] = result.pending_tombstones ?? [];
-    if (pending.length) toast.error(`Removed ${result.deleted} imported threads. Deletion is still pending for ${pending.join(", ")} until journal space is available.`);
-    else toast.success(`Removed ${result.deleted} imported threads`);
-    await load();
-    onRefreshThreads();
+    if (!window.confirm("Remove all sessions from this list? The files of your agents stay as they are.")) return;
+    try {
+      const result = await broker.request("imports.purge", {});
+      toast.success(`Removed ${result.deleted} ${result.deleted === 1 ? "session" : "sessions"}`);
+      setOpened(null);
+      await load();
+    } catch (error) {
+      toast.error(userErrorMessage(error, "Could not remove the sessions"));
+    }
+  };
+
+  const toggleSession = async (session: ImportedSession) => {
+    const key = importedSessionKey(session);
+    if (opened?.key === key) {
+      setOpened(null);
+      return;
+    }
+    setOpened({ key });
+    const show = (result: Omit<NonNullable<typeof opened>, "key">) =>
+      setOpened((current) => (current?.key === key ? { key, ...result } : current));
+    try {
+      const detail = await broker.request("agent_sessions.open", { source: session.source, session_id: session.session_id });
+      show({ messages: detail.messages ?? [], hasEarlier: Boolean(detail.has_earlier) });
+    } catch (error) {
+      show({ error: userErrorMessage(error, "Could not open this session.") });
+    }
   };
 
   const installed = harnesses.filter((harness) => harness.installed);
-  const lastSessions = status?.last_run?.sessions as
-    | { session_files_truncated?: boolean; session_scan_truncated?: boolean }
-    | undefined;
-  const pendingTotal = status?.pending_files_total ?? status?.pending_files?.length ?? 0;
-  const abandonedTotal = status?.abandoned_files_total ?? status?.abandoned_files?.length ?? 0;
+  const lastRun = status?.last_run?.sessions;
   return (
     <div className="view-stack">
       <header className="view-header">
@@ -2717,51 +2707,31 @@ export function ImportsView({ broker, onOpenThread, onRefreshThreads }: { broker
         <Button data-testid="import-now" variant="primary" loading={running} onClick={() => void runImport()}>Import now</Button>
       </header>
       <Card>
-        <label className="toggle-row" title="Reads new local sessions from installed harnesses. Credential files are skipped and known secret shapes are redacted.">
+        <label className="toggle-row" title="Lists new sessions of your agents. Files that hold keys are skipped.">
           <input type="checkbox" checked={status?.auto_import ?? false} onChange={(event) => void toggleAuto(event.target.checked)} />
           Import local sessions automatically
         </label>
-        {status?.budget_blocked ? <p className="error-text">Import paused: journal budget reached.</p> : null}
-        {lastSessions?.session_files_truncated ? <p className="muted">Some sessions were not imported because the session file limit was reached.</p> : null}
-        {lastSessions?.session_scan_truncated ? <p className="muted">Some folders were not scanned because the scan limit was reached.</p> : null}
-        {status?.pending_tombstones?.length ? (
-          <p className="error-text">
-            Deletion is still pending for {status.pending_tombstones.join(", ")} until journal space is available.
-          </p>
-        ) : null}
-        {!status?.budget_blocked && status?.has_more && !status?.pending_files?.length ? <p className="muted">More history remains. Run import again to continue.</p> : null}
-        {pendingTotal > 0 ? (
-          <p className="error-text" title={status?.pending_files[0]?.path}>
-            {pendingTotal === 1 ? "1 file could not be read." : `${pendingTotal} files could not be read.`} Retry later.
-          </p>
-        ) : null}
-        {abandonedTotal > 0 ? (
-          <p className="error-text" title={status?.abandoned_files[0]?.path}>
-            {abandonedTotal === 1 ? "1 file was skipped after repeated read failures." : `${abandonedTotal} files were skipped after repeated read failures.`}
-          </p>
-        ) : null}
-        {status?.last_error && !status?.pending_files?.length ? <p className="error-text">{status.last_error}</p> : null}
+        {lastRun?.session_files_truncated ? <p className="muted">Only the newest sessions of each agent are listed.</p> : null}
+        {lastRun?.session_scan_truncated ? <p className="muted">Some folders were not read. Older sessions can be missing.</p> : null}
+        {status?.last_error ? <p className="error-text">{status.last_error}</p> : null}
         <div className="button-row">
-          <Button size="sm" variant="danger" onClick={() => void purge()}>Remove imported history</Button>
+          <Button size="sm" variant="danger" onClick={() => void purge()}>Remove imported sessions</Button>
         </div>
       </Card>
       {loading && harnesses.length === 0 ? <Skeleton rows={4} label="Loading imports" /> : null}
-      {!loading && installed.length === 0 ? <EmptyState title="No supported harnesses found" /> : null}
+      {!loading && installed.length === 0 ? <EmptyState title="No supported agents found" /> : null}
       <div className="card-grid">
         {installed.map((harness) => (
           <Card key={harness.id}>
             <CardHeader
               title={harness.name}
-              action={<span className={harness.enabled ? "status-text status-success" : "status-text"}>{harness.suppressed ? "Suppressed" : harness.enabled ? "Detected" : "Disabled"}</span>}
+              action={<span className={harness.enabled ? "status-text status-success" : "status-text"}>{harness.suppressed ? "Removed" : harness.enabled ? "Detected" : "Disabled"}</span>}
             />
             <InlineMeta className="muted">
-              {harness.sessions_supported ? <span>{harness.session_files ?? 0} sessions</span> : null}
-              {harness.mcp_servers?.length ? <span>{harness.mcp_servers.length} MCP servers</span> : null}
-              {harness.skills?.length ? <span>{harness.skills.length} skills</span> : null}
+              <span>{counted(harness.session_files, "session")}</span>
+              {harness.mcp_servers?.length ? <span>{counted(harness.mcp_servers.length, "MCP server")}</span> : null}
+              {harness.skills?.length ? <span>{counted(harness.skills.length, "skill")}</span> : null}
             </InlineMeta>
-            {!harness.sessions_supported ? (
-              <span title={harness.session_note}><Badge tone="warning">No local history</Badge></span>
-            ) : null}
             <div className="button-row">
               <Button size="sm" variant="secondary" loading={running} disabled={!harness.enabled} onClick={() => void runImport([harness.id])}>
                 Import
@@ -2777,18 +2747,33 @@ export function ImportsView({ broker, onOpenThread, onRefreshThreads }: { broker
         <CardHeader title="Imported sessions" />
         {!loading && sessions.length === 0 ? <EmptyState title="No imported sessions" /> : null}
         <div className="timeline">
-          {sessions.slice(0, sessionLimit).map((session) => (
-            <button key={session.thread_id} className="search-result" onClick={() => onOpenThread(session.thread_id)}>
-              {session.title}
-              <span>{session.source}</span>
-              <span>{session.project}</span>
-              <span>{session.messages} messages</span>
-              {session.truncated ? <Badge tone="warning">{session.skipped} skipped</Badge> : null}
-            </button>
-          ))}
+          {sessions.slice(0, sessionLimit).map((session) => {
+            const key = importedSessionKey(session);
+            const isOpen = opened?.key === key;
+            return (
+              <div key={key} data-testid={`imported-session-${session.session_id}`}>
+                <button className="search-result" aria-expanded={isOpen} onClick={() => void toggleSession(session)}>
+                  {session.title}
+                  <span>{harnesses.find((harness) => harness.id === session.source)?.name ?? session.source}</span>
+                  <span>{session.project}</span>
+                  {typeof session.messages === "number" ? <span>{counted(session.messages, "message")}</span> : null}
+                </button>
+                {isOpen && opened.error ? <p className="error-text" role="alert">{opened.error}</p> : null}
+                {isOpen && opened.messages ? <SessionMessages messages={opened.messages} hasEarlier={Boolean(opened.hasEarlier)} /> : null}
+              </div>
+            );
+          })}
         </div>
         {sessionLimit < sessions.length || sessionHasMore ? <ShowMore onClick={() => void showMoreSessions()} /> : null}
       </Card>
     </div>
   );
+}
+
+function importedSessionKey(session: ImportedSession): string {
+  return `${session.source}:${session.session_id}`;
+}
+
+function counted(count: number, word: string): string {
+  return `${count} ${word}${count === 1 ? "" : "s"}`;
 }
