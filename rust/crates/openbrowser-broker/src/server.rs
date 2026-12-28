@@ -2209,13 +2209,11 @@ fn named_reply(name: &str, record: &impl serde::Serialize) -> Result<Value, (Str
     Ok(reply)
 }
 
-fn thread_payload(
-    rec: &crate::state_stores::ThreadRecord,
-    queue: Option<&openbrowser_broker_core::queue::ThreadQueueState>,
-) -> Result<Value, (String, String)> {
-    let mut out = named_reply("thread", rec)?;
-    if let Some(q) = queue {
-        out["queue"] = serde_json::to_value(q).unwrap_or(Value::Null);
+/// A thread without its messages, which have their own pages.
+fn thread_payload(threads: &ThreadAndQueueStore, id: &str) -> Result<Value, (String, String)> {
+    let mut out = named_reply("thread", &threads.row(id))?;
+    if let Some(queue) = threads.queues.get(id) {
+        out["queue"] = json!(queue);
     }
     Ok(out)
 }
@@ -5333,25 +5331,34 @@ async fn dispatch_rpc(
         "thread.create" => {
             let mut s = state.lock().await;
             let rec = s.threads.create(&payload).map_err(map_err)?;
-            let queue = s.threads.queues.get(&rec.thread_id);
-            let out = thread_payload(&rec, queue)?;
-            let _ = s.emit_event("thread.created", serde_json::to_value(&rec).unwrap());
+            let out = thread_payload(&s.threads, &rec.thread_id)?;
+            let _ = s.emit_event("thread.created", out["thread"].clone());
             Ok(out)
         }
-        "thread.list" => {
+        "thread.list" | "thread.search" => {
             let s = state.lock().await;
-            Ok(json!({"threads": s.threads.list_rows()}))
+            let number = |name: &str| payload[name].as_u64().map(|value| value as usize);
+            let (limit, offset) = (number("limit"), number("offset"));
+            let query = match msg_type {
+                "thread.search" => payload["query"].as_str().unwrap_or(""),
+                _ => "",
+            };
+            Ok(s.threads
+                .list(query, limit.unwrap_or(500), offset.unwrap_or(0)))
         }
         "thread.get" => {
             let s = state.lock().await;
             let tid = payload["thread_id"].as_str().unwrap_or("");
-            let rec = s
-                .threads
-                .threads
-                .get(tid)
-                .ok_or_else(|| ("invalid_request".into(), "unknown thread".into()))?;
-            let queue = s.threads.queues.get(tid);
-            thread_payload(rec, queue)
+            let number = |name: &str| payload[name].as_u64().map(|value| value as usize);
+            let limit = number("message_limit").unwrap_or(500);
+            let before = number("before_index");
+            let side = payload["side"].as_bool();
+            let mut reply = thread_payload(&s.threads, tid)?;
+            let page = s.threads.page(tid, limit, before, side).map_err(map_err)?;
+            for name in ["messages", "has_more", "next_before_index"] {
+                reply[name] = page[name].clone();
+            }
+            Ok(reply)
         }
         "thread.update" => {
             let mut s = state.lock().await;
@@ -5413,9 +5420,8 @@ async fn dispatch_rpc(
                 }
             }
             let rec = s.threads.update(&tid, &patch).map_err(map_err)?;
-            let queue = s.threads.queues.get(&rec.thread_id);
-            let out = thread_payload(&rec, queue)?;
-            let _ = s.emit_event("thread.updated", serde_json::to_value(&rec).unwrap());
+            let out = thread_payload(&s.threads, &rec.thread_id)?;
+            let _ = s.emit_event("thread.updated", out["thread"].clone());
             Ok(out)
         }
         "thread.message" => {
@@ -5444,11 +5450,6 @@ async fn dispatch_rpc(
                 .map_err(map_err)?;
             let _ = s.emit_event("thread.message", json!({"thread_id": tid, "message": msg}));
             Ok(json!({"message": msg}))
-        }
-        "thread.search" => {
-            let s = state.lock().await;
-            let q = payload.get("query").and_then(Value::as_str).unwrap_or("");
-            Ok(json!({"threads": s.threads.search(q)}))
         }
         "thread.draft.save" => {
             let mut s = state.lock().await;
@@ -6640,9 +6641,12 @@ async fn dispatch_rpc(
                 .clamp(1, 500) as usize;
             let offset = payload.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
             let vault = s.imports.list_sessions(query, source, limit, offset);
-            let runs: Vec<Value> = s.domain.runs.values().cloned().collect();
+            let mut runs = list_runs(&s.domain.runs, None, 0, 200)["runs"].take();
+            for run in runs.as_array_mut().into_iter().flatten() {
+                run.as_object_mut().map(|fields| fields.remove("tools"));
+            }
             Ok(json!({
-                "threads": s.threads.list_rows(),
+                "threads": s.threads.list("", 500, 0)["threads"],
                 "imported_sessions": vault.get("sessions").cloned().unwrap_or_else(|| json!([])),
                 "runs": runs,
                 "vault": vault,
@@ -7908,10 +7912,9 @@ async fn dispatch_rpc(
                 })
                 .collect();
             Ok(json!({
-                "threads": s.threads.search(q),
+                "threads": s.threads.list(q, 100, 0)["threads"],
                 "projects": projects,
                 "skills": skills,
-                "notes": s.projects.list_notes(None).unwrap_or_default().into_iter().filter(|n| n.title.to_ascii_lowercase().contains(&q_lower) || n.body.to_ascii_lowercase().contains(&q_lower)).collect::<Vec<_>>(),
             }))
         }
         _ => Err((

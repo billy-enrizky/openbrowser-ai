@@ -241,6 +241,13 @@ async fn a_long_reply_is_cut_and_still_read_as_a_reply() {
     assert!(!text.contains("item.completed"));
     let detail = ok(&mut ws, "thread.get", json!({"thread_id": thread})).await;
     assert_eq!(detail["messages"][1]["content"], run["assistant_text"]);
+    let sessions = ok(&mut ws, "agent_sessions.list", json!({})).await;
+    let listed = &sessions["runs"][0];
+    assert_eq!(listed["run_id"], run["run_id"]);
+    assert_eq!(
+        (&listed["assistant_text"], &listed["tools"]),
+        (&Value::Null, &Value::Null)
+    );
 }
 
 #[tokio::test]

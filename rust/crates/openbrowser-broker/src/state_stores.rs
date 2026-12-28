@@ -66,6 +66,39 @@ pub struct ThreadRecord {
     pub updated_at_ms: i64,
 }
 
+/// The largest text of one message: 256 KiB plus the names of attached files.
+pub const MAX_MESSAGE_CONTENT_BYTES: usize = 256 * 1024 + 4096;
+/// The largest message with its details, in the form that is sent to the page.
+const MAX_MESSAGE_JSON_BYTES: usize = 384 * 1024;
+const MAX_THREAD_TITLE_CHARS: usize = 200;
+const MAX_THREAD_FIELD_CHARS: usize = 1024;
+const THREAD_STATES: [&str; 5] = ["active", "working", "settled", "snoozed", "archived"];
+/// Chrome accepts 1 MiB, and a reply holds more than the page itself.
+const MAX_PAGE_BYTES: usize = 512 * 1024;
+
+fn json_size(value: &impl Serialize) -> usize {
+    serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len())
+}
+
+fn text_field(payload: &Value, name: &str) -> Option<String> {
+    let text = payload[name].as_str()?;
+    Some(text.chars().take(MAX_THREAD_FIELD_CHARS).collect())
+}
+
+fn title_field(payload: &Value) -> Option<String> {
+    let title = payload["title"].as_str()?.trim();
+    (!title.is_empty()).then(|| title.chars().take(MAX_THREAD_TITLE_CHARS).collect())
+}
+
+fn status_field(payload: &Value) -> Result<Option<String>, String> {
+    match payload["status"].as_str() {
+        Some(status) if !THREAD_STATES.contains(&status) => {
+            Err(format!("unknown thread status: {status}"))
+        }
+        status => Ok(status.map(str::to_string)),
+    }
+}
+
 /// Thread store + EX29 draft/queue/steer projection.
 pub struct ThreadAndQueueStore {
     threads_path: PathBuf,
@@ -123,60 +156,19 @@ impl ThreadAndQueueStore {
         let now = now_ms();
         let rec = ThreadRecord {
             thread_id: id.clone(),
-            title: payload
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or("New thread")
-                .to_string(),
-            status: payload
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or("active")
-                .to_string(),
-            pinned: payload
-                .get("pinned")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            draft: payload
-                .get("draft")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            project: payload
-                .get("project")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            branch: payload
-                .get("branch")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            worktree: payload
-                .get("worktree")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            harness_id: payload
-                .get("harness_id")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            profile_id: payload
-                .get("profile_id")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            model_id: payload
-                .get("model_id")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            effort_id: payload
-                .get("effort_id")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            permission_mode: payload
-                .get("permission_mode")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            pr_url: payload
-                .get("pr_url")
-                .and_then(Value::as_str)
-                .map(str::to_string),
+            title: title_field(payload).unwrap_or_else(|| "New thread".into()),
+            status: status_field(payload)?.unwrap_or_else(|| "active".into()),
+            pinned: payload["pinned"].as_bool().unwrap_or(false),
+            draft: payload["draft"].as_bool().unwrap_or(false),
+            project: text_field(payload, "project"),
+            branch: text_field(payload, "branch"),
+            worktree: text_field(payload, "worktree"),
+            harness_id: text_field(payload, "harness_id"),
+            profile_id: text_field(payload, "profile_id"),
+            model_id: text_field(payload, "model_id"),
+            effort_id: text_field(payload, "effort_id"),
+            permission_mode: text_field(payload, "permission_mode"),
+            pr_url: text_field(payload, "pr_url"),
             messages: Vec::new(),
             created_at_ms: now,
             updated_at_ms: now,
@@ -216,34 +208,92 @@ impl ThreadAndQueueStore {
         })
     }
 
-    pub fn list_rows(&self) -> Vec<Value> {
-        let mut items: Vec<&ThreadRecord> = self.threads.values().collect();
-        items.sort_by_key(|item| std::cmp::Reverse(item.updated_at_ms));
-        items.into_iter().map(|t| self.row_for(t)).collect()
+    /// What the journal and the page need to know about a thread, without its messages.
+    pub fn row(&self, thread_id: &str) -> Value {
+        let thread = self.threads.get(thread_id);
+        thread.map_or(Value::Null, |thread| self.row_for(thread))
     }
 
-    /// EX40: Bounded thread detail for the Session Vault with recent messages and exact counts.
-    pub fn detail(&self, thread_id: &str, limit: usize) -> Result<Value, String> {
-        let thread = self
+    /// Threads that contain the words, pinned and recent ones first. An empty query finds all.
+    pub fn list(&self, query: &str, limit: usize, offset: usize) -> Value {
+        let query = query.trim().to_lowercase();
+        let has = |text: &str| text.to_lowercase().contains(&query);
+        let mut found: Vec<&ThreadRecord> = self
             .threads
-            .get(thread_id)
-            .ok_or_else(|| "unknown_thread".to_string())?;
-        let limit = limit.clamp(1, 200);
-        let total = thread.messages.len();
-        let start = total.saturating_sub(limit);
-        let messages: Vec<ThreadMessage> = thread.messages[start..].to_vec();
-        let mut row = self.row_for(thread);
-        if let Some(obj) = row.as_object_mut() {
-            obj.insert(
-                "messages".into(),
-                serde_json::to_value(&messages).map_err(|e| e.to_string())?,
-            );
-            obj.insert("message_count".into(), json!(total));
-            obj.insert("messages_offset".into(), json!(start));
-            obj.insert("messages_truncated".into(), json!(start > 0));
-            obj.insert("detail_limit".into(), json!(limit));
+            .values()
+            .filter(|thread| {
+                let fields = [
+                    &thread.branch,
+                    &thread.worktree,
+                    &thread.pr_url,
+                    &thread.project,
+                ];
+                query.is_empty()
+                    || has(&thread.title)
+                    || fields.into_iter().flatten().any(|text| has(text))
+                    || thread.messages.iter().any(|message| has(&message.content))
+            })
+            .collect();
+        found.sort_by_key(|thread| std::cmp::Reverse((thread.pinned, thread.updated_at_ms)));
+        let mut room = MAX_PAGE_BYTES;
+        let page: Vec<Value> = found
+            .iter()
+            .skip(offset)
+            .take(limit.clamp(1, 500))
+            .map(|thread| self.row_for(thread))
+            .take_while(|row| take_room(&mut room, json_size(row)))
+            .collect();
+        let next = offset.min(found.len()) + page.len();
+        json!({"threads": page, "next_offset": next, "has_more": next < found.len()})
+    }
+
+    /// The newest messages of a thread, or those before `before`. `side` picks the side chat
+    /// or the conversation; without it both are returned.
+    pub fn page(
+        &self,
+        thread_id: &str,
+        limit: usize,
+        before: Option<usize>,
+        side: Option<bool>,
+    ) -> Result<Value, String> {
+        let thread = self.threads.get(thread_id).ok_or("unknown thread")?;
+        let mut room = MAX_PAGE_BYTES;
+        let mut earlier = thread
+            .messages
+            .iter()
+            .enumerate()
+            .take(before.unwrap_or(usize::MAX))
+            .filter(|(_, message)| side.is_none_or(|side| side == (message.kind == "side")))
+            .rev()
+            .peekable();
+        let mut page = Vec::new();
+        let mut start = 0;
+        while page.len() < limit.clamp(1, 500) {
+            // One message always comes, so a reader never gets stuck in front of a large one.
+            let first = page.is_empty();
+            let Some((index, message)) =
+                earlier.next_if(|(_, message)| take_room(&mut room, json_size(message)) || first)
+            else {
+                break;
+            };
+            page.push(message);
+            start = index;
         }
-        Ok(row)
+        page.reverse();
+        let more = earlier.peek().is_some();
+        let mut reply = self.row_for(thread);
+        reply["messages"] = json!(page);
+        reply["has_more"] = json!(more);
+        reply["next_before_index"] = json!(more.then_some(start));
+        Ok(reply)
+    }
+
+    /// EX40: Thread detail for the Session Vault with recent messages and exact counts.
+    pub fn detail(&self, thread_id: &str, limit: usize) -> Result<Value, String> {
+        let mut reply = self.page(thread_id, limit, None, None)?;
+        reply["messages_truncated"] = reply["has_more"].clone();
+        reply["detail_limit"] = json!(limit);
+        Ok(reply)
     }
 
     pub fn update(&mut self, thread_id: &str, patch: &Value) -> Result<ThreadRecord, String> {
@@ -251,38 +301,32 @@ impl ThreadAndQueueStore {
             .threads
             .get_mut(thread_id)
             .ok_or_else(|| "unknown thread".to_string())?;
-        if let Some(v) = patch.get("title").and_then(Value::as_str) {
-            t.title = v.to_string();
+        if let Some(status) = status_field(patch)? {
+            t.status = status;
         }
-        if let Some(v) = patch.get("status").and_then(Value::as_str) {
-            t.status = v.to_string();
+        if let Some(title) = title_field(patch) {
+            t.title = title;
         }
-        if let Some(v) = patch.get("pinned").and_then(Value::as_bool) {
-            t.pinned = v;
+        if let Some(pinned) = patch["pinned"].as_bool() {
+            t.pinned = pinned;
         }
-        if let Some(v) = patch.get("draft").and_then(Value::as_bool) {
-            t.draft = v;
+        if let Some(draft) = patch["draft"].as_bool() {
+            t.draft = draft;
         }
-        if let Some(v) = patch.get("harness_id").and_then(Value::as_str) {
-            t.harness_id = Some(v.to_string());
-        }
-        if let Some(v) = patch.get("profile_id").and_then(Value::as_str) {
-            t.profile_id = Some(v.to_string());
-        }
-        if let Some(v) = patch.get("model_id").and_then(Value::as_str) {
-            t.model_id = Some(v.to_string());
-        }
-        if let Some(v) = patch.get("effort_id").and_then(Value::as_str) {
-            t.effort_id = Some(v.to_string());
-        }
-        if let Some(v) = patch.get("permission_mode").and_then(Value::as_str) {
-            t.permission_mode = Some(v.to_string());
-        }
-        if let Some(v) = patch.get("branch").and_then(Value::as_str) {
-            t.branch = Some(v.to_string());
-        }
-        if let Some(v) = patch.get("worktree").and_then(Value::as_str) {
-            t.worktree = Some(v.to_string());
+        for (name, field) in [
+            ("project", &mut t.project),
+            ("branch", &mut t.branch),
+            ("worktree", &mut t.worktree),
+            ("pr_url", &mut t.pr_url),
+            ("harness_id", &mut t.harness_id),
+            ("profile_id", &mut t.profile_id),
+            ("model_id", &mut t.model_id),
+            ("effort_id", &mut t.effort_id),
+            ("permission_mode", &mut t.permission_mode),
+        ] {
+            if let Some(text) = text_field(patch, name) {
+                *field = Some(text);
+            }
         }
         t.updated_at_ms = now_ms();
         let cloned = t.clone();
@@ -311,48 +355,15 @@ impl ThreadAndQueueStore {
             created_at_ms: now_ms(),
             metadata: redactor.redact_value(&metadata),
         };
+        if msg.content.len() > MAX_MESSAGE_CONTENT_BYTES || json_size(&msg) > MAX_MESSAGE_JSON_BYTES
+        {
+            return Err("the message is too large: the limit is 256 KiB of text".into());
+        }
         t.messages.push(msg.clone());
         t.draft = false;
         t.updated_at_ms = now_ms();
         self.save()?;
         Ok(msg)
-    }
-
-    pub fn search(&self, query: &str) -> Vec<Value> {
-        let q = query.trim().to_ascii_lowercase();
-        let mut items: Vec<&ThreadRecord> = self
-            .threads
-            .values()
-            .filter(|t| {
-                q.is_empty()
-                    || t.title.to_ascii_lowercase().contains(&q)
-                    || t.branch
-                        .as_deref()
-                        .unwrap_or("")
-                        .to_ascii_lowercase()
-                        .contains(&q)
-                    || t.worktree
-                        .as_deref()
-                        .unwrap_or("")
-                        .to_ascii_lowercase()
-                        .contains(&q)
-                    || t.pr_url
-                        .as_deref()
-                        .unwrap_or("")
-                        .to_ascii_lowercase()
-                        .contains(&q)
-                    || t.project
-                        .as_deref()
-                        .unwrap_or("")
-                        .to_ascii_lowercase()
-                        .contains(&q)
-                    || t.messages
-                        .iter()
-                        .any(|m| m.content.to_ascii_lowercase().contains(&q))
-            })
-            .collect();
-        items.sort_by_key(|item| std::cmp::Reverse(item.updated_at_ms));
-        items.into_iter().map(|t| self.row_for(t)).collect()
     }
 
     pub fn save_draft(
@@ -393,6 +404,17 @@ impl ThreadAndQueueStore {
         Ok(had)
     }
 }
+
+/// Tells whether an item still fits and takes its size off the room that is left.
+fn take_room(room: &mut usize, size: usize) -> bool {
+    let left = room.checked_sub(size);
+    *room = left.unwrap_or(0);
+    left.is_some()
+}
+
+#[cfg(test)]
+#[path = "threads_tests.rs"]
+mod threads_tests;
 
 /// EX28: Durable idempotent tab-action audit ledger backed by the event journal.
 #[derive(Default)]

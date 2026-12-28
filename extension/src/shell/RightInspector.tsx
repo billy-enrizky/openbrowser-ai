@@ -2947,7 +2947,7 @@ function SideChatPanel({ broker, thread }: { broker: BrokerClient; thread: Threa
     }
     setLoading(true);
     try {
-      const detail = await broker.request("thread.get", { thread_id: threadId });
+      const detail = await broker.request("thread.get", { thread_id: threadId, side: true });
       if (activeThread.current !== threadId) return;
       setMessages((detail.messages ?? []).filter((message: ThreadMessage) => message.kind === "side"));
       setError(null);
@@ -3073,9 +3073,10 @@ function SideChatPanel({ broker, thread }: { broker: BrokerClient; thread: Threa
       {!loading && !error && disconnected && messages.length === 0 ? (
         <div className="resource-empty" role="status" data-testid="side-chat-disconnected">Connect the runtime to load side chat.</div>
       ) : null}
+      {limit < messages.length ? <ShowMore label="Show earlier messages" onClick={() => setLimit((value) => value + 20)} /> : null}
       {messages.length > 0 ? (
         <div className="message-list" data-testid="side-chat-list">
-          {messages.slice(0, limit).map((message) => {
+          {messages.slice(-limit).map((message) => {
             const rich = isRichText(message.content);
             const className = `message${message.role === "assistant" ? " message-assistant" : ""}${rich ? " message-rich" : ""}`;
             return (
@@ -3100,7 +3101,6 @@ function SideChatPanel({ broker, thread }: { broker: BrokerClient; thread: Threa
       {sideRun ? (
         <Button variant="secondary" size="sm" data-testid="side-chat-stop" onClick={() => void stopSideRun()} loading={stopping}>Stop side chat</Button>
       ) : null}
-      {limit < messages.length ? <ShowMore onClick={() => setLimit((value) => value + 20)} /> : null}
       <label htmlFor="side-chat">Side chat message</label>
       <textarea id="side-chat" rows={3} value={draft} disabled={sending} onChange={(event) => setDraft(event.target.value)} />
       <Button data-testid="side-chat-send" variant="primary" onClick={() => void send()} disabled={!draft.trim() || Boolean(sideRun)} loading={sending}>Send side chat</Button>

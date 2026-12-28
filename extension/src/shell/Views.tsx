@@ -369,6 +369,10 @@ export function ToolActivity({
   );
 }
 
+function conversationOf(detail: { messages?: ThreadMessage[] }): ThreadMessage[] {
+  return (detail.messages ?? []).filter((message) => message.kind !== "side");
+}
+
 export function ThreadsView({
   broker,
   thread,
@@ -428,6 +432,11 @@ export function ThreadsView({
   const [expandedToolRuns, setExpandedToolRuns] = useState<Record<string, boolean>>({});
   const [timelineLimit, setTimelineLimit] = useState(20);
   const conversationRef = useRef<HTMLDivElement>(null);
+  const [earlierIndex, setEarlierIndex] = useState<number | null>(null);
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
+  const earlierShownRef = useRef(false);
+  const readingPositionRef = useRef<number | null>(null);
+  const openThreadRef = useRef<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const composerCardRef = useRef<HTMLDivElement>(null);
@@ -494,7 +503,7 @@ export function ThreadsView({
     setLoading(true);
     try {
       const [detail, runs, audit, queueResult] = await Promise.all([
-        broker.request("thread.get", { thread_id: thread.thread_id }),
+        broker.request("thread.get", { thread_id: thread.thread_id, side: false }),
         broker.request("run.list", { thread_id: thread.thread_id, limit: 200 }).catch(() => ({ runs: [] })),
         broker.request("audit.list", { limit: 300 }).catch(() => ({ events: [] })),
         broker.request("thread.queue.list", { thread_id: thread.thread_id }).catch(() => ({ queue: null })),
@@ -511,7 +520,12 @@ export function ThreadsView({
         }
       }
       if (seq !== loadSeqRef.current) return;
-      setMessages((detail.messages ?? []).filter((message: ThreadMessage) => message.kind !== "side"));
+      const newest = conversationOf(detail);
+      setMessages((shown) => {
+        const start = shown.findIndex((message) => message.message_id === newest[0]?.message_id);
+        return [...shown.slice(0, Math.max(start, 0)), ...newest];
+      });
+      setEarlierIndex((index) => (earlierShownRef.current ? index : detail.next_before_index ?? null));
       const detailQueue = (detail.queue ?? null) as ThreadQueueState | null;
       const listedQueue = (queueResult?.queue ?? null) as ThreadQueueState | null;
       const nextQueue = listedQueue ?? detailQueue;
@@ -556,7 +570,29 @@ export function ThreadsView({
     }
   }, [broker, thread?.thread_id]);
 
+  const showEarlier = async () => {
+    if (!thread || loadingEarlier) return;
+    const threadId = thread.thread_id;
+    setLoadingEarlier(true);
+    try {
+      const page = await broker.request("thread.get", { thread_id: threadId, side: false, before_index: earlierIndex });
+      if (openThreadRef.current !== threadId) return;
+      const element = conversationRef.current;
+      if (element) readingPositionRef.current = element.scrollHeight - element.scrollTop;
+      earlierShownRef.current = true;
+      setMessages((shown) => [...conversationOf(page), ...shown]);
+      setEarlierIndex(page.next_before_index ?? null);
+    } catch (error) {
+      toast.error(userErrorMessage(error, "Could not load earlier messages"));
+    } finally {
+      setLoadingEarlier(false);
+    }
+  };
+
   useEffect(() => {
+    openThreadRef.current = thread?.thread_id ?? null;
+    earlierShownRef.current = false;
+    setEarlierIndex(null);
     setMessages([]);
     setRunDraft(null);
     setExpandedToolRuns({});
@@ -781,7 +817,9 @@ export function ThreadsView({
   useEffect(() => {
     const element = conversationRef.current;
     if (!element) return;
-    element.scrollTop = element.scrollHeight;
+    // Earlier messages appear above. The reader stays at the same message.
+    element.scrollTop = element.scrollHeight - (readingPositionRef.current ?? 0);
+    readingPositionRef.current = null;
   }, [messages.length, runDraft?.text, runDraft?.tools.length, loading]);
 
   useEffect(() => {
@@ -1186,6 +1224,7 @@ export function ThreadsView({
               <p>Choose a local harness, model, effort, and permission mode. The broker owns the process, streams the reply, and keeps the receipt.</p>
             </div>
           ) : null}
+          {earlierIndex !== null ? <ShowMore label="Show earlier messages" loading={loadingEarlier} onClick={() => void showEarlier()} /> : null}
           {messages.map((message) => {
             const run = typeof message.metadata?.run_id === "string" ? runFootnotes.get(message.metadata.run_id) : undefined;
             if (message.kind === "attachment") {
