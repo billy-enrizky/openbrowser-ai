@@ -45,7 +45,7 @@ const INSTALL_STEPS: Record<SetupPlatform, string[]> = {
 
 function InstallOutline({ platform }: { platform: SetupPlatform }) {
   return (
-    <ol className="setup-steps" data-testid="setup-install-steps">
+    <ol className="setup-outline" data-testid="setup-install-steps">
       {INSTALL_STEPS[platform].map((step) => (
         <li key={step}>{step}</li>
       ))}
