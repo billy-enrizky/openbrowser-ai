@@ -268,21 +268,18 @@ fn the_own_folder_of_the_user_is_searched_first() {
     let home = Home(TempDir::new().unwrap());
     let command = "openbrowser-agent-probe";
     let mut registry = home.registry();
-    assert_eq!(registry.find_executable("codex", command), None);
+    // Compared as paths, since Windows accepts both separators.
+    let found = |registry: &HarnessRegistry| {
+        let program = registry.find_executable("codex", command);
+        program.map(PathBuf::from)
+    };
+    assert_eq!(found(&registry), None);
     let shell = home.program(&format!("shell-bin/{command}"));
-    registry.set_shell_path(Some(
-        home.0
-            .path()
-            .join("shell-bin")
-            .to_string_lossy()
-            .into_owned(),
-    ));
-    assert_eq!(registry.find_executable("codex", command), Some(shell));
+    let folder = home.0.path().join("shell-bin");
+    registry.set_shell_path(Some(folder.to_string_lossy().into_owned()));
+    assert_eq!(found(&registry), Some(PathBuf::from(shell)));
     let own = home.program(&format!(".local/bin/{command}"));
-    assert_eq!(
-        registry.find_executable("codex", command),
-        Some(own.clone())
-    );
+    assert_eq!(found(&registry), Some(PathBuf::from(&own)));
 
     assert_eq!(chosen_program(&own), Some(own.clone()));
     assert_eq!(chosen_program(&format!(" {own} ")), Some(own));

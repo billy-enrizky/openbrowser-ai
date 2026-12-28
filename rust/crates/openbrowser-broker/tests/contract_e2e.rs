@@ -1125,7 +1125,7 @@ async fn the_broker_answers_while_a_key_is_checked() {
     let broker = start_broker(home.path()).await;
     let mut checking = pair(&broker).await;
     let frame = json!({"v": 1, "type": "auth.api_key.validate", "id": "check",
-        "payload": {"provider": "openai", "api_key": "demo-key-not-real-24680"}});
+        "payload": {"provider": "openai", "api_key": "any text"}});
     checking
         .send(Message::Text(frame.to_string().into()))
         .await
