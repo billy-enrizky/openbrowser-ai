@@ -879,6 +879,41 @@ fn has_table(connection: &Connection, name: &str) -> rusqlite::Result<bool> {
         .map(|count| count > 0)
 }
 
+/// The first question of a session that OpenCode has not named yet.
+fn first_question(connection: &Connection, session: &str) -> rusqlite::Result<String> {
+    let role = "CASE WHEN json_valid(m.data) THEN json_extract(m.data, '$.role') END = 'user'";
+    let older = format!(
+        "SELECT p.data FROM message m JOIN part p ON p.message_id = m.id
+         WHERE m.session_id = ?1 AND length(p.data) < 1000000 AND {role}
+         ORDER BY m.time_created, m.rowid, p.time_created, p.rowid LIMIT 20"
+    );
+    let newer = "SELECT data FROM session_message
+         WHERE session_id = ?1 AND length(data) < 1000000 AND type = 'user' ORDER BY seq LIMIT 1";
+    for (tables, query) in [
+        (vec!["message", "part"], older.as_str()),
+        (vec!["session_message"], newer),
+    ] {
+        let mut present = true;
+        for table in tables {
+            present &= has_table(connection, table)?;
+        }
+        if !present {
+            continue;
+        }
+        let mut statement = connection.prepare_cached(query)?;
+        let rows = statement.query_map([session], |row| row.get::<_, String>(0))?;
+        let question = rows.flatten().find_map(|data| {
+            let data: Value = serde_json::from_str(&data).ok()?;
+            let text = data["text"].as_str()?.trim();
+            (!text.is_empty()).then(|| text.to_string())
+        });
+        if let Some(question) = question {
+            return Ok(question);
+        }
+    }
+    Ok(String::new())
+}
+
 fn database_sessions(
     home: &Path,
     limits: Limits,
@@ -918,7 +953,15 @@ fn database_sessions(
         ))
     })?;
     for row in rows {
-        let (id, parent, title, cwd, model, updated, messages) = row?;
+        let (id, parent, mut title, cwd, model, updated, messages) = row?;
+        let title_digest = sha256_hex(title.as_bytes());
+        let mut prompt = String::new();
+        if title.is_empty() || title.starts_with("New session - ") {
+            prompt = first_question(&connection, &id)?;
+            if !prompt.is_empty() {
+                title.clear();
+            }
+        }
         let id = stable_id(OsStr::new(&id), redactor);
         let model = serde_json::from_str::<Value>(&model)
             .ok()
@@ -929,7 +972,6 @@ fn database_sessions(
                     .map(str::to_string)
             })
             .unwrap_or(model);
-        let title_digest = sha256_hex(title.as_bytes());
         listing.places.push(Place {
             key: format!("{OPENCODE}:session:{id}"),
             revision: format!("2:{updated}:{messages}:{}", &title_digest[..8]),
@@ -945,6 +987,7 @@ fn database_sessions(
                 title,
                 cwd,
                 model,
+                prompt,
                 messages: Some(messages.unsigned_abs()),
                 ..Description::default()
             })),

@@ -932,6 +932,54 @@ fn opencode_projection_messages_are_read_when_there_are_no_older_rows() {
 }
 
 #[test]
+fn an_opencode_session_without_a_name_shows_its_first_question() {
+    let sample = Sample::new();
+    let database = opencode_database(&sample, true);
+    let unnamed = "New session - 2026-12-20T00:00:00.000Z";
+    for (id, title) in [
+        ("older", unnamed),
+        ("newer", ""),
+        ("quiet", unnamed),
+        ("named", "New sessions page"),
+    ] {
+        add_opencode_session(&database, id, title, 5);
+    }
+    let text = |text: &str| json!({"type": "text", "text": text}).to_string();
+    let file = json!({"type": "file", "url": "notes.txt"}).to_string();
+    add_opencode_message(&database, "older", "m1", "assistant", &[&text("Hello")]);
+    add_opencode_message(
+        &database,
+        "older",
+        "m2",
+        "user",
+        &["not json", &file, &text("Fix the login page")],
+    );
+    add_opencode_message(&database, "named", "m3", "user", &[&text("Something")]);
+    let broken = "INSERT INTO message VALUES ('m0', 'older', 0, 0, 'not json')";
+    database.execute(broken, []).unwrap();
+    let insert = "INSERT INTO session_message VALUES ('sm-1', 'newer', 'user', 1, 1, 1, ?1)";
+    let question = json!({"text": "Plan the launch"}).to_string();
+    database.execute(insert, [question]).unwrap();
+    let mut manager = sample.manager();
+    refresh(&mut manager);
+    let mut titles: Vec<(String, String)> = sessions(&manager)
+        .iter()
+        .map(|session| {
+            let text = |name: &str| session[name].as_str().unwrap().to_string();
+            (text("session_id"), text("title"))
+        })
+        .collect();
+    titles.sort();
+    let expected = [
+        ("named", "New sessions page"),
+        ("newer", "Plan the launch"),
+        ("older", "Fix the login page"),
+        ("quiet", unnamed),
+    ];
+    assert_eq!(titles, expected.map(|(a, b)| (a.into(), b.into())));
+}
+
+#[test]
 fn opencode_ids_times_and_limits_are_safe() {
     let sample = Sample::new();
     let database = opencode_database(&sample, false);
