@@ -10,6 +10,7 @@ description: "Open a full-tab OpenBrowser agent IDE with scoped browser control,
 ## Contents
 
 - [1. Install](#1-install)
+  - [1.1. First setup](#1-1-first-setup)
 - [2. What the workspace provides](#2-what-the-workspace-provides)
 - [3. Local harness imports](#3-local-harness-imports)
 - [4. Security model](#4-security-model)
@@ -53,6 +54,17 @@ Click the OpenBrowser action to connect automatically. The native host discovers
 
 The broker accepts only the matching `chrome-extension://` Origin.
 
+### 1.1. First setup
+
+A new install opens the setup instead of an empty workspace, beside the same 14-icon sidebar. Its steps are Start, Install OpenBrowser on this computer, Which agents do you want to use?, Sign in to your agents, Where should your agents work?, and One message, several agents. The state is read from the computer each time, so a closed tab or a restart continues at the right step.
+
+- macOS shows one line to copy into Terminal: `curl -fsSL https://openbrowser.me/install.sh | bash`. Windows and Linux show Download OpenBrowser, then Open, asking for `downloads` and `downloads.open` at the click; a refusal shows a normal download link.
+- Codex, Claude Code, Cursor and OpenCode are installed by running each maker's own installer from the broker (HTTPS only, the maker's hosts only), with no Node and no administrator password. A newly installed agent is found without a restart.
+- "Sign in" runs the agent's own command (`codex login`, `claude auth login`, `cursor-agent login`) and waits for its own status command; OpenBrowser never reads, copies or stores those tokens. A saved account can be an API key, Amazon Bedrock, Google Vertex AI, Microsoft Azure or LiteLLM; "Save and test" sends one small request ("Reply with OK.") and reports each agent separately. Secrets go to the broker secret store and non-secret fields to the broker's `accounts.json`; Codex company accounts use the generated `openbrowser` profile with no key in it and leave the person's `config.toml` unchanged.
+- "Create a new project" makes a folder in `~/Projects` with a first empty version when Git is usable; "Choose a folder I already have" opens the system folder window and leaves the folder unchanged.
+- "Start my first chat" finishes the setup, creates the first thread in the chosen project, and starts the four-stop tour (write what you want, `@` to show a tab, Several agents, New thread). Escape, "Skip the tour" and "Done" end it; it runs once; Settings, General, "Show the tour again" opens it again.
+- "Finish later" leaves one card and one button; New thread, Send and Choose a folder open the first unfinished step. The runtime address and pairing code live in Settings, section Connection.
+
 The first connection with a real home folder prepares the workspace once:
 
 - It uses the `openbrowser-ai` command line tool when it is already present. When it is missing, it installs it with `uv tool install openbrowser-ai`, `pipx install openbrowser-ai`, or `python3 -m pip install --user openbrowser-ai`, whichever installer is available.
@@ -68,6 +80,7 @@ The first connection with a real home folder prepares the workspace once:
 - Capability-driven harness, model, effort, and permission-mode pickers. A harness switch replaces the model catalog and resolves the new model, effort, provider, and permission mode together.
 - Broker-owned local Codex, Claude Code, OpenCode, and Cursor execution with normalized streaming, tool activity, stop, and process-group receipts.
 - Collapsible thread and inspector sidebars, with a keyboard-resizable thread sidebar, persisted width, and a right inspector whose inactive tabs are icon-only while the active tab shows icon plus label.
+- First-page setup for installing OpenBrowser and the agents it runs, signing in or saving a company account, choosing a project, and a four-stop tour of the workspace that runs once and can be shown again from Settings, General.
 - OAuth Authorization Code with PKCE or API-key sign-in.
 - Full tab and window management for the current browser profile: list, focus, read metadata, workspace-label rename, navigate, pin, mute, reload, discard, duplicate, move, create, close, and confirmed bulk close of other tabs. Page content, screenshots, debugger attachment, and agent browser RPC require an explicit per-tab scope grant.
 - `@tab:<id>` mention picker in the message box with keyboard navigation, removable chips, and provenance limited to tab id, sanitized origin, and scope state.
