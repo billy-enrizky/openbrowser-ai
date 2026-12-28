@@ -1135,3 +1135,89 @@ async fn the_broker_answers_while_a_key_is_checked() {
     let answer = tokio::time::timeout(Duration::from_secs(5), answer).await;
     assert_eq!(answer.expect("the broker waits")["type"], "thread.list.ok");
 }
+
+/// A key and a program folder that a user set up in the shell count without any further step.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_shell_file_of_the_user_is_read_and_its_key_is_never_shown() {
+    let home = TempDir::new().unwrap();
+    let key = "sk-proj-shell-file-demo-4242";
+    let shell_file = |note: &str| {
+        let text = format!(
+            "export PATH=\"$HOME/.custom-agent-bin:$PATH\"\nexport OPENAI_API_KEY=\"{key}\"\nexport MY_NOTE=\"{note}\"\n"
+        );
+        fs::write(home.path().join(".zshrc"), text).unwrap();
+    };
+    shell_file("before");
+    let agents = home.path().join(".custom-agent-bin");
+    fs::create_dir(&agents).unwrap();
+    fs::copy(stand_in_agent(), agents.join("cursor-agent")).unwrap();
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let ask = async |ws: &mut Ws, method: &str, payload: Value| {
+        let reply = rpc(ws, method, payload).await;
+        assert_eq!(reply["type"], format!("{method}.ok"), "{reply}");
+        assert!(!reply.to_string().contains(key), "{method} shows the key");
+        reply["payload"].clone()
+    };
+    let found = ask(&mut ws, "capabilities.get", json!({})).await;
+    let harnesses = found["harnesses"].as_array().unwrap();
+    assert!(harnesses.iter().any(|agent| agent["id"] == "cursor"));
+    let environment = &found["environment"];
+    let listed =
+        |list: &Value, name: &str| list.as_array().unwrap().iter().any(|item| item == name);
+    assert!(
+        listed(&environment["sources_loaded"], "~/.zshrc"),
+        "{environment}"
+    );
+    assert!(
+        listed(&environment["provider_keys"], "openai"),
+        "{environment}"
+    );
+
+    let status =
+        ask(&mut ws, "auth.status", json!({"provider": "openai"})).await["api_key"].clone();
+    assert_eq!(
+        (&status["authenticated"], &status["method"]),
+        (&json!(true), &json!("env"))
+    );
+    assert_eq!(
+        (&status["env_var"], &status["source"]),
+        (&json!("OPENAI_API_KEY"), &json!("~/.zshrc"))
+    );
+
+    let note = |shown: &Value| {
+        let variables = shown["variables"].as_array().unwrap().iter();
+        let mut notes = variables.filter(|variable| variable["key"] == "MY_NOTE");
+        notes.next().unwrap()["value_preview"].clone()
+    };
+    assert_eq!(note(&ask(&mut ws, "env.get", json!({})).await), "before");
+    shell_file("after");
+    assert_eq!(note(&ask(&mut ws, "env.refresh", json!({})).await), "after");
+    let title = json!({"title": format!("my key is {key}")});
+    let thread = ask(&mut ws, "thread.create", title.clone()).await["thread_id"].clone();
+    let change = json!({"thread_id": thread, "patch": title});
+    ask(&mut ws, "thread.update", change).await;
+    assert_absent_outside_secret_store(&broker.data_dir(), key);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn only_the_user_can_read_what_the_broker_keeps() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = TempDir::new().unwrap();
+    let mut broker = start_broker(home.path()).await;
+    broker.stop();
+    let journal = broker.data_dir().join("events.jsonl");
+    for (path, mode) in [(broker.data_dir(), 0o755), (journal, 0o644)] {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+    broker.start().await;
+    let mut ws = pair(&broker).await;
+    rpc(&mut ws, "thread.create", json!({"title": "private"})).await;
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&broker.data_dir()), 0o700);
+    for file in files_under(&broker.data_dir()) {
+        assert_eq!(mode(&file) & 0o077, 0, "{}", file.display());
+    }
+}

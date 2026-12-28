@@ -5318,7 +5318,8 @@ async fn dispatch_rpc(
         // --- Threads, Drafts, Queue & Steer (EX29) ---
         "thread.create" => {
             let mut s = state.lock().await;
-            let rec = s.threads.create(&payload).map_err(map_err)?;
+            let fields = s.redactor.redact_value(&payload);
+            let rec = s.threads.create(&fields).map_err(map_err)?;
             let out = thread_payload(&s.threads, &rec.thread_id)?;
             let _ = s.emit_event("thread.created", out["thread"].clone());
             Ok(out)
@@ -5407,6 +5408,7 @@ async fn dispatch_rpc(
                     obj.insert("permission_mode".into(), json!(sel.permission_mode));
                 }
             }
+            let patch = s.redactor.redact_value(&patch);
             let rec = s.threads.update(&tid, &patch).map_err(map_err)?;
             let out = thread_payload(&s.threads, &rec.thread_id)?;
             let _ = s.emit_event("thread.updated", out["thread"].clone());
