@@ -1,3 +1,4 @@
+use crate::platform::{self, RealPath};
 use crate::store::{ensure_private_dir, new_id, now_ms, read_versioned, write_versioned};
 use openbrowser_broker_core::git_policy::{
     is_protected_branch, is_secret_filename, secret_exclude_pathspecs, secret_include_pathspecs,
@@ -11,9 +12,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write as _;
+use std::io::{Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
 pub const SKIP_DIRS: [&str; 8] = [
     ".git",
@@ -123,29 +125,40 @@ fn wait_output_bounded(
     mut child: std::process::Child,
     timeout: std::time::Duration,
 ) -> Result<std::process::Output, String> {
-    let start = std::time::Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => {
-                return child
-                    .wait_with_output()
-                    .map_err(|e| format!("git output failed: {e}"));
+    // Read while the program runs. A full pipe would stop it before it could end.
+    let read = |stream: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut stream) = stream {
+                let _ = stream.read_to_end(&mut bytes);
             }
-            Ok(None) => {
-                if start.elapsed() >= timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err("git command timed out".into());
-                }
+            bytes
+        })
+    };
+    let stdout = read(child.stdout.take().map(|stream| Box::new(stream) as _));
+    let stderr = read(child.stderr.take().map(|stream| Box::new(stream) as _));
+    let start = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if start.elapsed() < timeout => {
                 std::thread::sleep(std::time::Duration::from_millis(15));
             }
-            Err(e) => {
+            stopped => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("git wait failed: {e}"));
+                return Err(match stopped {
+                    Err(e) => format!("git wait failed: {e}"),
+                    Ok(_) => "git command timed out".into(),
+                });
             }
         }
-    }
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
+    })
 }
 
 /// Cross-platform path to a program that immediately exits non-zero so git never prompts.
@@ -161,8 +174,37 @@ fn askpass_false_path() -> &'static str {
 
 /// Read-only git invocation with bounded timeout. Mirrors the Python broker's safe env and never prompts.
 fn git_cmd(cwd: &Path, args: &[&str]) -> Result<String, String> {
+    git_read(cwd, args, outside_autocrlf())
+}
+
+/// The line-ending setting of this computer, which Git for Windows turns on by default.
+fn outside_autocrlf() -> Option<&'static str> {
+    static SETTING: OnceLock<Option<String>> = OnceLock::new();
+    SETTING
+        .get_or_init(|| {
+            ["--global", "--system"].iter().find_map(|scope| {
+                let args = ["config", scope, "--get", "core.autocrlf"];
+                let value = git_write_cmd(&std::env::temp_dir(), &args).ok()?;
+                Some(value.trim().to_string()).filter(|value| !value.is_empty())
+            })
+        })
+        .as_deref()
+}
+
+/// Reads with this computer's git settings switched off, except for line endings. Checkouts
+/// use them, so without them every converted file would look modified.
+fn git_read(cwd: &Path, args: &[&str], autocrlf: Option<&str>) -> Result<String, String> {
+    let mut line_endings = Vec::new();
+    if let Some(value) = autocrlf {
+        // `-c` would win over a setting of the repository itself.
+        let own = ["config", "--local", "--get", "core.autocrlf"];
+        if git_read(cwd, &own, None).is_err() {
+            line_endings = vec!["-c".to_string(), format!("core.autocrlf={value}")];
+        }
+    }
     let child = Command::new("git")
         .args(GIT_SAFE_GLOBAL_ARGS)
+        .args(line_endings)
         .args(args)
         .current_dir(cwd)
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -246,20 +288,14 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         ensure_private_dir(parent)?;
     }
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path).map_err(|e| e.to_string())?;
+    let mut file = platform::private_options()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)
+        .map_err(|e| e.to_string())?;
     file.write_all(bytes).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-    }
+    let _ = platform::protect_file(path);
     Ok(())
 }
 
@@ -411,24 +447,6 @@ fn safe_slug(raw: &str) -> Result<String, String> {
 
 const ALLOWED_EDITORS: [&str; 4] = ["code", "cursor", "zed", "nvim"];
 
-fn is_executable_editor_file(path: &Path) -> bool {
-    let Ok(meta) = fs::metadata(path) else {
-        return false;
-    };
-    if !meta.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
-}
-
 fn editor_candidate_paths(editor: &str, dir: &Path) -> Vec<PathBuf> {
     #[cfg(windows)]
     {
@@ -459,7 +477,7 @@ pub fn resolve_allowlisted_editor(editor: &str, search_path: &str) -> Option<Pat
         }
         let dir = PathBuf::from(trimmed);
         for candidate in editor_candidate_paths(editor, &dir) {
-            if is_executable_editor_file(&candidate) {
+            if platform::is_executable(&candidate) {
                 return Some(candidate);
             }
         }
@@ -496,13 +514,13 @@ fn safe_restore_target(root: &Path, relative: &str) -> Result<PathBuf, String> {
         if meta.file_type().is_symlink() {
             return Err("symlink_escape_save: snapshot restore target is a symlink".into());
         }
-        let canon = target.canonicalize().map_err(|e| e.to_string())?;
+        let canon = target.real_path().map_err(|e| e.to_string())?;
         if !canon.starts_with(root) {
             return Err("symlink_escape_save: snapshot restore target escapes project root".into());
         }
     } else if let Some(parent) = target.parent() {
         if let Some(existing) = parent.ancestors().find(|candidate| candidate.exists()) {
-            let canon = existing.canonicalize().map_err(|e| e.to_string())?;
+            let canon = existing.real_path().map_err(|e| e.to_string())?;
             if !canon.starts_with(root) {
                 return Err(
                     "symlink_escape_save: snapshot restore parent escapes project root".into(),
@@ -665,7 +683,7 @@ impl ProjectManager {
                 if raw.is_empty() {
                     return Err("unknown project: empty project identifier".into());
                 }
-                let requested_canon = Path::new(raw).canonicalize().ok();
+                let requested_canon = Path::new(raw).real_path().ok();
                 self.projects
                     .values()
                     .find(|p| {
@@ -673,7 +691,7 @@ impl ProjectManager {
                             || requested_canon
                                 .as_ref()
                                 .map(|canon| {
-                                    Path::new(&p.path).canonicalize().ok().as_deref()
+                                    Path::new(&p.path).real_path().ok().as_deref()
                                         == Some(canon.as_path())
                                 })
                                 .unwrap_or(false)
@@ -690,7 +708,7 @@ impl ProjectManager {
 
     /// Snapshot helper so `project.list` can run git status probes without holding the broker state mutex.
     pub fn list_projects_from(default_root: &Path, projects: &[ProjectRecord]) -> Vec<Value> {
-        let default_canon = default_root.canonicalize().ok();
+        let default_canon = default_root.real_path().ok();
         projects
             .iter()
             .map(|p| {
@@ -709,7 +727,7 @@ impl ProjectManager {
                 let is_default = p.id == "default"
                     || default_canon
                         .as_ref()
-                        .map(|canon| root.canonicalize().ok().as_deref() == Some(canon.as_path()))
+                        .map(|canon| root.real_path().ok().as_deref() == Some(canon.as_path()))
                         .unwrap_or(false);
                 json!({
                     "id": p.id,
@@ -834,7 +852,7 @@ impl ProjectManager {
                 }
                 None => (PathBuf::from(&project.path), None),
             };
-        let target_path = target_path.canonicalize().map_err(|_| {
+        let target_path = target_path.real_path().map_err(|_| {
             "editor_target_missing: selected workspace path does not exist".to_string()
         })?;
         if !target_path.is_dir() {
@@ -982,10 +1000,7 @@ fn worktree_status_view(worktree: &WorktreeRecord) -> Value {
 fn expand_home_path(raw: &str) -> PathBuf {
     let trimmed = raw.trim();
     if trimmed == "~" || trimmed.starts_with("~/") || trimmed.starts_with("~\\") {
-        let home = std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
+        let home = home_dir().unwrap_or_else(|| PathBuf::from("."));
         if trimmed == "~" {
             return home;
         }
@@ -994,9 +1009,15 @@ fn expand_home_path(raw: &str) -> PathBuf {
     PathBuf::from(trimmed)
 }
 
+/// `HOME` first, so tests can use their own home folder.
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir)
+}
+
 fn default_projects_base(default_root: &Path) -> PathBuf {
-    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
-        let home_path = PathBuf::from(home);
+    if let Some(home_path) = home_dir() {
         // Never default into macOS TCC-protected Documents or Desktop: the broker is a
         // separate process and would trigger a system permission prompt on first project.
         return home_path.join("Projects");
@@ -1088,12 +1109,7 @@ pub fn pick_local_folder_dialog(
     let start_dir = initial_dir
         .filter(|p| p.is_dir())
         .map(Path::to_path_buf)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .or_else(|| std::env::var_os("USERPROFILE"))
-                .map(PathBuf::from)
-                .filter(|p| p.is_dir())
-        });
+        .or_else(|| home_dir().filter(|p| p.is_dir()));
 
     #[cfg(target_os = "macos")]
     let picked: Option<String> = {
@@ -1280,7 +1296,7 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $dlg.SelectedPath) {
         raw_path.as_str()
     };
     let canon = PathBuf::from(trimmed)
-        .canonicalize()
+        .real_path()
         .map_err(|_| "selected folder does not exist".to_string())?;
     if !canon.is_dir() {
         return Err("selected path is not a directory".into());
@@ -1348,7 +1364,7 @@ impl ProjectManager {
                         "requires_confirmation": false,
                     }));
                 }
-                let canon = match p.canonicalize() {
+                let canon = match p.real_path() {
                     Ok(c) if c.is_dir() => c,
                     Ok(_) => {
                         return Ok(json!({
@@ -1564,14 +1580,14 @@ impl ProjectManager {
                     }
                 }
                 resolved
-                    .canonicalize()
+                    .real_path()
                     .map_err(|e| format!("could not resolve created project directory: {e}"))?
             }
             "local_folder" => {
                 let expanded = expand_home_path(effective_target);
                 validate_no_traversal(&expanded)?;
                 let c = expanded
-                    .canonicalize()
+                    .real_path()
                     .map_err(|_| "target directory must exist before registering".to_string())?;
                 if !c.is_dir() {
                     return Err("target must be a directory".into());
@@ -1623,7 +1639,7 @@ impl ProjectManager {
                         ));
                     }
                 }
-                dest.canonicalize()
+                dest.real_path()
                     .map_err(|e| format!("could not resolve cloned directory: {e}"))?
             }
             _ => return Err("unsupported source_kind".into()),
@@ -1632,7 +1648,7 @@ impl ProjectManager {
         if let Some(existing) = self
             .projects
             .values()
-            .find(|p| Path::new(&p.path).canonicalize().ok().as_deref() == Some(canon.as_path()))
+            .find(|p| Path::new(&p.path).real_path().ok().as_deref() == Some(canon.as_path()))
         {
             return Ok(existing.clone());
         }
@@ -1690,7 +1706,7 @@ impl ProjectManager {
     ) -> Result<Value, String> {
         let project = self.resolve_project(project_id)?;
         let target_root = self.resolve_target_cwd(project_id, worktree_id)?;
-        let root = target_root.canonicalize().map_err(|e| e.to_string())?;
+        let root = target_root.real_path().map_err(|e| e.to_string())?;
         let clean = if relative.trim().is_empty() {
             String::new()
         } else {
@@ -1700,7 +1716,7 @@ impl ProjectManager {
             root.clone()
         } else {
             root.join(&clean)
-                .canonicalize()
+                .real_path()
                 .map_err(|_| "directory not found".to_string())?
         };
         if !target.starts_with(&root) {
@@ -1780,10 +1796,10 @@ impl ProjectManager {
             );
         }
         let target_root = self.resolve_target_cwd(project_id, worktree_id)?;
-        let root = target_root.canonicalize().map_err(|e| e.to_string())?;
+        let root = target_root.real_path().map_err(|e| e.to_string())?;
         let target = root
             .join(&clean_rel)
-            .canonicalize()
+            .real_path()
             .map_err(|_| "file not found".to_string())?;
         if !target.starts_with(&root) {
             return Err("permission_denied: path escapes project root".into());
@@ -1827,11 +1843,11 @@ impl ProjectManager {
             return Err("permission_denied: refusing to write secret-named file via editor".into());
         }
         let target_root = self.resolve_target_cwd(project_id, worktree_id)?;
-        let root = target_root.canonicalize().map_err(|e| e.to_string())?;
+        let root = target_root.real_path().map_err(|e| e.to_string())?;
         let target = root.join(&clean_rel);
         let escapes = target
             .parent()
-            .and_then(|p| p.canonicalize().ok())
+            .and_then(|p| p.real_path().ok())
             .map(|p| !p.starts_with(&root))
             .unwrap_or(true)
             || target.is_symlink();
@@ -1954,7 +1970,7 @@ impl ProjectManager {
         let project = self.resolve_project(project_id)?.clone();
         let slug = safe_slug(name)?;
         let root = Path::new(&project.path)
-            .canonicalize()
+            .real_path()
             .map_err(|e| e.to_string())?;
         let wt_dir = root.join(".worktrees");
         if wt_dir.is_symlink() {
@@ -2012,7 +2028,7 @@ impl ProjectManager {
         }
         if !target.is_dir()
             || target
-                .canonicalize()
+                .real_path()
                 .map(|p| !p.starts_with(&root))
                 .unwrap_or(true)
         {
@@ -2046,7 +2062,7 @@ impl ProjectManager {
     ) -> Result<Value, String> {
         let project = self.resolve_project(project_id)?.clone();
         let root = Path::new(&project.path)
-            .canonicalize()
+            .real_path()
             .map_err(|e| e.to_string())?;
         let worktrees_root = root.join(".worktrees");
         if worktrees_root.is_symlink() {
@@ -2058,7 +2074,7 @@ impl ProjectManager {
                     .into(),
             );
         }
-        let worktrees_canon = worktrees_root.canonicalize().map_err(|e| e.to_string())?;
+        let worktrees_canon = worktrees_root.real_path().map_err(|e| e.to_string())?;
         let raw = PathBuf::from(target_raw.trim());
         if raw.as_os_str().is_empty() {
             return Err("cleanup target path is required".into());
@@ -2075,11 +2091,11 @@ impl ProjectManager {
             }
         }
         let target = if candidate.exists() {
-            candidate.canonicalize().map_err(|e| e.to_string())?
+            candidate.real_path().map_err(|e| e.to_string())?
         } else {
             let parent = candidate
                 .parent()
-                .and_then(|p| p.canonicalize().ok())
+                .and_then(|p| p.real_path().ok())
                 .ok_or_else(|| {
                     "permission_denied: cleanup target is outside the managed worktrees directory"
                         .to_string()
@@ -2099,7 +2115,7 @@ impl ProjectManager {
             .worktrees
             .iter()
             .position(|w| {
-                Path::new(&w.path).canonicalize().ok().as_deref() == Some(target.as_path())
+                Path::new(&w.path).real_path().ok().as_deref() == Some(target.as_path())
                     || Path::new(&w.path) == target
             })
             .ok_or_else(|| {
@@ -2234,15 +2250,7 @@ impl ProjectManager {
                         if let Some(parent) = destination.parent() {
                             let _ = ensure_private_dir(parent);
                         }
-                        #[cfg(unix)]
-                        let written =
-                            std::os::unix::fs::symlink(&link_target, &destination).is_ok();
-                        #[cfg(not(unix))]
-                        let written = write_private_file(
-                            &destination,
-                            link_target.to_string_lossy().as_bytes(),
-                        )
-                        .is_ok();
+                        let written = platform::copy_link(&link_target, &destination).is_ok();
                         if written {
                             quarantined_secrets.push(format!("secrets/{clean}"));
                         }
@@ -2867,7 +2875,7 @@ impl ProjectManager {
         let (project_id, project_path) = {
             let project = self.resolve_project(project_id)?;
             let root = PathBuf::from(&project.path)
-                .canonicalize()
+                .real_path()
                 .map_err(|e| e.to_string())?;
             (project.id.clone(), root)
         };
@@ -3036,7 +3044,7 @@ impl ProjectManager {
         }
         let project = self.resolve_project(Some(&snap.project_id))?;
         let root = Path::new(&project.path)
-            .canonicalize()
+            .real_path()
             .map_err(|e| e.to_string())?;
         let mut planned: Vec<(PathBuf, &str)> = Vec::new();
         for (rel, content) in &snap.files {
@@ -3101,19 +3109,68 @@ impl ProjectManager {
 mod tests {
     use super::*;
 
+    fn repo_with_file(content: &str) -> tempfile::TempDir {
+        let dir = tempfile::TempDir::new().unwrap();
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["config", "user.name", "Test"],
+            vec!["config", "user.email", "test@openbrowser.invalid"],
+        ] {
+            git_write_cmd(dir.path(), &args).unwrap();
+        }
+        fs::write(dir.path().join("file.txt"), content).unwrap();
+        let no_conversion = ["-c", "core.autocrlf=false"];
+        for args in [vec!["add", "file.txt"], vec!["commit", "-q", "-m", "seed"]] {
+            git_write_cmd(dir.path(), &[&no_conversion[..], &args].concat()).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn converted_line_endings_do_not_count_as_changes() {
+        let repo = repo_with_file("one\ntwo\n");
+        // A checkout by Git for Windows, which converts line endings by default.
+        let file = repo.path().join("file.txt");
+        fs::remove_file(&file).unwrap();
+        let checkout = ["-c", "core.autocrlf=true", "checkout", "--", "file.txt"];
+        git_write_cmd(repo.path(), &checkout).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "one\r\ntwo\r\n");
+        let mut age = 0;
+        let mut status = |outside| {
+            // A new file time makes git compare the content and ignore its cache.
+            age += 100;
+            let time = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
+            let handle = fs::OpenOptions::new().write(true).open(&file).unwrap();
+            handle.set_modified(time).unwrap();
+            git_read(repo.path(), &["status", "--porcelain"], outside)
+                .unwrap()
+                .trim()
+                .to_string()
+        };
+        assert_eq!(status(Some("true")), "");
+        assert_eq!(status(None), "M file.txt");
+        git_write_cmd(repo.path(), &["config", "core.autocrlf", "false"]).unwrap();
+        assert_eq!(status(Some("true")), "M file.txt");
+    }
+
+    #[test]
+    fn large_git_output_is_read_completely() {
+        let repo = repo_with_file("");
+        let content = "a line of text\n".repeat(200_000);
+        fs::write(repo.path().join("file.txt"), &content).unwrap();
+        let diff = git_cmd(repo.path(), &["diff", "--no-ext-diff", "--", "file.txt"]).unwrap();
+        assert!(diff.len() > content.len(), "{}", diff.len());
+    }
+
     #[cfg(unix)]
     #[test]
     fn resolve_editor_uses_supplied_shell_path_and_allowlist() {
-        use std::os::unix::fs::PermissionsExt;
-
         let root = std::env::temp_dir().join(format!("ob-editor-resolve-{}", new_id()));
         let bin = root.join("bin");
         fs::create_dir_all(&bin).unwrap();
         let code = bin.join("code");
         fs::write(&code, "#!/bin/sh\nexit 0\n").unwrap();
-        let mut perms = fs::metadata(&code).unwrap().permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&code, perms).unwrap();
+        platform::make_executable(&code);
         fs::create_dir_all(bin.join("cursor")).unwrap();
 
         let path = bin.to_string_lossy().to_string();
@@ -3137,7 +3194,7 @@ mod tests {
             .resolve_project(Some(project.to_string_lossy().as_ref()))
             .unwrap();
         assert_eq!(by_path.id, "default");
-        let canon = project.canonicalize().unwrap();
+        let canon = project.real_path().unwrap();
         let by_canon = manager
             .resolve_project(Some(canon.to_string_lossy().as_ref()))
             .unwrap();
@@ -3388,10 +3445,7 @@ mod tests {
 
         let outside = root.join("outside");
         fs::create_dir_all(&outside).unwrap();
-        let link = repo.join("link");
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&outside, &link).unwrap();
-        #[cfg(unix)]
+        platform::link_dir(&outside, &repo.join("link")).unwrap();
         {
             let mut escape_files = BTreeMap::new();
             escape_files.insert("link/escape.txt".to_string(), "bad\n".to_string());
@@ -3478,7 +3532,7 @@ mod tests {
         {
             let outside = root.join("outside.txt");
             fs::write(&outside, "outside\n").unwrap();
-            std::os::unix::fs::symlink(&outside, repo.join("link.txt")).unwrap();
+            platform::copy_link(&outside, &repo.join("link.txt")).unwrap();
             let outside_sha = sha256_hex(b"outside\n");
             let escaped = manager
                 .write_file(
@@ -3539,7 +3593,7 @@ mod tests {
         fs::write(repo.join("README.md"), "inside\n").unwrap();
         let outside = root.join("outside.txt");
         fs::write(&outside, "outside-sensitive\n").unwrap();
-        std::os::unix::fs::symlink(&outside, repo.join("escape.txt")).unwrap();
+        platform::copy_link(&outside, &repo.join("escape.txt")).unwrap();
         git_write_cmd(&repo, &["init", "-q", "-b", "main"]).unwrap();
         git_write_cmd(&repo, &["add", "README.md", "escape.txt"]).unwrap();
         git_write_cmd(
@@ -3565,7 +3619,7 @@ mod tests {
 
         let outside_dir = root.join("outside-dir");
         fs::create_dir_all(&outside_dir).unwrap();
-        std::os::unix::fs::symlink(&outside_dir, repo.join("link")).unwrap();
+        platform::copy_link(&outside_dir, &repo.join("link")).unwrap();
         let mut files = BTreeMap::new();
         files.insert(
             "a-good.txt".to_string(),
@@ -3850,7 +3904,7 @@ mod tests {
                 Some("HEAD"),
             )
             .unwrap();
-        let wt_path = PathBuf::from(&wt.path).canonicalize().unwrap();
+        let wt_path = PathBuf::from(&wt.path).real_path().unwrap();
         fs::write(repo.join("README.md"), "main checkout\n").unwrap();
         fs::write(wt_path.join("README.md"), "worktree checkout\n").unwrap();
 
@@ -3926,7 +3980,7 @@ mod tests {
 
         let bin = root.join("bin");
         fs::create_dir_all(&bin).unwrap();
-        let editor = bin.join("code");
+        let editor = bin.join(format!("code{}", std::env::consts::EXE_SUFFIX));
         let marker = root.join("editor-target.txt");
         let marker_s = marker.to_string_lossy().replace('\'', "'\"'\"'");
         fs::write(
@@ -3934,13 +3988,7 @@ mod tests {
             format!("#!/bin/sh\nprintf '%s' \"$1\" > '{}'\n", marker_s),
         )
         .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = fs::metadata(&editor).unwrap().permissions();
-            perms.set_mode(0o755);
-            fs::set_permissions(&editor, perms).unwrap();
-        }
+        platform::make_executable(&editor);
         let unknown_editor = manager
             .open_editor(
                 Some("default"),
@@ -3953,27 +4001,31 @@ mod tests {
             unknown_editor.contains("unknown worktree"),
             "{unknown_editor}"
         );
-        let opened = manager
-            .open_editor(
-                Some("default"),
-                Some(&wt.id),
-                "code",
-                &bin.to_string_lossy(),
-            )
-            .unwrap();
-        assert_eq!(opened["worktree_id"], wt.id);
-        assert_eq!(opened["spawned"], true);
-        let mut target = String::new();
-        for _ in 0..80 {
-            if let Ok(content) = fs::read_to_string(&marker) {
-                if !content.is_empty() {
-                    target = content;
-                    break;
+        // The stand-in editor is a shell script.
+        #[cfg(unix)]
+        {
+            let opened = manager
+                .open_editor(
+                    Some("default"),
+                    Some(&wt.id),
+                    "code",
+                    &bin.to_string_lossy(),
+                )
+                .unwrap();
+            assert_eq!(opened["worktree_id"], wt.id);
+            assert_eq!(opened["spawned"], true);
+            let mut target = String::new();
+            for _ in 0..80 {
+                if let Ok(content) = fs::read_to_string(&marker) {
+                    if !content.is_empty() {
+                        target = content;
+                        break;
+                    }
                 }
+                std::thread::sleep(std::time::Duration::from_millis(20));
             }
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            assert_eq!(target, wt_path_text);
         }
-        assert_eq!(target, wt_path_text);
 
         let _ = fs::remove_dir_all(&root);
     }

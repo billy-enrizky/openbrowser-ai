@@ -2,6 +2,7 @@ use crate::auth::AuthManager;
 use crate::connectors::{self, ConfigureRequest, ConnectorStore, KeyCheck};
 use crate::harnesses::HarnessRegistry;
 use crate::imports::HarnessImportManager;
+use crate::platform;
 use crate::projects::{ProjectManager, MAX_SNAPSHOTS_PER_PROJECT};
 use crate::remote_transport::{open_remote_client, RemoteAuth, RemoteClient, RemoteRequestFailure};
 use crate::secrets::{default_secret_store, SecretStore};
@@ -14,10 +15,7 @@ use crate::store::{
     token_urlsafe, write_atomic_0600, write_versioned, BrokerLock, EventStore, OutboxStore,
     SessionStore,
 };
-use crate::terminal::{
-    normalize_timeout_seconds, process_alive, process_group_alive, TerminalManager,
-    SAFE_RUN_ENV_KEYS,
-};
+use crate::terminal::{normalize_timeout_seconds, TerminalManager, SAFE_RUN_ENV_KEYS};
 use crate::tls::TlsServerMaterial;
 use async_tungstenite::tokio::accept_hdr_async;
 use futures_util::StreamExt;
@@ -481,7 +479,7 @@ impl BrokerState {
             "release": std::env::consts::ARCH,
             "pid": std::process::id(),
             "default_cwd": cwd,
-            "broker_rss_bytes": current_rss_bytes(),
+            "broker_rss_bytes": platform::resident_memory_bytes(),
             "engine": "openbrowser-broker-rust",
         })
     }
@@ -565,29 +563,6 @@ fn cancel_unresolved_approvals(
         )?;
     }
     Ok(waiting.len())
-}
-
-fn current_rss_bytes() -> u64 {
-    #[cfg(target_os = "macos")]
-    {
-        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
-        if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) } == 0 {
-            return usage.ru_maxrss as u64;
-        }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(statm) = std::fs::read_to_string("/proc/self/statm") {
-            if let Some(pages) = statm
-                .split_whitespace()
-                .nth(1)
-                .and_then(|s| s.parse::<u64>().ok())
-            {
-                return pages * 4096;
-            }
-        }
-    }
-    0
 }
 
 pub async fn run_server(
@@ -2790,8 +2765,8 @@ fn finalize_run_record(
             "exit_code": t.exit_code,
             "timed_out": t.timed_out,
             "process_tree_gone": t.process_tree_gone,
-            "process_group_alive": t.pgid.map(process_group_alive).unwrap_or(false),
-            "leader_alive": t.pid.map(process_alive).unwrap_or(false),
+            "process_group_alive": platform::recorded_group_alive(t.pgid),
+            "leader_alive": t.pid.map(platform::process_alive).unwrap_or(false),
         });
         if status == "failed"
             && out.get("error").map(Value::is_null).unwrap_or(true)
@@ -2828,7 +2803,7 @@ fn spawn_thread_run(
         };
 
         // Validate and resolve before mutating run or queue state.
-        let (argv, display_argv, sel, profile_env_key, cwd, run_id, terminal_id) = {
+        let (invocation, sel, profile_env_key, cwd, run_id, terminal_id) = {
             let s = state.lock().await;
             if !s.threads.threads.contains_key(&tid) {
                 return Err(("invalid_request".into(), "unknown thread".into()));
@@ -2885,7 +2860,7 @@ fn spawn_thread_run(
             .map_err(map_err)?;
             let profile_env_key = switched.profile.as_ref().and_then(|p| p.env_key.clone());
             let sel = switched.selection;
-            let (argv, display_argv) = s
+            let invocation = s
                 .registry
                 .build_run_argv_with_profile(
                     &sel.harness_id,
@@ -2924,15 +2899,7 @@ fn spawn_thread_run(
                     })
                 })
                 .unwrap_or_else(|| s.projects.default_root.to_string_lossy().into_owned());
-            (
-                argv,
-                display_argv,
-                sel,
-                profile_env_key,
-                cwd,
-                new_id(),
-                new_id(),
-            )
+            (invocation, sel, profile_env_key, cwd, new_id(), new_id())
         };
 
         let sel_harness = sel.harness_id.clone();
@@ -2944,7 +2911,7 @@ fn spawn_thread_run(
             let mut tm = terminals.lock().await;
             let mut r = tm
                 .request_command(
-                    argv,
+                    invocation.argv,
                     cwd.clone(),
                     SAFE_RUN_ENV_KEYS.iter().map(|k| (*k).to_string()).collect(),
                     sel_permission.clone(),
@@ -2953,7 +2920,7 @@ fn spawn_thread_run(
                     Some(tid.clone()),
                 )
                 .map_err(map_err)?;
-            r.display_argv = display_argv.clone();
+            r.display_argv = invocation.display_argv.clone();
             r.status = "consumed".into();
             r
         };
@@ -3014,8 +2981,8 @@ fn spawn_thread_run(
                 "permission_mode": sel_permission,
                 "provider_id": Value::Null,
                 "cwd": cwd,
-                "display_argv": display_argv,
-                "command_preview": display_argv,
+                "display_argv": invocation.display_argv,
+                "command_preview": invocation.display_argv,
                 "prompt_sha256": sha256_hex(prompt.as_bytes()),
                 "prompt_chars": prompt.chars().count(),
                 "provenance": run_provenance.clone(),
@@ -3426,6 +3393,7 @@ fn spawn_thread_run(
             redactor,
             Some(shell_env),
             Some(extra_env),
+            invocation.stdin,
             on_chunk,
             on_exit,
         )

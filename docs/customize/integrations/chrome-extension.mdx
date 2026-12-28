@@ -77,7 +77,7 @@ Session files with credential-like names and known token stores are skipped. MCP
 
 ## 4. Security model
 
-The extension never places a bearer token in a WebSocket URL. Pairing uses a 144-bit bootstrap code with a 15-minute TTL, attempt throttling, and first-message authentication. Resume tokens live in `chrome.storage.session`. Provider tokens and API keys stay in the broker's memory or OS-backed secret store.
+The extension never places a bearer token in a WebSocket URL. Pairing uses a 144-bit bootstrap code with a 15-minute TTL, attempt throttling, and first-message authentication. Resume tokens live in `chrome.storage.session`. Provider tokens and API keys stay in the broker's memory, and are saved in the macOS Keychain, in a file encrypted for your Windows account, or on Linux in a file only your account can read.
 
 To pair again after the bootstrap window or a revocation, run `uv run python -m openbrowser.broker.cli --data-dir ~/.openbrowser/broker --renew-pairing-code`. The command prints a new short-lived code and writes a mode-0600 renewal file for the running broker. It does not restore a revoked session.
 

@@ -1,3 +1,6 @@
+#![cfg(unix)]
+#![allow(clippy::disallowed_methods)]
+
 mod support;
 
 use async_tungstenite::tokio::connect_async;
@@ -100,6 +103,7 @@ async fn start_tls_broker(home: &Path) -> SpawnedBroker {
         tls_cert: Some(cert_path),
         tls_key: Some(key_path),
         tls_pin: Some(tls_pin),
+        data: dir.path().join("data"),
         _dir: dir,
     }
 }
@@ -5761,6 +5765,7 @@ async fn rust_broker_environment_prepare_ships_cli_and_mcp_configs() {
         tls_cert: None,
         tls_key: None,
         tls_pin: None,
+        data: dir.path().join("data"),
         _dir: dir,
     };
     let mut ws = connect_paired(broker.port, &broker.secret).await;

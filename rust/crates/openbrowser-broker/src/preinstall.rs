@@ -5,11 +5,11 @@
 //! (real user home only) and through the explicit `environment.prepare` RPC.
 
 use crate::harnesses::HarnessRegistry;
+use crate::platform;
 use crate::state_stores::SettingsAndMcpStore;
 use openbrowser_broker_core::redaction::Redactor;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
-use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -29,32 +29,6 @@ const PRIMARY_MCP_TARGETS: &[(&str, &str)] = &[
     ("opencode", ".config/opencode/opencode.json"),
     ("cursor", ".cursor/mcp.json"),
 ];
-
-fn is_executable(path: &Path) -> bool {
-    let Ok(meta) = fs::metadata(path) else {
-        return false;
-    };
-    if !meta.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
-}
-
-fn cli_file_name() -> &'static str {
-    if cfg!(windows) {
-        "openbrowser-ai.exe"
-    } else {
-        "openbrowser-ai"
-    }
-}
 
 pub fn sanitize_error(err: &str, home: &Path) -> String {
     let home_text = home.to_string_lossy();
@@ -95,14 +69,8 @@ fn candidate_dirs(home: &Path, shell_path: &str) -> Vec<PathBuf> {
             dirs.push(segment);
         }
     }
-    dirs.push(PathBuf::from("/opt/homebrew/bin"));
-    dirs.push(PathBuf::from("/usr/local/bin"));
-    #[cfg(unix)]
-    {
-        for system_dir in ["/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
-            dirs.push(PathBuf::from(system_dir));
-        }
-    }
+    dirs.extend(platform::common_program_dirs());
+    dirs.extend(platform::system_program_dirs());
     let mut seen = Vec::new();
     let mut unique = Vec::new();
     for dir in dirs {
@@ -126,35 +94,17 @@ pub fn find_cli(home: &Path, shell_path: &str) -> Option<PathBuf> {
         let trimmed = explicit.trim();
         if !trimmed.is_empty() {
             let path = PathBuf::from(trimmed);
-            if path.is_absolute() && is_executable(&path) {
+            if path.is_absolute() && platform::is_executable(&path) {
                 return Some(path);
             }
             return None;
         }
     }
-    let exe = cli_file_name();
-    for dir in candidate_dirs(home, shell_path) {
-        let candidate = dir.join(exe);
-        if is_executable(&candidate) {
-            return Some(candidate);
-        }
-    }
-    None
+    platform::find_program(CLI_COMMAND, &candidate_dirs(home, shell_path))
 }
 
 fn find_tool(name: &str, home: &Path, shell_path: &str) -> Option<PathBuf> {
-    let file = if cfg!(windows) {
-        format!("{name}.exe")
-    } else {
-        name.to_string()
-    };
-    for dir in candidate_dirs(home, shell_path) {
-        let candidate = dir.join(&file);
-        if is_executable(&candidate) {
-            return Some(candidate);
-        }
-    }
-    None
+    platform::find_program(name, &candidate_dirs(home, shell_path))
 }
 
 fn read_capped<R: Read + Send + 'static>(mut reader: R) -> std::thread::JoinHandle<String> {
@@ -367,19 +317,8 @@ pub fn ensure_cli(home: &Path, shell_path: &str, is_real_home: bool, allow_insta
     }
     match install_cli(home, shell_path, is_real_home) {
         Ok(installer) => {
-            let installed = find_cli(home, shell_path).or_else(|| {
-                let uv_bin = if cfg!(windows) {
-                    "openbrowser-ai.exe"
-                } else {
-                    "openbrowser-ai"
-                };
-                let candidate = home.join(".local/bin").join(uv_bin);
-                if is_executable(&candidate) {
-                    Some(candidate)
-                } else {
-                    None
-                }
-            });
+            let installed = find_cli(home, shell_path)
+                .or_else(|| platform::find_program(CLI_COMMAND, &[home.join(".local/bin")]));
             match installed {
                 Some(bin) => match cli_version(&bin, &path_value) {
                     Some(version) => json!({
@@ -688,10 +627,11 @@ pub fn ensure_mcp_installed(
     })
 }
 
-#[cfg(test)]
+// These tests stand in for installers with shell scripts.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use std::fs;
     use tempfile::TempDir;
 
     fn write_script(path: &Path, body: &str) {
@@ -699,7 +639,7 @@ mod tests {
             fs::create_dir_all(parent).unwrap();
         }
         fs::write(path, body).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        platform::make_executable(path);
     }
 
     #[test]

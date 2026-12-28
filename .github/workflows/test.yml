@@ -335,7 +335,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     defaults:
       run:
         shell: bash
@@ -360,7 +360,63 @@ jobs:
       - name: Lint
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test
-        run: cargo test --locked --workspace
+        run: cargo test --locked --workspace --no-fail-fast
+
+  extension-smoke:
+    name: extension-smoke ${{ matrix.os }}
+    if: github.repository == 'billy-enrizky/openbrowser-ai'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target wasm32-unknown-unknown
+          rustup default "$RUST_VERSION"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: extension-smoke-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_VERSION }}-${{ hashFiles('rust/Cargo.lock') }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Build the broker, the native host and the stand-in agent
+        working-directory: rust
+        run: |
+          cargo build --locked -p openbrowser-broker -p openbrowser-native-host --bins --examples
+          cargo build --locked --release --target wasm32-unknown-unknown -p openbrowser-wasm
+      - name: Build the extension
+        working-directory: extension
+        run: bun install --frozen-lockfile && bun run build
+      - name: Prove that a missing native host fails the check
+        run: |
+          if uv run --no-project --with websockets==15.0.1 python scripts/ci/extension_smoke.py --without-native-host --artifacts smoke-without-host; then
+            echo "the check passed without a native host" >&2
+            exit 1
+          fi
+      - name: Start, control and stop an agent from the extension
+        run: uv run --no-project --with websockets==15.0.1 python scripts/ci/extension_smoke.py
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: extension-smoke-${{ matrix.os }}
+          path: |
+            extension-smoke
+            smoke-without-host
 
   record-timings:
     name: record-timings
@@ -437,7 +493,7 @@ jobs:
   ci-gate:
     name: ci-gate
     if: always()
-    needs: [selection-guard, static, test, backend-smoke, frontend-static, rust-runtime]
+    needs: [selection-guard, static, test, backend-smoke, frontend-static, rust-runtime, extension-smoke]
     runs-on: ${{ vars.CI_UBUNTU_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
@@ -450,13 +506,15 @@ jobs:
           BACKEND: ${{ needs.backend-smoke.result }}
           FRONTEND: ${{ needs.frontend-static.result }}
           RUST: ${{ needs.rust-runtime.result }}
+          SMOKE: ${{ needs.extension-smoke.result }}
         run: |
           set -euo pipefail
-          echo "selection-guard=$SELECTION static=$STATIC test=$TEST backend-smoke=$BACKEND frontend-static=$FRONTEND rust-runtime=$RUST"
-          if [ "$RUST" = "skipped" ] && [ "$GITHUB_REPOSITORY" != "billy-enrizky/openbrowser-ai" ]; then
+          echo "selection-guard=$SELECTION static=$STATIC test=$TEST backend-smoke=$BACKEND frontend-static=$FRONTEND rust-runtime=$RUST extension-smoke=$SMOKE"
+          if [ "$RUST$SMOKE" = "skippedskipped" ] && [ "$GITHUB_REPOSITORY" != "billy-enrizky/openbrowser-ai" ]; then
             RUST=success
+            SMOKE=success
           fi
-          for result in "$SELECTION" "$STATIC" "$TEST" "$BACKEND" "$FRONTEND" "$RUST"; do
+          for result in "$SELECTION" "$STATIC" "$TEST" "$BACKEND" "$FRONTEND" "$RUST" "$SMOKE"; do
             if [ "$result" != "success" ]; then
               echo "ci-gate failed: a required job did not succeed" >&2
               exit 1

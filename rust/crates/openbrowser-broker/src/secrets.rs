@@ -1,3 +1,5 @@
+#[cfg(windows)]
+use crate::platform;
 use crate::store::{ensure_private_dir, write_atomic_0600};
 use serde_json::{json, Value};
 use std::fs;
@@ -116,7 +118,7 @@ impl SecretStore for MacOSKeychainStore {
     }
 }
 
-/// Mode-0700 / Mode-0600 owner-only file secret store for headless Linux, Daytona, and tests.
+/// Plain files that only their owner can read. The store on Linux, and in tests.
 pub struct FileSecretStore {
     root: PathBuf,
 }
@@ -173,20 +175,140 @@ impl SecretStore for FileSecretStore {
     }
 }
 
+/// Files encrypted by Windows for the current Windows user.
+#[cfg(windows)]
+pub struct DpapiSecretStore {
+    files: FileSecretStore,
+}
+
+#[cfg(windows)]
+impl DpapiSecretStore {
+    pub fn new(root: PathBuf) -> Result<Self, String> {
+        Ok(Self {
+            files: FileSecretStore::new(root)?,
+        })
+    }
+
+    fn path_for(&self, account: &str) -> PathBuf {
+        self.files.path_for(account).with_extension("dpapi")
+    }
+}
+
+#[cfg(windows)]
+impl SecretStore for DpapiSecretStore {
+    fn set(&self, account: &str, value: &str) -> Result<(), String> {
+        reject_control(account, "account")?;
+        reject_control(value, "value")?;
+        let sealed = platform::encrypt_for_user(value.as_bytes()).map_err(|e| e.to_string())?;
+        write_atomic_0600(&self.path_for(account), sealed)
+    }
+
+    fn get(&self, account: &str) -> Result<Option<String>, String> {
+        let sealed = match fs::read(self.path_for(account)) {
+            Ok(sealed) => sealed,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.to_string()),
+        };
+        platform::decrypt_for_user(&sealed)
+            .ok()
+            .and_then(|value| String::from_utf8(value).ok())
+            .map(Some)
+            .ok_or_else(|| "Your key could not be read. Enter it again.".to_string())
+    }
+
+    fn delete(&self, account: &str) -> Result<bool, String> {
+        match fs::remove_file(self.path_for(account)) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
 pub fn default_secret_store(data_dir: &Path) -> Result<Box<dyn SecretStore>, String> {
-    if std::env::var("OPENBROWSER_BROKER_SECRET_BACKEND")
-        .unwrap_or_default()
-        .trim()
-        .eq_ignore_ascii_case("file")
-    {
-        return Ok(Box::new(FileSecretStore::new(data_dir.join("secrets"))?));
+    let backend = std::env::var("OPENBROWSER_BROKER_SECRET_BACKEND").unwrap_or_default();
+    secret_store_for(&backend, data_dir)
+}
+
+/// `file` selects plain owner-only files. Anything else selects the store of this system.
+fn secret_store_for(backend: &str, data_dir: &Path) -> Result<Box<dyn SecretStore>, String> {
+    let root = data_dir.join("secrets");
+    if backend.trim().eq_ignore_ascii_case("file") {
+        return Ok(Box::new(FileSecretStore::new(root)?));
     }
     #[cfg(target_os = "macos")]
-    {
-        Ok(Box::new(MacOSKeychainStore::new("ai.openbrowser.broker")))
+    return Ok(Box::new(MacOSKeychainStore::new("ai.openbrowser.broker")));
+    #[cfg(windows)]
+    return Ok(Box::new(DpapiSecretStore::new(root)?));
+    #[cfg(not(any(target_os = "macos", windows)))]
+    Ok(Box::new(FileSecretStore::new(root)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    const KEY: &str = "demo-key-not-real-13579";
+
+    #[test]
+    fn file_backend_still_selectable() {
+        let dir = TempDir::new().unwrap();
+        for name in ["file", " File "] {
+            let store = secret_store_for(name, dir.path()).unwrap();
+            store.set("api-key:openai", KEY).unwrap();
+            let saved = dir.path().join("secrets/api-key_openai.json");
+            assert!(fs::read_to_string(saved).unwrap().contains(KEY));
+        }
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Ok(Box::new(FileSecretStore::new(data_dir.join("secrets"))?))
+
+    #[test]
+    fn file_store_round_trip_and_delete() {
+        let dir = TempDir::new().unwrap();
+        let store = secret_store_for("file", dir.path()).unwrap();
+        assert_eq!(store.get("api-key:openai"), Ok(None));
+        store.set("api-key:openai", KEY).unwrap();
+        assert_eq!(store.get("api-key:openai"), Ok(Some(KEY.into())));
+        assert_eq!(store.delete("api-key:openai"), Ok(true));
+        assert_eq!(store.delete("api-key:openai"), Ok(false));
+        assert!(!store.has("api-key:openai"));
+    }
+
+    #[test]
+    fn control_characters_are_rejected() {
+        let dir = TempDir::new().unwrap();
+        let store = secret_store_for("file", dir.path()).unwrap();
+        assert!(store.set("api-key:openai", "line\nbreak").is_err());
+        assert!(store.set("bad\u{0}name", KEY).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_secret_file_is_encrypted_and_survives_a_restart() {
+        let dir = TempDir::new().unwrap();
+        secret_store_for("", dir.path())
+            .unwrap()
+            .set("api-key:openai", KEY)
+            .unwrap();
+        let file = dir.path().join("secrets/api-key_openai.dpapi");
+        let bytes = fs::read(&file).unwrap();
+        assert!(!bytes.windows(KEY.len()).any(|part| part == KEY.as_bytes()));
+
+        let store = secret_store_for("", dir.path()).unwrap();
+        assert_eq!(store.get("api-key:openai"), Ok(Some(KEY.into())));
+        assert_eq!(store.delete("api-key:openai"), Ok(true));
+        assert!(!file.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_secret_from_another_user_reports_an_error() {
+        let dir = TempDir::new().unwrap();
+        let store = secret_store_for("", dir.path()).unwrap();
+        fs::write(dir.path().join("secrets/api-key_openai.dpapi"), [7u8; 64]).unwrap();
+        assert_eq!(
+            store.get("api-key:openai").unwrap_err(),
+            "Your key could not be read. Enter it again."
+        );
     }
 }

@@ -111,7 +111,7 @@ export function EnvironmentPopover({
         setBrokerStatus("connected");
         toast.success(result.started ? "Started and connected local runtime" : "Connected to local runtime");
       } else {
-        const reason = result.reason || "Native host com.openbrowser.broker is not registered for this extension.";
+        const reason = result.reason || "OpenBrowser could not start.";
         setConnectError(reason);
         toast.error(reason);
       }
@@ -237,12 +237,6 @@ export function EnvironmentPopover({
                 >
                   Auto-connect runtime
                 </button>
-              )}
-              {typeof chrome !== "undefined" && chrome.runtime?.id && (
-                <div style={{ opacity: 0.75, fontSize: 11, wordBreak: "break-all" }} data-testid="env-native-host-hint">
-                  Register once for automatic connect:{" "}
-                  <code>openbrowser-native-host --install-user --extension-id {chrome.runtime.id}</code>
-                </div>
               )}
             </div>
           )}

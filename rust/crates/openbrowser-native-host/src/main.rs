@@ -171,6 +171,8 @@ pub fn native_manifest_dirs(home: &Path, platform: &str, browser: &str) -> Vec<P
                 dirs.push(base.join("Google/Chrome/NativeMessagingHosts"));
             }
             if want("chrome-for-testing") {
+                // Chrome for Testing 146 and later, then earlier versions.
+                dirs.push(base.join("Google/ChromeForTesting/NativeMessagingHosts"));
                 dirs.push(base.join("Google/Chrome for Testing/NativeMessagingHosts"));
             }
             if want("chromium") {
@@ -256,81 +258,68 @@ fn tcp_loopback_listening(host: &str, port: u16) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok()
 }
 
+#[cfg(unix)]
 fn is_executable_file(path: &Path) -> bool {
-    let Ok(meta) = fs::metadata(path) else {
-        return false;
-    };
-    if !meta.is_file() {
-        return false;
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(windows)]
+fn is_executable_file(path: &Path) -> bool {
+    path.is_file()
+}
+
+/// Finds the broker beside this program, in the usual folders, or on `PATH`.
+fn find_broker(home: &Path, shell_env: &ShellEnvSnapshot) -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("OPENBROWSER_BROKER_BIN") {
+        let path = PathBuf::from(explicit.trim());
+        if is_executable_file(&path) {
+            return Some(path);
+        }
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
+    let name = format!("openbrowser-broker{}", std::env::consts::EXE_SUFFIX);
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|program| program.parent().map(Path::to_path_buf));
+    let usual = [".openbrowser/bin", ".cargo/bin", ".local/bin"].map(|dir| home.join(dir));
+    let resolved_path = shell_env.resolved_path();
+    beside
+        .into_iter()
+        .chain(usual)
+        .chain(std::env::split_paths(&resolved_path))
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| dir.join(&name))
+        .find(|path| is_executable_file(path))
+}
+
+/// A failure with the code the extension acts on.
+struct RuntimeError {
+    code: &'static str,
+    message: String,
+}
+
+impl From<String> for RuntimeError {
+    fn from(message: String) -> Self {
+        Self {
+            code: "internal_error",
+            message,
+        }
     }
 }
 
-fn resolve_broker_command(
-    shell_env: &ShellEnvSnapshot,
-) -> Option<(PathBuf, Vec<String>, &'static str)> {
-    if let Ok(explicit) = std::env::var("OPENBROWSER_BROKER_BIN") {
-        let p = PathBuf::from(explicit.trim());
-        if is_executable_file(&p) {
-            return Some((p, Vec::new(), "openbrowser-broker-rust"));
-        }
+impl From<&str> for RuntimeError {
+    fn from(message: &str) -> Self {
+        message.to_string().into()
     }
-    let exe_name = if cfg!(windows) {
-        "openbrowser-broker.exe"
-    } else {
-        "openbrowser-broker"
-    };
-    if let Ok(cur) = std::env::current_exe() {
-        if let Some(dir) = cur.parent() {
-            let sibling = dir.join(exe_name);
-            if is_executable_file(&sibling) {
-                return Some((sibling, Vec::new(), "openbrowser-broker-rust"));
-            }
-        }
-    }
-    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-    let mut dirs_to_check = vec![
-        home.join(".openbrowser/bin"),
-        home.join(".cargo/bin"),
-        home.join(".local/bin"),
-    ];
-    let sep = shell_env.path_sep();
-    for seg in shell_env.resolved_path().split(sep) {
-        if !seg.trim().is_empty() {
-            dirs_to_check.push(PathBuf::from(seg));
-        }
-    }
-    for dir in &dirs_to_check {
-        let cand = dir.join(exe_name);
-        if is_executable_file(&cand) {
-            return Some((cand, Vec::new(), "openbrowser-broker-rust"));
-        }
-    }
-    for py_name in if cfg!(windows) {
-        &["python.exe", "python3.exe"][..]
-    } else {
-        &["python3", "python"][..]
-    } {
-        for dir in &dirs_to_check {
-            let cand = dir.join(py_name);
-            if is_executable_file(&cand) {
-                return Some((
-                    cand,
-                    vec!["-m".into(), "openbrowser.broker".into()],
-                    "openbrowser-broker-python",
-                ));
-            }
-        }
-    }
-    None
+}
+
+/// The broker's last message, when another broker already uses the folder.
+fn log_reports_running_broker(log_path: &Path) -> bool {
+    fs::read_to_string(log_path).is_ok_and(|log| {
+        log.lines()
+            .next_back()
+            .is_some_and(|line| line.contains("another broker is already using"))
+    })
 }
 
 fn read_runtime_json(data_dir: &Path) -> Option<Value> {
@@ -339,7 +328,7 @@ fn read_runtime_json(data_dir: &Path) -> Option<Value> {
     parsed.get("data").cloned().or(Some(parsed))
 }
 
-fn ensure_runtime(payload: &Value, caller_ext_id: Option<&str>) -> Result<Value, String> {
+fn ensure_runtime(payload: &Value, caller_ext_id: Option<&str>) -> Result<Value, RuntimeError> {
     let home = std::env::var("OPENBROWSER_BROKER_HOME")
         .ok()
         .map(PathBuf::from)
@@ -439,8 +428,9 @@ fn ensure_runtime(payload: &Value, caller_ext_id: Option<&str>) -> Result<Value,
     }
 
     // Spawn the local broker detached with the resolved cross-platform shell environment.
-    let (program, prefix_args, engine) = resolve_broker_command(&shell_env).ok_or_else(|| {
-        "could not locate openbrowser-broker or python openbrowser.broker on PATH".to_string()
+    let program = find_broker(&home, &shell_env).ok_or_else(|| RuntimeError {
+        code: "runtime_not_installed",
+        message: "OpenBrowser needs to be installed.".into(),
     })?;
 
     let ready_file = data_dir.join(format!("ready-{}.json", Uuid::new_v4()));
@@ -455,7 +445,7 @@ fn ensure_runtime(payload: &Value, caller_ext_id: Option<&str>) -> Result<Value,
         .map_err(|e| format!("failed to clone broker log handle: {e}"))?;
 
     let mut cmd = Command::new(&program);
-    cmd.args(&prefix_args).args([
+    cmd.args([
         "--host",
         &host,
         "--port",
@@ -497,17 +487,21 @@ fn ensure_runtime(payload: &Value, caller_ext_id: Option<&str>) -> Result<Value,
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS);
+        // A hidden console. Programs the broker starts share it, so no window flashes up.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
     }
 
-    let _child = cmd
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("failed to launch local broker {}: {e}", program.display()))?;
 
     let deadline = Instant::now() + Duration::from_secs(8);
     let mut ready_payload: Option<Value> = None;
     while Instant::now() < deadline {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            break;
+        }
         if ready_file.exists() {
             if let Ok(text) = fs::read_to_string(&ready_file) {
                 if let Ok(parsed) = serde_json::from_str::<Value>(&text) {
@@ -520,6 +514,9 @@ fn ensure_runtime(payload: &Value, caller_ext_id: Option<&str>) -> Result<Value,
     }
     let _ = fs::remove_file(&ready_file);
 
+    if ready_payload.is_none() && log_reports_running_broker(&log_path) {
+        return Err("OpenBrowser is already running.".into());
+    }
     let ready = ready_payload.ok_or_else(|| {
         format!(
             "local broker did not become ready within 8s; inspect {}",
@@ -539,7 +536,7 @@ fn ensure_runtime(payload: &Value, caller_ext_id: Option<&str>) -> Result<Value,
         "host_id": ready.get("host_id").cloned().unwrap_or(Value::Null),
         "pid": ready.get("pid").cloned().unwrap_or(Value::Null),
         "started": true,
-        "engine": ready.get("engine").and_then(Value::as_str).unwrap_or(engine),
+        "engine": ready.get("engine").and_then(Value::as_str).unwrap_or("openbrowser-broker-rust"),
         "env_summary": shell_env.sanitized_summary(),
     }))
 }
@@ -598,7 +595,7 @@ pub fn handle_native_request_with_caller(msg: &Value, caller_ext_id: Option<&str
         }
         "native.ensure_runtime" => match ensure_runtime(&payload, caller_ext_id) {
             Ok(result) => ok_response(msg_type, id, result),
-            Err(err) => error_response(msg_type, id, &err, "internal_error", None),
+            Err(err) => error_response(msg_type, id, &err.message, err.code, None),
         },
         _ => error_response(
             msg_type,

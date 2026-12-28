@@ -832,6 +832,8 @@ impl ShellEnvLoader {
         }
         let sep = if windows { ';' } else { ':' };
         for path in paths {
+            // Only compared with itself, so the Windows form is fine here.
+            #[allow(clippy::disallowed_methods)]
             let canon = path.canonicalize().unwrap_or_else(|_| path.clone());
             if visited.contains(&canon) {
                 continue;

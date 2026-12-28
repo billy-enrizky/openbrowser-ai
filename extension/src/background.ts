@@ -1,3 +1,4 @@
+import { nativeHostFailure } from "./lib/native-host";
 import { createTabScopeGrant, tabMatchesScopeGrant, type BrowserScopeGrant } from "./lib/chrome";
 
 interface DebuggerGrant extends BrowserScopeGrant {
@@ -29,7 +30,7 @@ function ensureRuntimeViaNativeHost(preferredUrl?: string): Promise<Record<strin
       resolve(result);
     };
     const timer = setTimeout(() => {
-      finish({ ok: false, error: "Timed out waiting for com.openbrowser.broker native host." });
+      finish({ ok: false, error: "OpenBrowser did not start in time." });
     }, NATIVE_BOOTSTRAP_TIMEOUT_MS);
 
     const requestPayload: Record<string, unknown> = {
@@ -50,7 +51,7 @@ function ensureRuntimeViaNativeHost(preferredUrl?: string): Promise<Record<strin
         (reply: any) => {
           const lastError = chrome.runtime.lastError;
           if (lastError) {
-            finish({ ok: false, error: lastError.message || "Native messaging host unavailable." });
+            finish(nativeHostFailure(lastError.message));
             return;
           }
           if (!reply || typeof reply !== "object") {
@@ -65,7 +66,7 @@ function ensureRuntimeViaNativeHost(preferredUrl?: string): Promise<Record<strin
             finish(reply as Record<string, unknown>);
             return;
           }
-          finish({ ok: false, error: String(reply.error || "Native host could not start the runtime.") });
+          finish({ ok: false, code: reply.code, error: String(reply.error || "OpenBrowser could not start.") });
         },
       );
     } catch (error) {

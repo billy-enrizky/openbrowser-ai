@@ -146,3 +146,88 @@ fn stdio_env_info_loads_zshrc_and_redacts_secrets() {
         .any(|v| v["key"] == "ZSH_NATIVE_TEST" && v["value_preview"] == "loaded-ok"));
     assert!(child.wait().unwrap().success());
 }
+
+const EXT_ID: &str = "abcdefghijklmnopabcdefghijklmnop";
+
+/// Copies a program so no real broker sits beside it.
+fn copy_to(source: &str, dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let target = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(source, &target).unwrap();
+    target
+}
+
+/// Asks a host in an empty home folder, with only `programs` on `PATH`, to start the runtime.
+fn ensure_runtime(home: &std::path::Path, programs: &std::path::Path) -> Value {
+    let host = copy_to(bin_path(), home, "host");
+    let mut child = Command::new(host)
+        .env("OPENBROWSER_BROKER_HOME", home)
+        .env("OPENBROWSER_BROKER_SHELL_PROBE", "0")
+        .env("PATH", programs)
+        .env_remove("OPENBROWSER_BROKER_BIN")
+        .env_remove("OPENBROWSER_BROKER_DATA_DIR")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Nothing listens on port 1. The default port can belong to the developer's own broker.
+    let request = json!({"v": 1, "id": "m1", "type": "native.ensure_runtime", "payload": {"extension_id": EXT_ID, "port": 1}});
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&frame_encode(&request))
+        .unwrap();
+    let reply = frame_decode(&mut child.stdout.take().unwrap());
+    child.wait().unwrap();
+    reply
+}
+
+#[test]
+fn missing_broker_is_reported_even_when_python_exists() {
+    let home = tempfile::tempdir().unwrap();
+    let programs = tempfile::tempdir().unwrap();
+    copy_to(bin_path(), programs.path(), "python3");
+    copy_to(bin_path(), programs.path(), "python");
+    let reply = ensure_runtime(home.path(), programs.path());
+    assert_eq!(reply["type"], "native.ensure_runtime.error", "{reply}");
+    assert_eq!(reply["code"], "runtime_not_installed", "{reply}");
+    assert_eq!(reply["error"], "OpenBrowser needs to be installed.");
+}
+
+#[test]
+fn mac_manifest_reaches_new_and_old_chrome_for_testing() {
+    let home = tempfile::tempdir().unwrap();
+    let output = Command::new(bin_path())
+        .args(["--install-user", "--browser", "chrome-for-testing"])
+        .args(["--extension-id", EXT_ID])
+        .env("HOME", home.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    if cfg!(target_os = "macos") {
+        let base = home.path().join("Library/Application Support/Google");
+        for folder in ["ChromeForTesting", "Chrome for Testing"] {
+            let manifest = base
+                .join(folder)
+                .join("NativeMessagingHosts/com.openbrowser.broker.json");
+            assert!(manifest.is_file(), "{}", manifest.display());
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn broker_that_already_runs_is_reported_at_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let programs = tempfile::tempdir().unwrap();
+    let broker = programs.path().join("openbrowser-broker");
+    let script =
+        "#!/bin/sh\necho 'broker startup failed: another broker is already using /x' >&2\nexit 1\n";
+    std::fs::write(&broker, script).unwrap();
+    std::fs::set_permissions(&broker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let started = std::time::Instant::now();
+    let reply = ensure_runtime(home.path(), programs.path());
+    assert_eq!(reply["error"], "OpenBrowser is already running.", "{reply}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(4));
+}

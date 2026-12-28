@@ -134,7 +134,26 @@ describe("BrokerClient.autoConnect", () => {
     const result = await client.autoConnect();
     expect(result.connected).toBe(false);
     expect(result.method).toBe("none");
-    expect(result.reason).toContain("not found");
+    expect(result.code).toBe("runtime_not_installed");
+    expect(result.reason).toBe("OpenBrowser needs to be installed.");
     expect(client.status).toBe("disconnected");
+  });
+
+  it("says OpenBrowser needs to be installed when the native host finds no broker", async () => {
+    (globalThis as any).chrome = {
+      runtime: {
+        id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        lastError: null,
+        sendMessage: vi.fn((_msg: any, cb: (resp: any) => void) => {
+          cb({ ok: false, code: "runtime_not_installed", error: "OpenBrowser needs to be installed." });
+        }),
+      },
+      storage: {
+        session: { get: vi.fn(async () => ({})), set: vi.fn(async () => undefined), remove: vi.fn(async () => undefined) },
+        local: { get: vi.fn(async () => ({})), set: vi.fn(async () => undefined) },
+      },
+    };
+    const result = await new BrokerClient("missing-broker-test").autoConnect();
+    expect(result).toMatchObject({ connected: false, code: "runtime_not_installed", reason: "OpenBrowser needs to be installed." });
   });
 });

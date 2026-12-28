@@ -347,7 +347,7 @@ export function App({ surface, embedded = false, broker: externalBroker, manageC
         await loadCapabilities();
         toast.success(result.started ? "Runtime started and connected automatically" : "Runtime connected automatically");
       } else {
-        toast.error(result.reason || "Native host com.openbrowser.broker is not registered yet.");
+        toast.error(result.reason || "OpenBrowser could not start.");
       }
     } catch (error) {
       toast.error(userErrorMessage(error, "Automatic runtime connection failed"));
@@ -420,7 +420,7 @@ export function App({ surface, embedded = false, broker: externalBroker, manageC
     try {
       const result = await broker.request("auth.api_key.validate", { provider: selectedModel.provider, api_key: apiKey });
       setApiKey("");
-      if (result.valid) toast.success("API key validated and stored in the runtime keychain");
+      if (result.valid) toast.success("Key saved");
       else toast.error(result.error || "API key was not accepted");
       setAuthStatus(await broker.request("auth.status", { provider: selectedModel.provider }));
     } catch (error) {
@@ -857,12 +857,6 @@ export function App({ surface, embedded = false, broker: externalBroker, manageC
                   Disconnect
                 </Button>
               </div>
-              {!connected && typeof chrome !== "undefined" && chrome.runtime?.id ? (
-                <p className="status-detail" data-testid="native-host-setup-hint">
-                  Zero-click auto-connect uses native host <code>com.openbrowser.broker</code>. Register once with:{" "}
-                  <code>python -m openbrowser.broker --install-native-host --extension-id {chrome.runtime.id}</code>
-                </p>
-              ) : null}
               {store.statusDetail ? <p className="status-detail">{store.statusDetail}</p> : null}
             </Card>
 
@@ -935,7 +929,7 @@ export function App({ surface, embedded = false, broker: externalBroker, manageC
                     ) : null}
                     {!isNativeAuth && provider && provider.id !== "none" && authMode === "api_key" ? (
                       <div className="auth-body">
-                        <Field label="Provider API key" htmlFor="api-key" help="The key is sent only to the runtime for validation and OS keychain storage. It is cleared from this field immediately.">
+                        <Field label="Provider API key" htmlFor="api-key" help="Your key is checked and saved on this computer.">
                           <Input data-testid="api-key-input" id="api-key" type="password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} autoComplete="off" />
                         </Field>
                         <div className="button-row">

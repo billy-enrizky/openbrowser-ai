@@ -6,7 +6,7 @@ use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::fs;
 use std::io::Read;
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -34,7 +34,10 @@ pub fn free_port() -> u16 {
     for _ in 0..COUNT {
         let step = NEXT.fetch_add(1, Ordering::Relaxed);
         let port = FIRST + (start + step % COUNT) % COUNT;
-        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+        // Binding to test the port would hold it: a program started by another test at that
+        // moment inherits the socket for an instant.
+        let address = SocketAddr::from(([127, 0, 0, 1], port));
+        if TcpStream::connect_timeout(&address, Duration::from_millis(100)).is_err() {
             return port;
         }
     }
@@ -52,12 +55,13 @@ pub struct SpawnedBroker {
     pub tls_cert: Option<PathBuf>,
     pub tls_key: Option<PathBuf>,
     pub tls_pin: Option<String>,
+    pub data: PathBuf,
     pub _dir: TempDir,
 }
 
 impl SpawnedBroker {
     pub fn data_dir(&self) -> PathBuf {
-        self._dir.path().join("data")
+        self.data.clone()
     }
 
     pub fn stop(&mut self) {
@@ -178,6 +182,21 @@ pub async fn start_broker(home: &Path) -> SpawnedBroker {
 
 pub async fn start_broker_with_path(home: &Path, path_prefix: Option<&Path>) -> SpawnedBroker {
     let dir = TempDir::new().unwrap();
+    let data = dir.path().join("data");
+    launch(home, path_prefix, dir, data).await
+}
+
+/// Starts a broker that keeps its data in `data`.
+pub async fn start_broker_in(home: &Path, data: &Path) -> SpawnedBroker {
+    launch(home, None, TempDir::new().unwrap(), data.to_path_buf()).await
+}
+
+async fn launch(
+    home: &Path,
+    path_prefix: Option<&Path>,
+    dir: TempDir,
+    data: PathBuf,
+) -> SpawnedBroker {
     let port = free_port();
     let ready = dir.path().join("ready.json");
     let secret_file = dir.path().join("pairing-secret");
@@ -185,7 +204,7 @@ pub async fn start_broker_with_path(home: &Path, path_prefix: Option<&Path>) -> 
     fs::write(&secret_file, format!("{secret}\n")).unwrap();
     let mut child = spawn_broker_child(
         home,
-        &dir.path().join("data"),
+        &data,
         port,
         &secret_file,
         &ready,
@@ -206,6 +225,7 @@ pub async fn start_broker_with_path(home: &Path, path_prefix: Option<&Path>) -> 
         tls_cert: None,
         tls_key: None,
         tls_pin: None,
+        data,
         _dir: dir,
     }
 }
@@ -280,14 +300,14 @@ pub async fn pair(broker: &SpawnedBroker) -> Ws {
     ws
 }
 
-/// Every file below `root`, at any depth.
+/// Every file below `root`, at any depth. Windows refuses to read the locked `broker.lock`.
 pub fn files_under(root: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for entry in fs::read_dir(root).unwrap().flatten() {
         let path = entry.path();
         if path.is_dir() {
             found.extend(files_under(&path));
-        } else {
+        } else if path.file_name() != Some("broker.lock".as_ref()) {
             found.push(path);
         }
     }
@@ -322,7 +342,7 @@ impl HookServer {
     }
 }
 
-fn read_http_request(stream: &mut std::net::TcpStream) -> String {
+fn read_http_request(stream: &mut TcpStream) -> String {
     let mut data = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
@@ -341,5 +361,78 @@ fn read_http_request(stream: &mut std::net::TcpStream) -> String {
         if done || read == 0 {
             return text;
         }
+    }
+}
+
+/// The compiled `stand_in_agent` example. Cargo does not build examples when a single test
+/// file is selected, so build it here once.
+pub fn stand_in_agent() -> PathBuf {
+    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            let output = Command::new(env!("CARGO"))
+                .args(["build", "--locked", "--example", "stand_in_agent"])
+                .args(["--message-format", "json"])
+                .current_dir(env!("CARGO_MANIFEST_DIR"))
+                .output()
+                .expect("run cargo");
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let built = String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter(|message| message["target"]["name"] == "stand_in_agent")
+                .find_map(|message| message["executable"].as_str().map(PathBuf::from))
+                .expect("cargo reports the example path");
+            // Another test process can rebuild the file while this one uses it.
+            let copy = TempDir::new()
+                .unwrap()
+                .keep()
+                .join(built.file_name().unwrap());
+            for _ in 0..50 {
+                if fs::copy(&built, &copy).is_ok() {
+                    return copy;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("could not copy {}", built.display());
+        })
+        .clone()
+}
+
+pub fn process_running(pid: u32) -> bool {
+    if cfg!(windows) {
+        let output = Command::new("tasklist")
+            .args(["/NH", "/FI", &format!("PID eq {pid}")])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout)
+            .split_whitespace()
+            .any(|word| word == pid.to_string())
+    } else {
+        Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+}
+
+/// Polls until `check` returns a value, and fails after `seconds`.
+pub async fn wait_until<T, F>(seconds: u64, what: &str, mut check: F) -> T
+where
+    F: AsyncFnMut() -> Option<T>,
+{
+    let deadline = std::time::Instant::now() + Duration::from_secs(seconds);
+    loop {
+        if let Some(value) = check().await {
+            return value;
+        }
+        assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }

@@ -410,3 +410,233 @@ async fn declined_and_started_approvals_are_left_alone() {
     let mut ws = pair(&broker).await;
     assert_eq!(cancellations(&mut ws).await, Vec::<Value>::new());
 }
+
+async fn start_agent(ws: &mut Ws, home: &Path, extra: &[&str]) -> (String, Vec<u32>) {
+    let pid_file = home.join("pids.txt");
+    let mut argv = vec![
+        stand_in_agent().to_string_lossy().into_owned(),
+        "--pid-file".into(),
+        pid_file.to_string_lossy().into_owned(),
+    ];
+    argv.extend(extra.iter().map(|arg| arg.to_string()));
+    let reply = rpc(
+        ws,
+        "terminal.request",
+        json!({"argv": argv, "cwd": home, "permission_mode": "full-access", "timeout_seconds": 0}),
+    )
+    .await;
+    let request = &reply["payload"]["request"];
+    let started = rpc(
+        ws,
+        "terminal.start",
+        json!({"request_id": request["request_id"], "command_hash": request["command_hash"]}),
+    )
+    .await;
+    assert_eq!(started["type"], "terminal.start.ok", "{started}");
+    let pids = wait_until(20, "agent and child start", async || {
+        let text = fs::read_to_string(&pid_file).unwrap_or_default();
+        let pids: Vec<u32> = text.lines().filter_map(|line| line.parse().ok()).collect();
+        (pids.len() == 2).then_some(pids)
+    })
+    .await;
+    let id = started["payload"]["terminal"]["terminal_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    (id, pids)
+}
+
+async fn assert_all_gone(pids: &[u32]) {
+    wait_until(5, "agent processes end", async || {
+        (!pids.iter().any(|pid| process_running(*pid))).then_some(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn stopping_an_agent_ends_its_child() {
+    let home = TempDir::new().unwrap();
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let (id, pids) = start_agent(&mut ws, home.path(), &[]).await;
+    assert!(pids.iter().all(|pid| process_running(*pid)));
+
+    let stopped = rpc(&mut ws, "terminal.stop", json!({"terminal_id": id})).await;
+    let record = &stopped["payload"]["terminal"];
+    assert_eq!(record["process_tree_gone"], true, "{stopped}");
+    assert_eq!(record["status"], "exited");
+    assert_all_gone(&pids).await;
+}
+
+#[tokio::test]
+async fn finished_agent_leaves_no_child() {
+    let home = TempDir::new().unwrap();
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let (id, pids) = start_agent(&mut ws, home.path(), &["--exit-now"]).await;
+    let record = wait_until(15, "agent record finishes", async || {
+        let listed = rpc(&mut ws, "terminal.list", json!({})).await;
+        listed["payload"]["terminals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["terminal_id"] == id.as_str() && item["status"] != "running")
+            .cloned()
+    })
+    .await;
+    assert_eq!(record["status"], "exited", "{record}");
+    assert_eq!(record["exit_code"], 0);
+    assert_eq!(record["process_tree_gone"], true);
+    assert!(record["output"]
+        .as_str()
+        .unwrap()
+        .contains("stand-in reply"));
+    assert_all_gone(&pids).await;
+}
+
+#[tokio::test]
+async fn second_broker_on_same_folder_is_refused() {
+    let home = TempDir::new().unwrap();
+    let broker = start_broker(home.path()).await;
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_openbrowser-broker"))
+        .args(["--port", &free_port().to_string(), "--extension-id", EXT_ID])
+        .arg("--data-dir")
+        .arg(broker.data_dir())
+        .arg("--harness-home")
+        .arg(home.path())
+        .env("OPENBROWSER_BROKER_SECRET_BACKEND", "file")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        message.contains("another broker is already using"),
+        "{message}"
+    );
+}
+
+/// Installs a `codex` that records the prompt it received. On Windows it is a `.cmd` file,
+/// the form npm installs.
+fn install_recording_codex(home: &Path) {
+    let bin = home.join(".local").join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let agent = bin.join(if cfg!(windows) { "agent.exe" } else { "agent" });
+    fs::copy(stand_in_agent(), agent).unwrap();
+    if cfg!(windows) {
+        let script = "@\"%~dp0agent.exe\" --echo-stdin \"%~dp0prompt.txt\" -- %*\r\n";
+        fs::write(bin.join("codex.cmd"), script).unwrap();
+    } else {
+        let script = "#!/bin/sh\nhere=$(dirname \"$0\")\n\
+                      exec \"$here/agent\" --echo-args \"$here/args.json\" -- \"$@\"\n";
+        fs::write(bin.join("codex"), script).unwrap();
+        std::process::Command::new("chmod")
+            .arg("+x")
+            .arg(bin.join("codex"))
+            .status()
+            .unwrap();
+    }
+}
+
+fn received_prompt(home: &Path) -> Option<String> {
+    let bin = home.join(".local").join("bin");
+    if cfg!(windows) {
+        return fs::read_to_string(bin.join("prompt.txt")).ok();
+    }
+    let args = fs::read_to_string(bin.join("args.json")).ok()?;
+    let args: Vec<String> = serde_json::from_str(&args).ok()?;
+    args.last().cloned()
+}
+
+/// Sends `prompt` through the fake Codex and returns what arrived and the finished run.
+async fn run_prompt(home: &Path, prompt: &str) -> (String, Value) {
+    install_recording_codex(home);
+    let broker = start_broker(home).await;
+    let mut ws = pair(&broker).await;
+    let thread = rpc(&mut ws, "thread.create", json!({"title": "Prompt"})).await;
+    let thread_id = thread["payload"]["thread"]["thread_id"].clone();
+    let caps = rpc(&mut ws, "capabilities.get", json!({})).await;
+    let codex = caps["payload"]["harnesses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "codex")
+        .unwrap_or_else(|| panic!("Codex was not found: {caps}"))
+        .clone();
+    let model = &codex["models"][0];
+    let started = rpc(
+        &mut ws,
+        "run.start",
+        json!({
+            "thread_id": thread_id,
+            "prompt": prompt,
+            "harness_id": "codex",
+            "model_id": model["id"],
+            "effort_id": model["efforts"][0]["id"],
+            "permission_mode": "supervised",
+        }),
+    )
+    .await;
+    assert_eq!(started["type"], "run.start.ok", "{started}");
+    let run_id = started["payload"]["run_id"].clone();
+    let run = wait_until(20, "the run finishes", async || {
+        let reply = rpc(&mut ws, "run.get", json!({"run_id": run_id})).await;
+        let run = reply["payload"]["run"].clone();
+        let finished = ["completed", "failed", "stopped", "cancelled"];
+        finished
+            .iter()
+            .any(|status| run["status"] == *status)
+            .then_some(run)
+    })
+    .await;
+    let received = received_prompt(home)
+        .unwrap_or_else(|| panic!("the agent never received the prompt: {run}"));
+    (received, run)
+}
+
+#[tokio::test]
+async fn special_characters_in_a_prompt_reach_the_agent_unchanged() {
+    let home = TempDir::new().unwrap();
+    let prompt = "first line\nsecond \"quoted\" %PATH% & echo hacked\n^caret | pipe > file";
+    let (received, run) = run_prompt(home.path(), prompt).await;
+    assert!(
+        received.starts_with(&format!("{prompt}\n\n")),
+        "{received:?}"
+    );
+    assert_eq!(run["status"], "completed", "{run}");
+    let output = run["raw_output"].as_str().unwrap();
+    assert!(
+        output.lines().all(|line| line.trim() != "hacked"),
+        "{output}"
+    );
+}
+
+#[tokio::test]
+async fn long_prompt_reaches_agent() {
+    let home = TempDir::new().unwrap();
+    let prompt = "long prompt ".repeat(3_334);
+    assert!(prompt.len() > 40_000);
+    let (received, _) = run_prompt(home.path(), prompt.trim_end()).await;
+    assert!(received.starts_with(prompt.trim_end()));
+}
+
+#[tokio::test]
+async fn home_with_spaces_and_accents_works() {
+    let root = TempDir::new().unwrap();
+    let home = root.path().join("José Núñez");
+    fs::create_dir_all(&home).unwrap();
+    let (received, run) = run_prompt(&home, "hello").await;
+    assert!(received.starts_with("hello\n\n"));
+    assert_eq!(run["status"], "completed", "{run}");
+
+    let mut broker = start_broker_in(&home, &home.join("data folder")).await;
+    let mut ws = pair(&broker).await;
+    let created = rpc(&mut ws, "thread.create", json!({"title": "Año nuevo"})).await;
+    let id = created["payload"]["thread"]["thread_id"].clone();
+    broker.restart().await;
+    let mut ws = pair(&broker).await;
+    let listed = rpc(&mut ws, "thread.list", json!({})).await;
+    let threads = listed["payload"]["threads"].as_array().unwrap();
+    assert!(threads
+        .iter()
+        .any(|thread| thread["thread_id"] == id && thread["title"] == "Año nuevo"));
+}

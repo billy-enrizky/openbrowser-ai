@@ -216,7 +216,7 @@ export function ProviderAccountsPane({
     try {
       const result = await broker.request("auth.api_key.validate", { provider: id, api_key: apiKey });
       setApiKeyDrafts((current) => ({ ...current, [id]: "" }));
-      if (result?.valid) toast.success("API key validated and stored in the runtime keychain");
+      if (result?.valid) toast.success("Key saved");
       else toast.error(result?.error || "API key was not accepted");
       await load();
     } catch (err) {

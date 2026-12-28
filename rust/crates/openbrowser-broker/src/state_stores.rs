@@ -1,3 +1,4 @@
+use crate::platform::{self, RealPath};
 use crate::store::{
     ensure_private_dir, new_id, now_ms, read_versioned, write_atomic_0600, write_versioned,
     EventStore,
@@ -29,10 +30,8 @@ use openbrowser_broker_core::workspace_stores::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write as _;
-use std::os::unix::fs as unix_fs;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -784,8 +783,7 @@ impl SettingsAndMcpStore {
                     }
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    fs::create_dir(&current).map_err(|err| format!("mcp_config_write: {err}"))?;
-                    fs::set_permissions(&current, fs::Permissions::from_mode(0o700))
+                    platform::make_private_dir(&current)
                         .map_err(|err| format!("mcp_config_write: {err}"))?;
                 }
                 Err(err) => return Err(format!("mcp_config_write: {err}")),
@@ -810,10 +808,9 @@ impl SettingsAndMcpStore {
             .and_then(|name| name.to_str())
             .unwrap_or("mcp-config");
         let tmp = parent.join(format!(".{file_name}.tmp.{}", new_id()));
-        let mut file = OpenOptions::new()
+        let mut file = platform::private_options()
             .write(true)
             .create_new(true)
-            .mode(0o600)
             .open(&tmp)
             .map_err(|err| format!("mcp_config_write: {err}"))?;
         let write_result = (|| -> Result<(), String> {
@@ -839,11 +836,11 @@ impl SettingsAndMcpStore {
             let _ = fs::remove_file(&tmp);
             return Err("config_path_escape: MCP target changed during write".into());
         }
-        if let Err(err) = fs::rename(&tmp, &target) {
+        if let Err(err) = platform::replace_file(&tmp, &target) {
             let _ = fs::remove_file(&tmp);
             return Err(format!("mcp_config_write: {err}"));
         }
-        let _ = fs::set_permissions(&target, fs::Permissions::from_mode(0o600));
+        let _ = platform::protect_file(&target);
         Ok(())
     }
 }
@@ -905,7 +902,7 @@ impl SkillInstaller {
             && skills
                 .iter()
                 .all(|item| item["valid"].as_bool().unwrap_or(false));
-        let source_canon = self.source_root.canonicalize().ok();
+        let source_canon = self.source_root.real_path().ok();
         let targets: Vec<Value> = self
             .target_roots
             .iter()
@@ -925,7 +922,7 @@ impl SkillInstaller {
                     None
                 };
                 let current = if is_symlink {
-                    match (target.canonicalize().ok(), source_canon.as_ref()) {
+                    match (target.real_path().ok(), source_canon.as_ref()) {
                         (Some(dest), Some(src)) => dest == *src,
                         _ => false,
                     }
@@ -968,7 +965,7 @@ impl SkillInstaller {
         }
         let source_canon = self
             .source_root
-            .canonicalize()
+            .real_path()
             .map_err(|e| format!("canonical skill source unavailable: {e}"))?;
         let mut results = Vec::new();
         for root in &self.target_roots {
@@ -989,7 +986,7 @@ impl SkillInstaller {
             if let Some(m) = meta {
                 if m.file_type().is_symlink() {
                     let current = target
-                        .canonicalize()
+                        .real_path()
                         .map(|dest| dest == source_canon)
                         .unwrap_or(false);
                     if current {
@@ -1016,8 +1013,8 @@ impl SkillInstaller {
             if fs::symlink_metadata(&tmp).is_ok() {
                 let _ = fs::remove_file(&tmp);
             }
-            unix_fs::symlink(&source_canon, &tmp).map_err(|e| e.to_string())?;
-            fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
+            platform::link_dir(&source_canon, &tmp).map_err(|e| e.to_string())?;
+            platform::replace_link(&tmp, &target).map_err(|e| e.to_string())?;
             results.push(json!({
                 "root": root.to_string_lossy(),
                 "target": target.to_string_lossy(),
@@ -1060,8 +1057,8 @@ impl SkillInstaller {
             match fs::symlink_metadata(&target) {
                 Err(_) => true,
                 Ok(m) if m.file_type().is_symlink() => {
-                    let src = self.source_root.canonicalize().ok();
-                    let dst = target.canonicalize().ok();
+                    let src = self.source_root.real_path().ok();
+                    let dst = target.real_path().ok();
                     src.is_some() && dst != src
                 }
                 Ok(_) => false,
