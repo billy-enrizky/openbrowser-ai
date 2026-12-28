@@ -5,6 +5,7 @@ members = [
     "crates/openbrowser-wasm",
     "crates/openbrowser-broker",
     "crates/openbrowser-native-host",
+    "crates/openbrowser-installer",
 ]
 
 [workspace.package]

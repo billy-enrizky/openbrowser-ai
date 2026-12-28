@@ -1,0 +1,145 @@
+name: Runtime installer
+
+on:
+  pull_request:
+    paths:
+      - 'installer/**'
+      - 'scripts/ci/installer_check.py'
+      - 'rust/crates/openbrowser-installer/**'
+      - 'rust/crates/openbrowser-native-host/**'
+      - 'rust/crates/openbrowser-broker-core/**'
+      - 'tests/test_release_gate.py'
+      - '.github/workflows/runtime-release.yml'
+  workflow_dispatch:
+  release:
+    types: [published]
+
+env:
+  PYTHON_VERSION: "3.12"
+  UV_VERSION: "0.9.15"
+  RUST_VERSION: "1.100.1"
+
+jobs:
+  check:
+    name: installer (${{ matrix.os }})
+    if: github.event_name != 'release'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup toolchain install "${{ env.RUST_VERSION }}" --profile minimal
+          rustup default "${{ env.RUST_VERSION }}"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Build the broker, the native host and the installer
+        working-directory: rust
+        run: |
+          set -euo pipefail
+          suffix=""
+          if [ "$RUNNER_OS" = "Windows" ]; then suffix=".exe"; fi
+          cargo build --locked -p openbrowser-broker --bin openbrowser-broker
+          cargo build --locked -p openbrowser-native-host --bin openbrowser-native-host
+          OPENBROWSER_EMBED_BROKER="$PWD/target/debug/openbrowser-broker$suffix" \
+          OPENBROWSER_EMBED_NATIVE_HOST="$PWD/target/debug/openbrowser-native-host$suffix" \
+          cargo build --locked -p openbrowser-installer --bin openbrowser-installer
+      - name: Run the installer check
+        run: |
+          set -euo pipefail
+          installer="rust/target/debug/openbrowser-installer"
+          if [ "$RUNNER_OS" = "Windows" ]; then installer="$installer.exe"; fi
+          uv run --no-project python scripts/ci/installer_check.py --installer "$installer" --output "installer-check-${{ matrix.os }}.json"
+      - name: Upload receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-check-${{ matrix.os }}
+          path: installer-check-${{ matrix.os }}.json
+          if-no-files-found: warn
+
+  assets:
+    name: runtime asset (${{ matrix.asset }})
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            asset: openbrowser-installer-macos-arm64
+          - runner: macos-15-intel
+            asset: openbrowser-installer-macos-x86_64
+          - runner: ubuntu-24.04
+            asset: openbrowser-installer-linux-x86_64
+          - runner: ubuntu-24.04-arm
+            asset: openbrowser-installer-linux-arm64
+          - runner: windows-latest
+            asset: OpenBrowser-Setup.exe
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: write
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup toolchain install "${{ env.RUST_VERSION }}" --profile minimal
+          rustup default "${{ env.RUST_VERSION }}"
+      - name: Build the broker, the native host and the installer
+        working-directory: rust
+        run: |
+          set -euo pipefail
+          suffix=""
+          if [ "$RUNNER_OS" = "Windows" ]; then suffix=".exe"; fi
+          cargo build --locked --release -p openbrowser-broker --bin openbrowser-broker
+          cargo build --locked --release -p openbrowser-native-host --bin openbrowser-native-host
+          OPENBROWSER_EMBED_BROKER="$PWD/target/release/openbrowser-broker$suffix" \
+          OPENBROWSER_EMBED_NATIVE_HOST="$PWD/target/release/openbrowser-native-host$suffix" \
+          cargo build --locked --release -p openbrowser-installer --bin openbrowser-installer
+          cp "target/release/openbrowser-installer$suffix" "../${{ matrix.asset }}"
+      - name: Upload the asset as a workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-asset-${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+          if-no-files-found: error
+      - name: Attach the asset to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$GITHUB_REF_NAME" "${{ matrix.asset }}" --clobber
+
+  checksums:
+    name: runtime checksums
+    needs: assets
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: runtime-asset-*
+          path: dist
+          merge-multiple: true
+      - name: Write SHA256SUMS
+        run: |
+          cd dist
+          sha256sum openbrowser-installer-* OpenBrowser-Setup.exe > SHA256SUMS
+          cat SHA256SUMS
+      - name: Attach SHA256SUMS to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$GITHUB_REF_NAME" dist/SHA256SUMS --clobber

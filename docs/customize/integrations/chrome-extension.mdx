@@ -10,7 +10,9 @@ description: "Open a full-tab OpenBrowser agent IDE with scoped browser control,
 ## Contents
 
 - [1. Install](#1-install)
-  - [1.1. First setup](#1-1-first-setup)
+  - [1.1. Install the local program](#1-1-install-the-local-program)
+  - [1.2. Build from source](#1-2-build-from-source)
+  - [1.3. First setup](#1-3-first-setup)
 - [2. What the workspace provides](#2-what-the-workspace-provides)
 - [3. Local harness imports](#3-local-harness-imports)
 - [4. Security model](#4-security-model)
@@ -24,6 +26,27 @@ description: "Open a full-tab OpenBrowser agent IDE with scoped browser control,
 OpenBrowser Agent Workspace 0.2.0 is a full-tab Chrome extension and optional side panel. It is a client of a local loopback OpenBrowser broker in this build. The extension owns browser capability grants, tab and window control, page context, and the workspace experience. The broker owns terminal PTYs, worktrees, harness adapters, model routing, durable run state, and secrets.
 
 ## 1. Install
+
+### 1.1. Install the local program
+
+The extension needs the OpenBrowser local program on the same computer. The install step of the setup page gives one path per system:
+
+| System | The person does | Address |
+|---|---|---|
+| macOS | clicks Copy, pastes `curl -fsSL https://openbrowser.me/install.sh | bash` into Terminal, presses Return | `https://openbrowser.me/install.sh` |
+| Windows | clicks Download OpenBrowser, then Open | `https://openbrowser.me/download/windows` (`OpenBrowser-Setup.exe`) |
+| Linux | clicks Download OpenBrowser, then Open | `https://openbrowser.me/download/linux` (`openbrowser-installer-linux-x86_64`) |
+
+`installer/install.sh` runs these steps:
+
+1. Reads `uname -s` and `uname -m` and picks `openbrowser-installer-macos-arm64`, `openbrowser-installer-macos-x86_64`, `openbrowser-installer-linux-x86_64`, or `openbrowser-installer-linux-arm64`.
+2. Downloads that file and `SHA256SUMS` from the latest GitHub release.
+3. Checks the SHA-256 and stops when it differs.
+4. Runs the installer with the same arguments.
+
+The installer (`rust/crates/openbrowser-installer`) embeds `openbrowser-broker` and `openbrowser-native-host`, writes both into `~/.openbrowser/bin` (`%LOCALAPPDATA%\OpenBrowser\bin` on Windows), and writes the native messaging manifest through `openbrowser-native-host --install-user`. It takes extension ids from `--extension-id`, `OPENBROWSER_EXTENSION_ID`, and the Chrome, Chrome for Testing, Chromium, Brave and Edge profiles, where an id is used when the extension name is `OpenBrowser Agent Workspace`. A home with no such extension stops with exit code 2. The workflow `.github/workflows/runtime-release.yml` builds the assets on a release and attaches them with `SHA256SUMS`.
+
+### 1.2. Build from source
 
 You need [Bun](https://bun.sh) and [Rust](https://rustup.rs) 1.89 or newer. Build the policy module, the broker, the native host, and the extension from the repository root. The extension build copies the policy module, so build that first:
 
@@ -54,7 +77,7 @@ Click the OpenBrowser action to connect automatically. The native host discovers
 
 The broker accepts only the matching `chrome-extension://` Origin.
 
-### 1.1. First setup
+### 1.3. First setup
 
 A new install opens the setup on the first page, beside the same 14-icon sidebar. Its steps are Start, Install OpenBrowser on this computer, Which agents do you want to use?, Sign in to your agents, Where should your agents work?, and One message, several agents. The state is read from the computer each time, so a closed tab or a restart continues at the right step.
 
