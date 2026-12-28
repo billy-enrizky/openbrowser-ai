@@ -152,7 +152,10 @@ describe("PluginsView", () => {
       "plugin.json",
       JSON.stringify(manifest),
     );
-    await settle();
+    await vi.waitFor(async () => {
+      await settle();
+      expect(container.querySelector("[data-testid=plugin-discovery-notice]")).not.toBeNull();
+    });
     expect(container.querySelector("[data-testid=plugin-discovery-notice]")?.textContent).toContain("plugin.json");
     expect(container.querySelector("[data-testid=plugin-discovery-notice]")?.textContent).toContain(digest);
     expect(broker.request).toHaveBeenCalledWith("plugins.manifest_digest", {
