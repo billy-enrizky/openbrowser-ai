@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import json
 import math
@@ -956,7 +957,7 @@ def test_source_manifest_separates_harness_and_application_content(monkeypatch, 
     assert first["harness_digest"] == second["harness_digest"]
     assert first["expected_app_digest"] != second["expected_app_digest"]
     assert first["source_digest"] != second["source_digest"]
-    assert first["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 21
+    assert first["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 22
     assert first["configuration_digest"] == second["configuration_digest"]
     assert any("effective UID" in item and "Known ancestry" in item for item in first["limitations"])
 
@@ -2891,7 +2892,7 @@ def test_sampler_skips_cmdline_for_non_browser_processes():
     result = sampler.result()
     assert calls == []
     assert result["fatal_read_errors"] == 0
-    assert result["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 21
+    assert result["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 22
 
 
 def test_sampler_skips_cmdline_for_helper_and_crashpad():
@@ -3608,7 +3609,7 @@ def test_lane_writes_strict_terminal_metadata(monkeypatch, tmp_path):
     raw = [json.loads(line) for line in output.read_text().splitlines()]
 
     assert raw[0]["expected_observations"] == 4
-    assert raw[-1]["sampler_method_version"] == 21
+    assert raw[-1]["sampler_method_version"] == 22
     assert raw[-1]["expected_observations"] == 4
     assert raw[-1]["observations"] == 4
     assert raw[-1]["valid"] is True
@@ -4258,8 +4259,8 @@ def test_sampler7_end_gone_records_effective_disposition(monkeypatch):
     sampler.record_discovery_end_fences()
 
     result = sampler.result()
-    assert module.SAMPLER_METHOD_VERSION == 21
-    assert result["sampler_method_version"] == 21
+    assert module.SAMPLER_METHOD_VERSION == 22
+    assert result["sampler_method_version"] == 22
     assert result["raw_fatal_read_errors"] == 1
     assert result["fatal_read_errors"] == 0
     assert result["fatal_read_identities"] == []
@@ -8534,8 +8535,9 @@ def test_out_of_tree_child_parent_latches_instead_of_silent_skip():
     assert detail["resolution"] == "unknown"
     probe = detail["resolution_probe"]
     assert probe["operation"] == "create_time"
-    assert probe["expected_ctime_present"] is False
-    assert probe["expected_ctime_valid"] is False
+    assert probe["expected_ctime"] == 2.0
+    assert probe["expected_ctime_present"] is True
+    assert probe["expected_ctime_valid"] is True
     assert probe["factory_pid"] == 20
     assert probe["ctime"] == 2.0
     assert probe["status"] == "running"
@@ -8584,12 +8586,325 @@ def test_out_of_tree_child_exit_mid_read_reconciles(monkeypatch):
     assert detail["resolution"] == "gone"
     probe = detail["resolution_probe"]
     assert probe["operation"] == "create_time"
-    assert probe["expected_ctime_present"] is False
+    assert probe["expected_ctime"] == 2.0
+    assert probe["expected_ctime_present"] is True
+    assert probe["expected_ctime_valid"] is True
     assert probe["factory_pid"] is None
     assert probe["ctime"] is None
     assert probe["status"] is None
     assert probe["running"] is False
     assert probe["error_type"] == "ValueError"
+
+
+def _marker_child(module, marker, *, environ=None, cmdline=None, pid=20, created_at=2.0):
+    child = FakeProcess(pid, created_at)
+    child._ppid = 1
+    child.environ = environ if callable(environ) else (lambda: environ)
+    child.cmdline = cmdline if callable(cmdline) else (lambda: cmdline if cmdline is not None else ["python"])
+    return child
+
+
+def test_out_of_tree_live_child_marker_environment_adopts(tmp_path):
+    module = resource_module()
+    marker = tmp_path / "owned-run"
+    (marker / "home").mkdir(parents=True)
+    root = FakeProcess(10, 1.0)
+    child = _marker_child(module, marker, environ={"HOME": str(marker / "home")})
+    root.children = lambda recursive=True: [child]
+    sampler = fake_sampler(module, {10: root, 20: child}, marker=str(marker))
+
+    live = sampler.live_processes()
+    result = sampler.result()
+
+    assert set(sampler._known) == {(10, 1.0), (20, 2.0)}
+    assert (20, 2.0) not in sampler._child_identity_unverified
+    assert result["fatal_read_errors"] == 0
+    assert result["unverified_processes"] == 0
+    assert (20, 2.0) in live
+    assert result["child_lineage_adoptions_dropped"] == 0
+    adoptions = result["child_lineage_adoptions"]
+    assert len(adoptions) == 1
+    assert adoptions[0]["pid"] == 20
+    assert adoptions[0]["created_at"] == 2.0
+    assert adoptions[0]["reason"] == "child_lineage_out_of_tree"
+    assert adoptions[0]["proof"] == "environment"
+    assert adoptions[0]["marker_sha256"] == hashlib.sha256(str(marker).encode()).hexdigest()
+    assert adoptions[0]["probe"]["ctime"] == 2.0
+    assert adoptions[0]["probe"]["running"] is True
+
+
+def test_out_of_tree_live_child_marker_command_line_adopts(tmp_path):
+    module = resource_module()
+    marker = tmp_path / "owned-run"
+    (marker / "home").mkdir(parents=True)
+    root = FakeProcess(10, 1.0)
+    child = _marker_child(
+        module,
+        marker,
+        environ=lambda: (_ for _ in ()).throw(module.psutil.AccessDenied(20)),
+        cmdline=["Google Chrome", f"--user-data-dir={marker / 'profile'}"],
+    )
+    root.children = lambda recursive=True: [child]
+    sampler = fake_sampler(module, {10: root, 20: child}, marker=str(marker))
+
+    live = sampler.live_processes()
+    result = sampler.result()
+
+    assert (20, 2.0) in sampler._known
+    assert result["fatal_read_errors"] == 0
+    assert result["unverified_processes"] == 0
+    adoptions = result["child_lineage_adoptions"]
+    assert len(adoptions) == 1
+    assert adoptions[0]["proof"] == "command_line"
+
+
+def test_out_of_tree_live_child_without_marker_still_latches(tmp_path):
+    module = resource_module()
+    marker = tmp_path / "owned-run"
+    (marker / "home").mkdir(parents=True)
+    root = FakeProcess(10, 1.0)
+    child = _marker_child(module, marker, environ={"HOME": str(marker)}, cmdline=["python", "unrelated"])
+    root.children = lambda recursive=True: [child]
+    sampler = fake_sampler(module, {10: root, 20: child}, marker=str(marker))
+
+    live = sampler.live_processes()
+    result = sampler.result()
+
+    assert (20, 2.0) not in sampler._known
+    assert (20, -1.0) in sampler._child_identity_unverified
+    assert result["fatal_read_errors"] == 1
+    assert result["unverified_processes"] == 1
+    assert result["child_lineage_adoptions"] == []
+    detail = result["read_error_details"][0]
+    assert detail["error_stage"] == "child_lineage_out_of_tree"
+    probe = detail["resolution_probe"]
+    assert probe["expected_ctime"] == 2.0
+    assert probe["expected_ctime_present"] is True
+    assert probe["expected_ctime_valid"] is True
+
+
+def test_out_of_tree_live_child_marker_prefix_collision_fails_closed(tmp_path):
+    module = resource_module()
+    marker = tmp_path / "owned-run"
+    (marker / "home").mkdir(parents=True)
+    root = FakeProcess(10, 1.0)
+    collision = f"{marker}-other"
+    child = _marker_child(
+        module,
+        marker,
+        environ={"HOME": f"{collision}/home"},
+        cmdline=["Google Chrome", f"--user-data-dir={collision}/profile"],
+    )
+    root.children = lambda recursive=True: [child]
+    sampler = fake_sampler(module, {10: root, 20: child}, marker=str(marker))
+
+    live = sampler.live_processes()
+    result = sampler.result()
+
+    assert (20, 2.0) not in sampler._known
+    assert (20, -1.0) in sampler._child_identity_unverified
+    assert result["fatal_read_errors"] == 1
+    assert result["child_lineage_adoptions"] == []
+
+
+def test_out_of_tree_live_child_marker_proof_exit_reconciles(tmp_path, monkeypatch):
+    module = resource_module()
+    marker = tmp_path / "owned-run"
+    (marker / "home").mkdir(parents=True)
+    root = FakeProcess(10, 1.0)
+    child = _marker_child(module, marker, environ={"HOME": str(marker / "home")})
+    root.children = lambda recursive=True: [child]
+    calls = {"n": 0}
+
+    def factory(pid):
+        if pid == 10:
+            return root
+        if pid == 20:
+            calls["n"] += 1
+            if calls["n"] <= 3:
+                return child
+            raise module.psutil.NoSuchProcess(20)
+        raise module.psutil.NoSuchProcess(pid)
+
+    monkeypatch.setattr(module, "_CHILD_IDENTITY_EXIT_PROBE_DELAY_SECONDS", 0.0001)
+    sampler = module.ProcessTreeSampler(
+        10,
+        process_factory=factory,
+        footprint_reader=None,
+        footprint_supported=False,
+        ownership_marker=str(marker),
+    )
+    live = sampler.live_processes()
+    result = sampler.result()
+
+    assert (20, 2.0) not in sampler._known
+    assert (20, -1.0) not in sampler._child_identity_unverified
+    assert result["fatal_read_errors"] == 0
+    assert result["expected_exit_races"] == 1
+    assert result["child_lineage_adoptions"] == []
+    assert result["read_error_details"][0]["resolution"] == "gone"
+    assert result["read_error_details"][0]["resolution_probe"]["expected_ctime"] == 2.0
+
+
+def test_out_of_tree_live_child_marker_proof_identity_change_latches(tmp_path):
+    module = resource_module()
+    marker = tmp_path / "owned-run"
+    (marker / "home").mkdir(parents=True)
+    root = FakeProcess(10, 1.0)
+    child = _marker_child(module, marker, environ={"HOME": str(marker / "home")})
+    replacement = _marker_child(module, marker, environ={"HOME": str(marker / "home")})
+    replacement.created_at = 99.0
+    root.children = lambda recursive=True: [child]
+    calls = {"n": 0}
+
+    def factory(pid):
+        if pid == 10:
+            return root
+        if pid == 20:
+            calls["n"] += 1
+            return replacement if calls["n"] >= 4 else child
+        raise module.psutil.NoSuchProcess(pid)
+
+    sampler = module.ProcessTreeSampler(
+        10,
+        process_factory=factory,
+        footprint_reader=None,
+        footprint_supported=False,
+        ownership_marker=str(marker),
+    )
+    live = sampler.live_processes()
+    result = sampler.result()
+
+    assert (20, 2.0) not in sampler._known
+    assert (20, -1.0) in sampler._child_identity_unverified
+    assert result["fatal_read_errors"] == 1
+    assert result["child_lineage_adoptions"] == []
+    probe = result["read_error_details"][0]["resolution_probe"]
+    assert probe["expected_ctime"] == 2.0
+    assert probe["ctime"] == 99.0
+    assert probe["running"] is True
+
+
+def test_out_of_tree_live_child_conflicting_environment_uses_command_line(tmp_path):
+    module = resource_module()
+    marker = tmp_path / "owned-run"
+    (marker / "home").mkdir(parents=True)
+    root = FakeProcess(10, 1.0)
+    child = _marker_child(
+        module,
+        marker,
+        environ={"HOME": str(marker / "home"), "OPENBROWSER_CONFIG_DIR": f"{marker}-other/config"},
+        cmdline=["Google Chrome", f"--user-data-dir={marker / 'profile'}"],
+    )
+    root.children = lambda recursive=True: [child]
+    sampler = fake_sampler(module, {10: root, 20: child}, marker=str(marker))
+
+    sampler.live_processes()
+    result = sampler.result()
+
+    assert (20, 2.0) in sampler._known
+    assert result["fatal_read_errors"] == 0
+    assert result["child_lineage_adoptions"][0]["proof"] == "command_line"
+
+
+def test_out_of_tree_live_child_marker_read_denied_latches(tmp_path):
+    module = resource_module()
+    marker = tmp_path / "owned-run"
+    (marker / "home").mkdir(parents=True)
+    root = FakeProcess(10, 1.0)
+    child = _marker_child(
+        module,
+        marker,
+        environ=lambda: (_ for _ in ()).throw(module.psutil.AccessDenied(20)),
+        cmdline=lambda: (_ for _ in ()).throw(module.psutil.AccessDenied(20)),
+    )
+    root.children = lambda recursive=True: [child]
+    sampler = fake_sampler(module, {10: root, 20: child}, marker=str(marker))
+
+    sampler.live_processes()
+    result = sampler.result()
+
+    assert (20, 2.0) not in sampler._known
+    assert (20, -1.0) in sampler._child_identity_unverified
+    assert result["fatal_read_errors"] == 1
+    assert result["child_lineage_adoptions"] == []
+
+
+def test_out_of_tree_live_child_marker_proof_opening_identity_change_latches(tmp_path):
+    module = resource_module()
+    marker = tmp_path / "owned-run"
+    (marker / "home").mkdir(parents=True)
+    root = FakeProcess(10, 1.0)
+    child = _marker_child(module, marker, environ={"HOME": str(marker / "home")})
+    replacement = _marker_child(module, marker, environ={"HOME": str(marker / "home")})
+    replacement.created_at = 99.0
+    root.children = lambda recursive=True: [child]
+    calls = {"n": 0}
+
+    def factory(pid):
+        if pid == 10:
+            return root
+        if pid == 20:
+            calls["n"] += 1
+            return replacement if calls["n"] == 3 else child
+        raise module.psutil.NoSuchProcess(pid)
+
+    sampler = module.ProcessTreeSampler(
+        10,
+        process_factory=factory,
+        footprint_reader=None,
+        footprint_supported=False,
+        ownership_marker=str(marker),
+    )
+    sampler.live_processes()
+    result = sampler.result()
+
+    assert (20, 2.0) not in sampler._known
+    assert (20, -1.0) in sampler._child_identity_unverified
+    assert result["fatal_read_errors"] == 1
+    assert result["child_lineage_adoptions"] == []
+    probe = result["read_error_details"][0]["resolution_probe"]
+    assert probe["expected_ctime"] == 2.0
+    assert probe["ctime"] == 2.0
+    assert probe["running"] is True
+
+
+def test_out_of_tree_live_child_marker_proof_requires_absolute_marker(tmp_path):
+    module = resource_module()
+    marker = tmp_path / "owned-run"
+    (marker / "home").mkdir(parents=True)
+    root = FakeProcess(10, 1.0)
+    child = _marker_child(module, marker, environ={"HOME": str(marker / "home")})
+    root.children = lambda recursive=True: [child]
+    sampler = fake_sampler(module, {10: root, 20: child})
+
+    sampler.live_processes()
+    result = sampler.result()
+
+    assert (20, 2.0) not in sampler._known
+    assert (20, -1.0) in sampler._child_identity_unverified
+    assert result["fatal_read_errors"] == 1
+    assert result["child_lineage_adoptions"] == []
+
+
+def test_out_of_tree_marker_adoption_records_are_bounded(tmp_path, monkeypatch):
+    module = resource_module()
+    marker = tmp_path / "owned-run"
+    (marker / "home").mkdir(parents=True)
+    root = FakeProcess(10, 1.0)
+    first = _marker_child(module, marker, environ={"HOME": str(marker / "home")}, pid=20, created_at=2.0)
+    second = _marker_child(module, marker, environ={"HOME": str(marker / "home")}, pid=21, created_at=2.1)
+    root.children = lambda recursive=True: [first, second]
+    monkeypatch.setattr(module, "MAX_CHILD_LINEAGE_ADOPTION_RECORDS", 1)
+    sampler = fake_sampler(module, {10: root, 20: first, 21: second}, marker=str(marker))
+
+    live = sampler.live_processes()
+    result = sampler.result()
+
+    assert (20, 2.0) in sampler._known and (21, 2.1) in sampler._known
+    assert result["fatal_read_errors"] == 0
+    assert len(result["child_lineage_adoptions"]) == 1
+    assert result["child_lineage_adoptions_dropped"] == 1
 
 
 def test_cleanup_verification_blocked_by_reconciliation_debt_until_clean_scan(tmp_path, monkeypatch):
