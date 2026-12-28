@@ -538,7 +538,7 @@ def test_ready_arrives_before_any_task(tmp_path):
 
 def canonical_ready(arm: str) -> dict:
     index = list(warm.DEFAULT_RESOURCE_ARMS).index(arm)
-    if arm in warm._MCP_ARMS or arm == "playwright-cli":
+    if arm in warm._POPEN_ARMS or arm == "playwright-cli":
         native = {"kind": "popen", "pid": 7000 + index, "created_at": 10.0 + index}
     else:
         native = {"kind": "pid_file"}
@@ -564,8 +564,8 @@ def test_all_default_native_roots_follow_ready_protocol(tmp_path):
     lines = [json.loads(line) for line in output.read_text().splitlines()]
     terminal = lines[-1]
 
-    assert len(warm.DEFAULT_RESOURCE_ARMS) == 7
-    assert len(records) == 7
+    assert len(warm.DEFAULT_RESOURCE_ARMS) == 9
+    assert len(records) == 9
     assert {root.arm for root in roots} == set(warm.DEFAULT_RESOURCE_ARMS)
     assert "ego-lite" not in warm.DEFAULT_RESOURCE_ARMS
     assert all(root.controller == ServiceIdentity(999, 999.0) for root in roots)
@@ -2798,7 +2798,7 @@ def _roundtrip_paths(tmp_path: Path, arm: str, node: Path):
         binary.write_text(f"#!{interpreter}\n")
         binary.chmod(0o755)
         return str(binary.resolve()), str(interpreter.resolve()), None
-    if arm == "agent-browser":
+    if arm in {"agent-browser", "blood-browser", "bareweb"}:
         binary = tmp_path / f"{arm}-bin"
         binary.write_bytes(b"")
         binary.chmod(0o755)
@@ -2827,8 +2827,10 @@ def test_run_worker_ready_roundtrips_through_native_request(tmp_path, monkeypatc
     class Arm:
         def __init__(self):
             self.binary = binary
-            if arm in warm._MCP_ARMS:
+            if arm in warm._MCP_ARMS or arm == "blood-browser":
                 self._client = SimpleNamespace(process=SimpleNamespace(pid=1234))
+            if arm == "bareweb":
+                self._session = SimpleNamespace(process=SimpleNamespace(pid=1234))
             if arm == "ego-lite":
                 self.app_pid = 1234
             if arm == "playwright-cli":
