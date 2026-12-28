@@ -92,7 +92,7 @@ fn load_or_create_secret(path: &Path) -> Result<String, String> {
         }
     }
     let val = token_urlsafe(18);
-    write_atomic_0600(path, &format!("{val}\n"))?;
+    write_atomic_0600(path, format!("{val}\n"))?;
     Ok(val)
 }
 

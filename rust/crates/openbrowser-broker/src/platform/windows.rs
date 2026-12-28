@@ -19,6 +19,9 @@ use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
     SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
 };
+use windows_sys::Win32::Security::Cryptography::{
+    CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+};
 use windows_sys::Win32::Security::{
     GetSecurityDescriptorDacl, GetTokenInformation, TokenUser, ACL, DACL_SECURITY_INFORMATION,
     PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, TOKEN_QUERY, TOKEN_USER,
@@ -277,6 +280,52 @@ pub fn private_options() -> OpenOptions {
 
 pub fn protect_file(_path: &Path) -> io::Result<()> {
     Ok(())
+}
+
+fn blob(bytes: &[u8]) -> CRYPT_INTEGER_BLOB {
+    CRYPT_INTEGER_BLOB {
+        cbData: bytes.len() as u32,
+        pbData: bytes.as_ptr().cast_mut(),
+    }
+}
+
+fn take_blob(result: i32, blob: CRYPT_INTEGER_BLOB) -> io::Result<Vec<u8>> {
+    check(result)?;
+    let data = Local(blob.pbData);
+    Ok(unsafe { std::slice::from_raw_parts(data.0, blob.cbData as usize) }.to_vec())
+}
+
+/// Encrypts with the key Windows keeps for the current user, without showing a window.
+pub fn encrypt_for_user(plain: &[u8]) -> io::Result<Vec<u8>> {
+    let mut out = CRYPT_INTEGER_BLOB::default();
+    let result = unsafe {
+        CryptProtectData(
+            &blob(plain),
+            null(),
+            null(),
+            null(),
+            null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out,
+        )
+    };
+    take_blob(result, out)
+}
+
+pub fn decrypt_for_user(sealed: &[u8]) -> io::Result<Vec<u8>> {
+    let mut out = CRYPT_INTEGER_BLOB::default();
+    let result = unsafe {
+        CryptUnprotectData(
+            &blob(sealed),
+            null_mut(),
+            null(),
+            null(),
+            null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out,
+        )
+    };
+    take_blob(result, out)
 }
 
 /// Replaces a file. Antivirus and backup programs open files for a moment, so try again.

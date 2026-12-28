@@ -49,7 +49,7 @@ pub fn ensure_private_dir(path: &Path) -> Result<(), String> {
 }
 
 /// Atomically writes text with mode 0600 + fsync + rename.
-pub fn write_atomic_0600(path: &Path, content: &str) -> Result<(), String> {
+pub fn write_atomic_0600(path: &Path, content: impl AsRef<[u8]>) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         ensure_private_dir(parent)?;
     }
@@ -65,7 +65,7 @@ pub fn write_atomic_0600(path: &Path, content: &str) -> Result<(), String> {
         .open(&tmp)
         .map_err(|e| format!("open tmp {}: {e}", tmp.display()))?;
     platform::protect_file(&tmp).map_err(|e| format!("protect {}: {e}", tmp.display()))?;
-    file.write_all(content.as_bytes())
+    file.write_all(content.as_ref())
         .map_err(|e| format!("write tmp {}: {e}", tmp.display()))?;
     file.sync_all().map_err(|e| e.to_string())?;
     drop(file);
