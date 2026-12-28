@@ -17,7 +17,7 @@ apt_stage() {
     libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 \
     libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 \
     libasound2t64 libxshmfence1 libx11-xcb1 libxcb-dri3-0 libxcursor1 libxi6 libxtst6 \
-    fonts-liberation >/tmp/cohort-apt.log 2>&1
+    libbrotli-dev libssl-dev fonts-liberation >/tmp/cohort-apt.log 2>&1
   echo "apt=ok"
 }
 
@@ -141,6 +141,9 @@ blood_browser_stage() {
 bareweb_stage() {
   local commit="0f77459143ef3f8ddbb04d818035109d2e0941e8"
   local src="$ROOT/bareweb-${commit:0:8}"
+  if [ -x "$ROOT/cargo/bin/cargo" ]; then
+    export PATH="$ROOT/cargo/bin:$PATH"
+  fi
   if [ ! -x "$src/target/release/bareweb" ]; then
     if ! command -v cargo >/dev/null 2>&1; then
       curl -sSf https://sh.rustup.rs -o /tmp/cohort-rustup.sh
@@ -154,7 +157,10 @@ bareweb_stage() {
     fi
     git -C "$src" fetch -q --depth 1 origin "$commit"
     git -C "$src" checkout -q --detach FETCH_HEAD
-    (cd "$src" && cargo build --release --locked >>/tmp/cohort-bareweb.log 2>&1)
+    if ! (cd "$src" && cargo build --release >>/tmp/cohort-bareweb.log 2>&1); then
+      tail -40 /tmp/cohort-bareweb.log
+      exit 1
+    fi
   fi
   "$src/target/release/bareweb" --version
 }
