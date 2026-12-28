@@ -31,10 +31,10 @@ from .scrape_compare import (
     FIRECRAWL_ASSET_WAIT_MS,
     TASKS,
     BrowserArm,
+    EgoLiteArm,
     FirecrawlArm,
     FirecrawlServer,
     FixtureServer,
-    EgoLiteArm,
     LightpandaArm,
     _measure,
     _prepare,
@@ -54,7 +54,6 @@ DEFAULT_ARMS = (
     "openbrowser-lightweight",
     "openbrowser-no-render",
     "firecrawl-local",
-    "ego-lite",
 )
 METHOD_IN_PROCESS = "scraping-resource-native-tree-v3"
 METHOD_EXTERNAL = "scraping-resource-external-tree-v4"
@@ -563,6 +562,10 @@ def _build_arm(name: str, args: argparse.Namespace, firecrawl_server: FirecrawlS
         if not binary:
             raise SystemExit("lightpanda needs --lightpanda-bin or LIGHTPANDA_BIN")
         return LightpandaArm(binary)
+    if name == "blood-browser":
+        return make_scrape_arm("blood-browser", blood_browser_bin=getattr(args, "blood_browser_bin", None))
+    if name == "bareweb":
+        return make_scrape_arm("bareweb", bareweb_bin=getattr(args, "bareweb_bin", None))
     if name == "ego-lite":
         return EgoLiteArm()
     raise SystemExit(f"unknown arm: {name}")
@@ -865,6 +868,8 @@ def main() -> int:
     parser.add_argument("--firecrawl-bin", default=None)
     parser.add_argument("--firecrawl-url", default=None)
     parser.add_argument("--lightpanda-bin", default=None)
+    parser.add_argument("--blood-browser-bin", default=None)
+    parser.add_argument("--bareweb-bin", default=None)
     parser.add_argument(
         "--ob-in-process",
         action="store_true",
