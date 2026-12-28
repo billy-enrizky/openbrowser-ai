@@ -22,7 +22,7 @@ OpenBrowser Agent Workspace
 
 ## 2. Summary
 
-Full-tab agent IDE for OpenBrowser with local harness runs, streaming threads, scoped browser control, terminal approvals, worktrees, and skills.
+Agent IDE for OpenBrowser: local harness runs, streaming threads, scoped tab control, terminal approvals, worktrees, and skills.
 
 ## 3. Category
 
@@ -60,7 +60,7 @@ The extension does not sell data, run advertising, or include third-party analyt
 
 ## 6. Privacy policy
 
-`extension/privacy.html`
+https://openbrowser.me/privacy
 
 ## 7. Permission justifications
 
