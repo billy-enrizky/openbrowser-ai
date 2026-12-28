@@ -43,14 +43,16 @@ MODULE = "benchmarks.interactive.resource_compare"
 LOGGER = logging.getLogger(__name__)
 DEFAULT_WORKDIR = Path("/tmp") if os.name != "nt" else Path(tempfile.gettempdir())
 SAMPLE_PREFIX = "r-"
+# 20 skips the lineage walk for already-admitted or excluded child identities, so a known
+# child reparented to pid 1 between enumeration and its ppid read does not latch the sample;
 # 19 records the rejected child-identity check, gives an ambiguous exit fence a 100 ms bound,
 # and accepts a reparented enumerated child only when its PID and create time are unchanged;
 # 18 proves an exiting child through raw /proc when psutil fails before returning a process;
 # 17 re-probes a child whose identity read fails mid-exit before it latches unknown;
 # 16 fails closed on inconsistent running rechecks, prunes incomplete discovery reuse,
 # rejects invalid service create times, and measures every cleanup orphan before signaling;
-# do not mix with v19 evidence.
-SAMPLER_METHOD_VERSION = 19
+# do not mix with v20 evidence.
+SAMPLER_METHOD_VERSION = 20
 NATIVE_SERVICE_METHOD_VERSION = 1
 _NATIVE_LIVE_STATUSES = frozenset(
     {"running", "sleeping", "disk-sleep", "idle", "waking", "parked", "locked", "waiting"}
@@ -2586,6 +2588,12 @@ class ProcessTreeSampler:
         parent_map = {child_identity[0]: parent_pid for child_identity, parent_pid in candidates}
         max_lineage_steps = len(parent_map)
         for child_identity, parent_pid in candidates:
+            # An identity already admitted by a prior verified lineage walk, or
+            # deliberately excluded from measurement, needs no lineage proof.
+            # A known child reparented to pid 1 before its ppid read is still
+            # the identity we already track and must not latch the sample.
+            if child_identity in self._excluded_identities or child_identity in self._known:
+                continue
             lineage_pid = parent_pid
             seen: set[int] = set()
             reaches_root = False
@@ -2615,9 +2623,8 @@ class ProcessTreeSampler:
                 self._unverified.add(error_identity)
                 self._child_identity_unverified.add(error_identity)
                 continue
-            if child_identity not in self._excluded_identities and child_identity not in self._known:
-                self._known.add(child_identity)
-                added.append(child_identity)
+            self._known.add(child_identity)
+            added.append(child_identity)
         return added
 
     def live_processes(self, *, phase: str = "native_run") -> dict[tuple[int, float], Any]:
