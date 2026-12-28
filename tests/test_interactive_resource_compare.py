@@ -8647,7 +8647,7 @@ def test_out_of_tree_live_child_marker_command_line_adopts(tmp_path):
     root.children = lambda recursive=True: [child]
     sampler = fake_sampler(module, {10: root, 20: child}, marker=str(marker))
 
-    live = sampler.live_processes()
+    sampler.live_processes()
     result = sampler.result()
 
     assert (20, 2.0) in sampler._known
@@ -8667,7 +8667,7 @@ def test_out_of_tree_live_child_without_marker_still_latches(tmp_path):
     root.children = lambda recursive=True: [child]
     sampler = fake_sampler(module, {10: root, 20: child}, marker=str(marker))
 
-    live = sampler.live_processes()
+    sampler.live_processes()
     result = sampler.result()
 
     assert (20, 2.0) not in sampler._known
@@ -8698,7 +8698,7 @@ def test_out_of_tree_live_child_marker_prefix_collision_fails_closed(tmp_path):
     root.children = lambda recursive=True: [child]
     sampler = fake_sampler(module, {10: root, 20: child}, marker=str(marker))
 
-    live = sampler.live_processes()
+    sampler.live_processes()
     result = sampler.result()
 
     assert (20, 2.0) not in sampler._known
@@ -8734,7 +8734,7 @@ def test_out_of_tree_live_child_marker_proof_exit_reconciles(tmp_path, monkeypat
         footprint_supported=False,
         ownership_marker=str(marker),
     )
-    live = sampler.live_processes()
+    sampler.live_processes()
     result = sampler.result()
 
     assert (20, 2.0) not in sampler._known
@@ -8772,7 +8772,7 @@ def test_out_of_tree_live_child_marker_proof_identity_change_latches(tmp_path):
         footprint_supported=False,
         ownership_marker=str(marker),
     )
-    live = sampler.live_processes()
+    sampler.live_processes()
     result = sampler.result()
 
     assert (20, 2.0) not in sampler._known
@@ -8898,7 +8898,7 @@ def test_out_of_tree_marker_adoption_records_are_bounded(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "MAX_CHILD_LINEAGE_ADOPTION_RECORDS", 1)
     sampler = fake_sampler(module, {10: root, 20: first, 21: second}, marker=str(marker))
 
-    live = sampler.live_processes()
+    sampler.live_processes()
     result = sampler.result()
 
     assert (20, 2.0) in sampler._known and (21, 2.1) in sampler._known
