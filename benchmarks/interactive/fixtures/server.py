@@ -303,7 +303,26 @@ function report(event, extra) {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify(Object.assign({event: event}, extra || {})),
+    keepalive: true,
   });
+}
+
+function reportNow(event, extra) {
+  // Deliver the event before the completion signal the adapter observes.
+  // Chrome arms get a synchronous XHR; bareweb has no XMLHttpRequest but its
+  // fetch() performs the request synchronously inside the host call.
+  if (typeof XMLHttpRequest === 'undefined') {
+    report(event, extra);
+    return;
+  }
+  try {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/modal-event', false);
+    xhr.setRequestHeader('Content-Type', 'application/json');
+    xhr.send(JSON.stringify(Object.assign({event: event}, extra || {})));
+  } catch (error) {
+    report(event, extra);
+  }
 }
 
 function visibleOptions() {
@@ -354,9 +373,9 @@ list.addEventListener('click', (event) => {
   const option = event.target.closest('[role="option"]');
   if (!option) return;
   const value = option.dataset.value;
+  reportNow('select', {value: value, escapes: escapes});
   selected.textContent = value;
   closeModal();
-  report('select', {value: value, escapes: escapes});
 });
 """
     return _page("Project picker", body, script)
@@ -396,6 +415,7 @@ channel.onmessage = (event) => {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({event: 'status', status: status}),
+    keepalive: true,
   });
 };
 """
@@ -412,6 +432,7 @@ fetch('/api/tab-event', {
   method: 'POST',
   headers: {'Content-Type': 'application/json'},
   body: JSON.stringify({event: 'detail_loaded', opener: !!window.opener, item: 42}),
+  keepalive: true,
 });
 document.getElementById('approve').addEventListener('click', () => {
   localStorage.setItem('bench-approval', '42');
@@ -421,6 +442,7 @@ document.getElementById('approve').addEventListener('click', () => {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({event: 'approve', item: 42}),
+    keepalive: true,
   });
 });
 window.addEventListener('pagehide', () => {
