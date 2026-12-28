@@ -948,7 +948,7 @@ def test_source_manifest_separates_harness_and_application_content(monkeypatch, 
     assert first["harness_digest"] == second["harness_digest"]
     assert first["expected_app_digest"] != second["expected_app_digest"]
     assert first["source_digest"] != second["source_digest"]
-    assert first["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 19
+    assert first["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 20
     assert first["configuration_digest"] == second["configuration_digest"]
     assert any("effective UID" in item and "Known ancestry" in item for item in first["limitations"])
 
@@ -2883,7 +2883,7 @@ def test_sampler_skips_cmdline_for_non_browser_processes():
     result = sampler.result()
     assert calls == []
     assert result["fatal_read_errors"] == 0
-    assert result["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 19
+    assert result["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 20
 
 
 def test_sampler_skips_cmdline_for_helper_and_crashpad():
@@ -3595,7 +3595,7 @@ def test_lane_writes_strict_terminal_metadata(monkeypatch, tmp_path):
     raw = [json.loads(line) for line in output.read_text().splitlines()]
 
     assert raw[0]["expected_observations"] == 4
-    assert raw[-1]["sampler_method_version"] == 19
+    assert raw[-1]["sampler_method_version"] == 20
     assert raw[-1]["expected_observations"] == 4
     assert raw[-1]["observations"] == 4
     assert raw[-1]["valid"] is True
@@ -4245,8 +4245,8 @@ def test_sampler7_end_gone_records_effective_disposition(monkeypatch):
     sampler.record_discovery_end_fences()
 
     result = sampler.result()
-    assert module.SAMPLER_METHOD_VERSION == 19
-    assert result["sampler_method_version"] == 19
+    assert module.SAMPLER_METHOD_VERSION == 20
+    assert result["sampler_method_version"] == 20
     assert result["raw_fatal_read_errors"] == 1
     assert result["fatal_read_errors"] == 0
     assert result["fatal_read_identities"] == []
@@ -6305,6 +6305,50 @@ def test_child_reparent_with_unchanged_identity_is_adopted():
     result = sampler.result()
     assert (20, 2.0) in sampler._known
     assert (20, -1.0) not in sampler._child_identity_unverified
+    assert result["fatal_read_errors"] == 0
+    assert result["cleanup_unverified_processes"] == 0
+
+
+def test_known_child_reparented_before_ppid_read_does_not_latch():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    root.descendants = [child]
+    processes = {10: root, 20: child}
+    sampler = fake_sampler(module, processes)
+
+    sampler.sample()
+    assert (20, 2.0) in sampler._known
+
+    # The intermediate parent exits; the already-admitted child is reparented
+    # to pid 1 before its ppid is read during the next enumeration. The child
+    # is still the identity we already track, so the sample must not latch.
+    child.ppid = lambda: 1
+    sampler.sample()
+
+    result = sampler.result()
+    assert (20, 2.0) in sampler._known
+    assert (20, -1.0) not in sampler._child_identity_unverified
+    assert result["fatal_read_errors"] == 0
+    assert result["unverified_processes"] == 0
+    assert result["cleanup_unverified_processes"] == 0
+
+
+def test_excluded_child_reparented_before_ppid_read_does_not_latch():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(50, 2.0)
+    root.descendants = [child]
+    processes = {10: root, 50: child}
+    sampler = fake_sampler(module, processes)
+    sampler._excluded_identities.add((50, 2.0))
+    child.ppid = lambda: 1
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert (50, 2.0) not in sampler._known
+    assert (50, -1.0) not in sampler._child_identity_unverified
     assert result["fatal_read_errors"] == 0
     assert result["cleanup_unverified_processes"] == 0
 
