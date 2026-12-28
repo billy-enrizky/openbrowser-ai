@@ -26,6 +26,7 @@ from extension_smoke import (
     EXE,
     SEND,
     Target,
+    devtools_port_lines,
     download_chrome,
     end,
     free_port,
@@ -164,11 +165,7 @@ async def check(args: argparse.Namespace, work: Path, results: dict) -> None:
     page = None
     try:
         port_file = profile / "DevToolsActivePort"
-        lines = await until(
-            "Chrome starts",
-            60,
-            lambda: port_file.exists() and (text := port_file.read_text().split()) and len(text) == 2 and text,
-        )
+        lines = await until("Chrome starts", 60, lambda: devtools_port_lines(port_file))
         address = f"127.0.0.1:{lines[0]}"
         root = await Target.open(f"ws://{address}{lines[1]}")
         extension_id = (await root.call("Extensions.loadUnpacked", path=str(args.extension)))["id"]
