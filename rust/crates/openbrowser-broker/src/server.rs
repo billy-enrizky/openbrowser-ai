@@ -89,7 +89,7 @@ pub struct BrokerConfig {
     pub skill_source_root: PathBuf,
     pub skill_target_roots: Vec<PathBuf>,
     pub pairing_ttl_seconds: i64,
-    pub auto_import: bool,
+    pub auto_import: Option<bool>,
     pub tls: Option<TlsServerMaterial>,
 }
 
@@ -609,15 +609,6 @@ pub async fn run_server(
         }),
     );
 
-    // Auto-import on startup if configured (local-only, secret-redacted).
-    {
-        let mut s = state.lock().await;
-        if s.config.auto_import {
-            let redactor = s.redactor.clone();
-            let _ = s.imports.run_import(None, &redactor);
-        }
-    }
-
     if let Some(rf) = ready_file {
         let body = serde_json::to_string(&json!({
             "url": actual_url,
@@ -639,6 +630,7 @@ pub async fn run_server(
             retry_pending_remote_revocations(st).await;
         });
     }
+    tokio::spawn(refresh_imports_regularly(state.clone()));
     tokio::spawn(crate::automations::run_when_due(
         state.clone(),
         terminals.clone(),
@@ -678,6 +670,40 @@ pub async fn run_server(
     }
     let _ = std::fs::remove_file(&runtime_path);
     Ok(())
+}
+
+const IMPORT_EVERY: std::time::Duration = std::time::Duration::from_secs(900);
+
+async fn refresh_imports_regularly(state: Arc<Mutex<BrokerState>>) {
+    loop {
+        if state.lock().await.imports.auto_import() {
+            let _ = refresh_imports(&state, None, false).await;
+        }
+        tokio::time::sleep(IMPORT_EVERY).await;
+    }
+}
+
+/// Updates the list of agent sessions. The files are read while other requests continue.
+async fn refresh_imports(
+    state: &Arc<Mutex<BrokerState>>,
+    only: Option<&[String]>,
+    reimport: bool,
+) -> Result<Value, String> {
+    let (scan, redactor) = {
+        let mut s = state.lock().await;
+        (s.imports.scan(only, reimport), s.redactor.clone())
+    };
+    let scanned = tokio::task::spawn_blocking(move || scan.run(&redactor));
+    let scanned = scanned.await.map_err(|e| e.to_string())?;
+    let mut s = state.lock().await;
+    let result = s.imports.apply(scanned)?;
+    if result["newly_imported"] != 0 || result["changed"] != 0 {
+        let _ = s.emit_event(
+            "imports.completed",
+            json!({"newly_imported": result["newly_imported"], "total": result["total_imported"]}),
+        );
+    }
+    Ok(result)
 }
 
 async fn handle_connection<S>(
@@ -1888,6 +1914,52 @@ struct RunStartSpec {
     worker_id: Option<String>,
     surface: Option<String>,
     provenance: Option<Value>,
+}
+
+/// The agents named in a request, or nothing for all of them. A wrong list must not mean all.
+fn chosen_agents(payload: &Value) -> Result<Option<Vec<String>>, (String, String)> {
+    let Some(list) = payload.get("harnesses") else {
+        return Ok(None);
+    };
+    let ids = serde_json::from_value::<Vec<String>>(list.clone()).unwrap_or_default();
+    if ids.is_empty() {
+        return Err(map_err(
+            "harnesses must be a non-empty list of strings".into(),
+        ));
+    }
+    if let Some(unknown) = ids.iter().find(|id| crate::history::agent(id).is_none()) {
+        return Err(map_err(format!("unknown harness: {unknown}")));
+    }
+    Ok(Some(ids))
+}
+
+fn optional_bool(payload: &Value, key: &str) -> Result<Option<bool>, (String, String)> {
+    match payload.get(key) {
+        None => Ok(None),
+        Some(value) => value
+            .as_bool()
+            .map(Some)
+            .ok_or_else(|| map_err(format!("{key} must be a boolean"))),
+    }
+}
+
+fn required_bool(payload: &Value, key: &str) -> Result<bool, (String, String)> {
+    optional_bool(payload, key)?.ok_or_else(|| map_err(format!("{key} must be a boolean")))
+}
+
+fn page_number(
+    payload: &Value,
+    key: &str,
+    default: usize,
+    allowed: std::ops::RangeInclusive<usize>,
+) -> Result<usize, (String, String)> {
+    let Some(value) = payload.get(key) else {
+        return Ok(default);
+    };
+    let number = value.as_u64().and_then(|n| usize::try_from(n).ok());
+    number
+        .filter(|n| allowed.contains(n))
+        .ok_or_else(|| map_err(format!("{key} is outside the allowed range")))
 }
 
 /// No timeout means no limit, so a value that is not a number must not count as none.
@@ -6226,17 +6298,24 @@ async fn dispatch_rpc(
             }))
         }
         "agent_sessions.open" | "agent_sessions.get" => {
-            let s = state.lock().await;
             let source = payload.get("source").and_then(Value::as_str).unwrap_or("");
             let session_id = payload
                 .get("session_id")
                 .and_then(Value::as_str)
                 .unwrap_or("");
             if !source.is_empty() || !session_id.is_empty() {
-                s.imports
-                    .session_detail(source, session_id)
-                    .map_err(map_err)
+                let (read, redactor) = {
+                    let s = state.lock().await;
+                    let read = s.imports.session_reader(source, session_id);
+                    (read.map_err(map_err)?, s.redactor.clone())
+                };
+                let read = tokio::task::spawn_blocking(move || read(&redactor));
+                let detail = read
+                    .await
+                    .map_err(|e| ("internal_error".into(), e.to_string()))?;
+                detail.map_err(map_err)
             } else {
+                let s = state.lock().await;
                 let thread_id = payload
                     .get("thread_id")
                     .and_then(Value::as_str)
@@ -6271,12 +6350,7 @@ async fn dispatch_rpc(
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string();
-                    let linked_active = s
-                        .imports
-                        .session_thread_id(&source, &session_id)
-                        .map(|thread_id| thread_has_active_run(&s.domain.runs, &thread_id))
-                        .unwrap_or(false);
-                    if linked_active || active_run_references_session(&s.domain.runs, &session_id) {
+                    if active_run_references_session(&s.domain.runs, &session_id) {
                         return Err((
                             "session_has_active_run".into(),
                             "stop the active run before removing this session from the vault"
@@ -7160,63 +7234,43 @@ async fn dispatch_rpc(
             let _ = s.emit_event("skills.installed", res.clone());
             Ok(res)
         }
-        "imports.discover" => Ok(state.lock().await.imports.discover()),
+        "imports.discover" => {
+            let s = state.lock().await;
+            Ok(s.imports.discover(&s.redactor))
+        }
         "imports.status" => Ok(state.lock().await.imports.status()),
         "imports.run" => {
-            let harnesses: Option<Vec<String>> =
-                payload.get("harnesses").and_then(Value::as_array).map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string)
-                        .collect()
-                });
-            let mut s = state.lock().await;
-            let redactor = s.redactor.clone();
-            let res = s
-                .imports
-                .run_import(harnesses.as_deref(), &redactor)
-                .map_err(map_err)?;
-            let _ = s.emit_event(
-                "imports.completed",
-                json!({"newly_imported": res["newly_imported"], "total": res["total_imported"]}),
-            );
-            Ok(res)
+            let only = chosen_agents(&payload)?;
+            let reimport = optional_bool(&payload, "reimport")?.unwrap_or(false);
+            let result = refresh_imports(&state, only.as_deref(), reimport).await;
+            result.map_err(map_err)
         }
         "imports.sessions" => {
-            let s = state.lock().await;
-            Ok(json!({"sessions": s.imports.state.sessions}))
+            let limit = page_number(&payload, "limit", 100, 1..=500)?;
+            let offset = page_number(&payload, "offset", 0, 0..=usize::MAX)?;
+            Ok(state
+                .lock()
+                .await
+                .imports
+                .list_sessions("", None, limit, offset))
         }
         "imports.purge" => {
+            let only = chosen_agents(&payload)?;
             let mut s = state.lock().await;
-            let res = s
-                .imports
-                .purge(payload.get("harness_id").and_then(Value::as_str))
-                .map_err(map_err)?;
+            let res = s.imports.purge(only.as_deref()).map_err(map_err)?;
             let _ = s.emit_event("imports.purged", res.clone());
             Ok(res)
         }
         "imports.auto.set" => {
+            let enabled = required_bool(&payload, "enabled")?;
             let mut s = state.lock().await;
-            s.imports
-                .set_auto(
-                    payload
-                        .get("enabled")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(true),
-                )
-                .map_err(map_err)
+            s.imports.set_auto(enabled).map_err(map_err)
         }
         "imports.harness.set" => {
+            let enabled = required_bool(&payload, "enabled")?;
+            let id = payload["harness_id"].as_str().unwrap_or("");
             let mut s = state.lock().await;
-            s.imports
-                .set_harness_enabled(
-                    payload["harness_id"].as_str().unwrap_or(""),
-                    payload
-                        .get("enabled")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(true),
-                )
-                .map_err(map_err)
+            s.imports.set_harness_enabled(id, enabled).map_err(map_err)
         }
         "sessions.list" => {
             let s = state.lock().await;

@@ -971,3 +971,121 @@ async fn a_typed_command_runs_in_the_shell_of_the_system() {
     assert_eq!(ended["exit_code"], 0, "{ended}");
     assert_eq!(ended["output"].as_str().unwrap().trim(), "one two");
 }
+
+fn save_codex_session(home: &Path, name: &str, question: &str) {
+    let folder = home.join(".codex/sessions/2026");
+    fs::create_dir_all(&folder).unwrap();
+    let meta = json!({"type": "session_meta", "payload": {"id": name, "cwd": "/work/sample"}});
+    let message = json!({"type": "message", "role": "user", "content": question});
+    let message = json!({"type": "response_item", "payload": message});
+    fs::write(
+        folder.join(format!("{name}.jsonl")),
+        format!("{meta}\n{message}\n"),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn import_replies_have_the_fields_the_imports_page_reads() {
+    let home = TempDir::new().unwrap();
+    for number in 1..=3 {
+        save_codex_session(
+            home.path(),
+            &format!("s{number}"),
+            &format!("Question {number}"),
+        );
+    }
+    let mut broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let found = rpc(&mut ws, "imports.discover", json!({})).await;
+    let codex = &found["payload"]["harnesses"][0];
+    assert_eq!(codex["id"], "codex", "{found}");
+    for field in ["installed", "enabled", "suppressed"] {
+        assert!(codex[field].is_boolean(), "{field}: {found}");
+    }
+    assert!(codex["mcp_servers"].is_array() && codex["skills"].is_array());
+
+    let ran = rpc(
+        &mut ws,
+        "imports.run",
+        json!({"harnesses": ["codex"], "reimport": true}),
+    )
+    .await;
+    assert_eq!(ran["payload"]["newly_imported"], 3, "{ran}");
+    assert_eq!(ran["payload"]["error"], Value::Null);
+    let first = rpc(&mut ws, "imports.sessions", json!({"limit": 2})).await["payload"].clone();
+    assert_eq!(first["sessions"].as_array().unwrap().len(), 2, "{first}");
+    assert_eq!(
+        (&first["has_more"], &first["next_offset"]),
+        (&json!(true), &json!(2))
+    );
+    let last = rpc(
+        &mut ws,
+        "imports.sessions",
+        json!({"limit": 2, "offset": 2}),
+    )
+    .await;
+    assert_eq!(last["payload"]["has_more"], false, "{last}");
+    let session = &last["payload"]["sessions"][0];
+    let target = json!({"source": session["source"], "session_id": session["session_id"]});
+    let opened = rpc(&mut ws, "agent_sessions.open", target).await;
+    assert_eq!(
+        opened["payload"]["messages"][0]["content"], session["title"],
+        "{opened}"
+    );
+    assert_eq!(opened["payload"]["has_earlier"], false);
+
+    let purged = rpc(&mut ws, "imports.purge", json!({})).await;
+    assert_eq!(purged["payload"]["deleted"], 3, "{purged}");
+    let set = rpc(&mut ws, "imports.auto.set", json!({"enabled": true})).await;
+    assert_eq!(set["payload"]["auto_import"], true, "{set}");
+    broker.restart().await;
+    let mut ws = pair(&broker).await;
+    let status = rpc(&mut ws, "imports.status", json!({})).await["payload"].clone();
+    assert_eq!(status["sessions_count"], 0, "{status}");
+    let run = &status["last_run"]["sessions"];
+    assert_eq!(run["session_files_truncated"], false, "{status}");
+}
+
+#[tokio::test]
+async fn import_rpc_rejects_invalid_and_empty_payloads() {
+    let home = TempDir::new().unwrap();
+    save_codex_session(home.path(), "s1", "Question");
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    rpc(&mut ws, "imports.run", json!({})).await;
+    for (kind, payload) in [
+        ("imports.run", json!({"harnesses": []})),
+        ("imports.run", json!({"harnesses": null})),
+        ("imports.run", json!({"harnesses": ["unknown"]})),
+        ("imports.run", json!({"reimport": "yes"})),
+        ("imports.purge", json!({"harnesses": []})),
+        ("imports.purge", json!({"harnesses": "codex"})),
+        ("imports.purge", json!(null)),
+        ("imports.sessions", json!({"limit": 0})),
+        ("imports.sessions", json!({"limit": 501})),
+        ("imports.sessions", json!({"offset": -1})),
+        ("imports.auto.set", json!({"enabled": "yes"})),
+        ("imports.auto.set", json!({})),
+        ("imports.harness.set", json!({"harness_id": "codex"})),
+        (
+            "imports.harness.set",
+            json!({"harness_id": "", "enabled": true}),
+        ),
+        (
+            "imports.harness.set",
+            json!({"harness_id": "unknown", "enabled": true}),
+        ),
+    ] {
+        let reply = rpc(&mut ws, kind, payload.clone()).await;
+        assert_eq!(
+            reply["code"], "invalid_request",
+            "{kind} {payload}: {reply}"
+        );
+    }
+    let kept = rpc(&mut ws, "imports.sessions", json!({})).await;
+    assert_eq!(
+        kept["payload"]["total"], 1,
+        "a wrong request removes nothing: {kept}"
+    );
+}

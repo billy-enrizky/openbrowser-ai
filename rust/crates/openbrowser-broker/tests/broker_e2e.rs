@@ -116,15 +116,11 @@ async fn rust_broker_end_to_end_security_and_parity_rpcs() {
     fs::create_dir_all(&codex_sessions).unwrap();
     fs::write(
         codex_sessions.join("rollout-test.jsonl"),
-        "{\"type\":\"message\",\"text\":\"hello sk-1234567890abcdef123456\"}\n",
+        "{\"type\":\"response_item\",\"payload\":{\"role\":\"user\",\"content\":\"hello sk-1234567890abcdef123456\"}}\n",
     )
     .unwrap();
     // Seed a credential file that MUST be skipped
-    fs::write(
-        fake_home.path().join(".codex/auth.json"),
-        "{\"token\":\"secret\"}",
-    )
-    .unwrap();
+    fs::write(codex_sessions.join("auth.jsonl"), "{\"token\":\"secret\"}").unwrap();
     // Seed an outside file + symlink escape that MUST be refused
     let outside = TempDir::new().unwrap();
     let outside_file = outside.path().join("escape.jsonl");
@@ -748,8 +744,8 @@ async fn rust_broker_end_to_end_security_and_parity_rpcs() {
         .iter()
         .any(|s| s["reason"] == "credential_file_excluded"));
     assert!(skipped.iter().any(|s| s["reason"] == "symlink_refused"));
-    let purged = rpc(&mut ws, "imports.purge", json!({"harness_id": "codex"})).await;
-    assert_eq!(purged["payload"]["purged"], 1);
+    let purged = rpc(&mut ws, "imports.purge", json!({"harnesses": ["codex"]})).await;
+    assert_eq!(purged["payload"]["deleted"], 1);
 
     // 12. EX19 Resume token reconnect & rotation
     drop(ws);
