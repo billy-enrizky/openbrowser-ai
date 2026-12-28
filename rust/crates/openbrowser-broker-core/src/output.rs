@@ -41,6 +41,7 @@ impl OutputRedactor {
             line: String::new(),
             text: TextRedactor {
                 redactor,
+                before: String::new(),
                 held: String::new(),
                 shown: 0,
                 in_private_key: false,
@@ -120,6 +121,8 @@ fn take_text(bytes: &mut Vec<u8>) -> String {
 
 struct TextRedactor {
     redactor: Redactor,
+    /// The last two letters before `held`. They tell whether a word starts there.
+    before: String,
     /// Text that may still be the start of a secret.
     held: String,
     /// How many bytes of `held` were already shown.
@@ -147,12 +150,13 @@ impl TextRedactor {
             out += &self.release(header.start);
             out += PRIVATE_KEY_REMOVED;
             self.held.drain(..header.len());
+            self.before.clear();
             self.shown = 0;
             self.in_private_key = true;
         }
         let is_other_header = ends_with_other_header(&self.held);
         let safe = match self.held.len() {
-            0..=MAX_HELD_BYTES => self.redactor.safe_prefix_length(&self.held),
+            0..=MAX_HELD_BYTES => self.redactor.safe_prefix_length(&self.before, &self.held),
             length => length,
         };
         out += &self.release(safe);
@@ -176,7 +180,10 @@ impl TextRedactor {
     /// Removes the first `end` bytes from the held text and returns what was not shown yet.
     fn release(&mut self, end: usize) -> String {
         let text: String = self.held.drain(..end).collect();
-        let clean = self.redactor.redact_text(&text);
+        let clean = self.redactor.redact_text_after(&self.before, &text);
+        self.before += &text;
+        let last_two = self.before.char_indices().rev().nth(1);
+        self.before.drain(..last_two.map_or(0, |(at, _)| at));
         let seen = self.shown.min(end);
         self.shown -= seen;
         let same = clean

@@ -8,9 +8,60 @@ pub const PRIVATE_KEY_REMOVED: &str = "[REDACTED_PRIVATE_KEY]";
 const SECRET_REMOVED: &str = "[REDACTED]";
 
 struct PatternRule {
-    regex: Regex,
+    pattern: Pattern,
     replacement: &'static str,
     extendable: bool,
+}
+
+struct Pattern {
+    regex: Regex,
+    /// True when the text counts only at the start of a word. "task-scheduler-service" holds the
+    /// first letters of a key and is none.
+    starts_word: bool,
+}
+
+impl Pattern {
+    /// Finds every place in `text`. `before` is the end of the text that came earlier.
+    fn find(&self, before: &str, text: &str) -> Vec<Range<usize>> {
+        let mut found = Vec::new();
+        let mut at = 0;
+        while let Some(part) = self.regex.find_at(text, at) {
+            if self.starts_word && !starts_word(before, &text[..part.start()]) {
+                at = part.start() + 1;
+                continue;
+            }
+            found.push(part.range());
+            at = part.end().max(part.start() + 1);
+            if at > text.len() {
+                break;
+            }
+        }
+        found
+    }
+}
+
+/// True when a word can begin after this text. An escaped line end such as `\n` is no letter.
+fn starts_word(before: &str, text: &str) -> bool {
+    let mut earlier = before.chars().chain(text.chars()).rev();
+    match earlier.next() {
+        Some('n' | 'r' | 't') => earlier.next() == Some('\\'),
+        Some(letter) => !letter.is_alphanumeric(),
+        None => true,
+    }
+}
+
+fn anywhere(pattern: &str) -> Pattern {
+    Pattern {
+        regex: Regex::new(pattern).unwrap(),
+        starts_word: false,
+    }
+}
+
+fn word(pattern: &str) -> Pattern {
+    Pattern {
+        starts_word: true,
+        ..anywhere(pattern)
+    }
 }
 
 fn rules() -> &'static [PatternRule] {
@@ -18,63 +69,61 @@ fn rules() -> &'static [PatternRule] {
     RULES.get_or_init(|| {
         vec![
             PatternRule {
-                regex: Regex::new(r"sk-ant-[A-Za-z0-9_\-]{16,}").unwrap(),
+                pattern: word(r"sk-ant-[A-Za-z0-9_\-]{16,}"),
                 replacement: "[REDACTED_API_KEY]",
                 extendable: true,
             },
             PatternRule {
-                regex: Regex::new(r"sk-[A-Za-z0-9_\-]{16,}").unwrap(),
+                pattern: word(r"sk-[A-Za-z0-9_\-]{16,}"),
                 replacement: "[REDACTED_API_KEY]",
                 extendable: true,
             },
             PatternRule {
-                regex: Regex::new(r"dtn_[A-Za-z0-9_\-]{12,}").unwrap(),
+                pattern: anywhere(r"dtn_[A-Za-z0-9_\-]{12,}"),
                 replacement: "[REDACTED_DAYTONA_KEY]",
                 extendable: true,
             },
             PatternRule {
-                regex: Regex::new(r"ghp_[A-Za-z0-9]{20,}").unwrap(),
+                pattern: anywhere(r"ghp_[A-Za-z0-9]{20,}"),
                 replacement: "[REDACTED_GH_TOKEN]",
                 extendable: true,
             },
             PatternRule {
-                regex: Regex::new(r"github_pat_[A-Za-z0-9_]{20,}").unwrap(),
+                pattern: anywhere(r"github_pat_[A-Za-z0-9_]{20,}"),
                 replacement: "[REDACTED_GH_TOKEN]",
                 extendable: true,
             },
             PatternRule {
-                regex: Regex::new(r"xox[baprs]-[A-Za-z0-9\-]{10,}").unwrap(),
+                pattern: anywhere(r"xox[baprs]-[A-Za-z0-9\-]{10,}"),
                 replacement: "[REDACTED_SLACK_TOKEN]",
                 extendable: true,
             },
             PatternRule {
-                regex: Regex::new(r"AIza[A-Za-z0-9_\-]{20,}").unwrap(),
+                pattern: anywhere(r"AIza[A-Za-z0-9_\-]{20,}"),
                 replacement: "[REDACTED_GOOGLE_KEY]",
                 extendable: true,
             },
             PatternRule {
-                regex: Regex::new(r"AKIA[0-9A-Z]{16}").unwrap(),
+                pattern: anywhere(r"AKIA[0-9A-Z]{16}"),
                 replacement: "[REDACTED_AWS_KEY]",
                 extendable: false,
             },
             PatternRule {
-                regex: Regex::new(r"Bearer\s+[A-Za-z0-9_\-\.=]{16,}").unwrap(),
+                pattern: anywhere(r"Bearer\s+[A-Za-z0-9_\-\.=]{16,}"),
                 replacement: "Bearer [REDACTED]",
                 extendable: true,
             },
             PatternRule {
-                regex: Regex::new(
+                pattern: anywhere(
                     r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}",
-                )
-                .unwrap(),
+                ),
                 replacement: "[REDACTED_JWT]",
                 extendable: true,
             },
             PatternRule {
-                regex: Regex::new(
+                pattern: anywhere(
                     r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
-                )
-                .unwrap(),
+                ),
                 replacement: PRIVATE_KEY_REMOVED,
                 extendable: false,
             },
@@ -88,11 +137,10 @@ fn incomplete_private_key() -> &'static Regex {
 }
 
 /// Ends of a text that become a key when the right letters follow.
-fn unfinished_keys() -> &'static [Regex] {
-    static UNFINISHED: OnceLock<Vec<Regex>> = OnceLock::new();
+fn unfinished_keys() -> &'static [Pattern] {
+    static UNFINISHED: OnceLock<Vec<Pattern>> = OnceLock::new();
     UNFINISHED.get_or_init(|| {
-        [
-            r"(?:s|sk|sk-[A-Za-z0-9_\-]{0,15})$",
+        let others = [
             r"(?:d|dt|dtn|dtn_[A-Za-z0-9_\-]{0,11})$",
             r"(?:g|gh|ghp|ghp_[A-Za-z0-9]{0,19})$",
             r"(?:g|gi|git|gith|githu|github|github_|github_p|github_pa|github_pat|github_pat_[A-Za-z0-9_]{0,19})$",
@@ -102,11 +150,23 @@ fn unfinished_keys() -> &'static [Regex] {
             r"(?:B|Be|Bea|Bear|Beare|Bearer|Bearer\s+[A-Za-z0-9_\-\.=]{0,15})$",
             r"(?:e|ey|eyJ[A-Za-z0-9_\-\.]*)$",
             r"(?:-{1,5}|-----B(?:E(?:G(?:I)?)?)?|-----BEGIN(?: [A-Z ]*-{0,4})?)$",
-        ]
-        .iter()
-        .map(|pattern| Regex::new(pattern).unwrap())
-        .collect()
+            // The first half of an escaped line end.
+            r"\\$",
+        ];
+        let mut all = vec![word(r"(?:s|sk|sk-[A-Za-z0-9_\-]{0,15})$")];
+        all.extend(others.map(anywhere));
+        all
     })
+}
+
+/// Fields that say where something is. A changed folder or id points to another thing or to
+/// nothing, so these fields lose only secrets that are known, never text that looks like one.
+fn names_a_place(field: &str) -> bool {
+    const PLACES: [&str; 9] = [
+        "id", "path", "root", "cwd", "project", "worktree", "branch", "slug", "folder",
+    ];
+    let ends = ["_id", "_path", "_root", "_cwd", "_branch", "_slug"];
+    PLACES.contains(&field) || ends.iter().any(|end| field.ends_with(end))
 }
 
 /// A part of a text that is removed.
@@ -137,18 +197,31 @@ impl Redactor {
     }
 
     pub fn redact_text(&self, input: &str) -> String {
+        self.redact_text_after("", input)
+    }
+
+    /// Cleans a piece of a longer text. `before` is the end of the text that came earlier.
+    pub fn redact_text_after(&self, before: &str, input: &str) -> String {
+        let mut out = self.redact_known(input);
+        for rule in rules() {
+            for range in rule.pattern.find(before, &out).into_iter().rev() {
+                out.replace_range(range, rule.replacement);
+            }
+        }
+        incomplete_private_key()
+            .replace_all(&out, PRIVATE_KEY_REMOVED)
+            .into_owned()
+    }
+
+    /// Removes only the secrets that were given to this redactor.
+    fn redact_known(&self, input: &str) -> String {
         let mut out = input.to_string();
         for secret in self.longest_first() {
             if out.contains(secret.as_str()) {
                 out = out.replace(secret.as_str(), SECRET_REMOVED);
             }
         }
-        for rule in rules() {
-            out = rule.regex.replace_all(&out, rule.replacement).into_owned();
-        }
-        incomplete_private_key()
-            .replace_all(&out, PRIVATE_KEY_REMOVED)
-            .into_owned()
+        out
     }
 
     pub fn redact_value(&self, value: &Value) -> Value {
@@ -160,7 +233,13 @@ impl Redactor {
             Value::Object(map) => {
                 let mut next = Map::with_capacity(map.len());
                 for (k, v) in map {
-                    next.insert(k.clone(), self.redact_value(v));
+                    let clean = match v {
+                        Value::String(text) if names_a_place(k) => {
+                            Value::String(self.redact_known(text))
+                        }
+                        other => self.redact_value(other),
+                    };
+                    next.insert(k.clone(), clean);
                 }
                 Value::Object(next)
             }
@@ -170,7 +249,7 @@ impl Redactor {
 
     /// Returns how much of the start of `value` can be cleaned now. The rest may still become a
     /// secret when more text follows. A complete secret is never cut in two.
-    pub fn safe_prefix_length(&self, value: &str) -> usize {
+    pub fn safe_prefix_length(&self, before: &str, value: &str) -> usize {
         let unfinished = |secret: &&String| !value.ends_with(secret.as_str());
         let unfinished_secret = self.secrets.iter().filter(unfinished).filter_map(|secret| {
             let sizes = (1..secret.len().min(value.len() + 1)).rev();
@@ -181,11 +260,11 @@ impl Redactor {
         });
         let unfinished_key = unfinished_keys()
             .iter()
-            .filter_map(|pattern| pattern.find(value).map(|found| found.start()));
+            .filter_map(|pattern| pattern.find(before, value).first().map(|part| part.start));
         let private_key = self
             .unfinished_private_key(value)
             .map(|header| header.start);
-        let mut removed = self.removed(value);
+        let mut removed = self.removed(before, value);
         let growing = removed
             .iter()
             .filter(|part| part.can_grow && part.range.end == value.len())
@@ -222,7 +301,7 @@ impl Redactor {
     }
 
     /// Lists the parts that `redact_text` removes, as places in `value`.
-    fn removed(&self, value: &str) -> Vec<Removed> {
+    fn removed(&self, before: &str, value: &str) -> Vec<Removed> {
         let mut text = value.to_string();
         // The place in `value` of every byte of `text`.
         let mut places: Vec<usize> = (0..=value.len()).collect();
@@ -244,8 +323,7 @@ impl Redactor {
             remove(found, &mut text, SECRET_REMOVED, false);
         }
         for rule in rules() {
-            let found = rule.regex.find_iter(&text).map(|part| part.range());
-            let found = found.collect();
+            let found = rule.pattern.find(before, &text);
             remove(found, &mut text, rule.replacement, rule.extendable);
         }
         all
@@ -280,6 +358,7 @@ impl Redactor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn redacts_opaque_and_pattern_secrets() {
@@ -297,15 +376,17 @@ mod tests {
 
     fn stream(redactor: &Redactor, chunks: &[&str]) -> String {
         let mut buffer = String::new();
+        let mut before = String::new();
         let mut output = String::new();
         for chunk in chunks {
             buffer += chunk;
             let safe: String = buffer
-                .drain(..redactor.safe_prefix_length(&buffer))
+                .drain(..redactor.safe_prefix_length(&before, &buffer))
                 .collect();
-            output += &redactor.redact_text(&safe);
+            output += &redactor.redact_text_after(&before, &safe);
+            before += &safe;
         }
-        output + &redactor.redact_text(&buffer)
+        output + &redactor.redact_text_after(&before, &buffer)
     }
 
     #[test]
@@ -353,12 +434,61 @@ mod tests {
         }
     }
 
+    const ORDINARY: [&str; 5] = [
+        "task-scheduler-service",
+        "desk-booking-application",
+        "disk-utilization-percent",
+        "/Users/ana/Projects/desk-booking-application/src/main.rs",
+        "risk-assessment-template and mask-generator-library",
+    ];
+
+    #[test]
+    fn a_word_that_only_contains_the_start_of_a_key_is_kept() {
+        let redactor = Redactor::new();
+        for text in ORDINARY {
+            assert_eq!(redactor.redact_text(text), text);
+        }
+        for text in [
+            "sk-abcdefghijklmnop1234",
+            "key=sk-abcdefghijklmnop1234",
+            "KEY_sk-abcdefghijklmnop1234",
+            r"line\nsk-abcdefghijklmnop1234",
+            "task-sk-abcdefghijklmnop1234",
+        ] {
+            let clean = redactor.redact_text(text);
+            assert!(clean.ends_with("[REDACTED_API_KEY]"), "{clean}");
+        }
+    }
+
+    #[test]
+    fn folders_and_ids_keep_their_exact_text() {
+        let mut redactor = Redactor::new();
+        redactor.add_secret("known-secret-value");
+        let folder = "/Users/ana/sk-learn-tutorial-project";
+        let answer = json!({
+            "path": folder,
+            "project": folder,
+            "worktree": folder,
+            "branch": "sk-learn-tutorial-branch",
+            "thread_id": "sk-1234567890abcdefghij",
+            "content": "sk-1234567890abcdefghij",
+            "root": "/tmp/known-secret-value",
+        });
+        let clean = redactor.redact_value(&json!([{"items": [answer]}]));
+        let clean = &clean[0]["items"][0];
+        for name in ["path", "project", "worktree", "branch", "thread_id"] {
+            assert_eq!(clean[name], answer[name], "{name}");
+        }
+        assert_eq!(clean["content"], "[REDACTED_API_KEY]");
+        assert_eq!(clean["root"], "/tmp/[REDACTED]");
+    }
+
     #[test]
     fn streaming_prefix_holds_partial_secret() {
         let mut r = Redactor::new();
         r.add_secret("supersecretvalue");
         let chunk = "hello supersec";
-        let cut = r.safe_prefix_length(chunk);
+        let cut = r.safe_prefix_length("", chunk);
         assert_eq!(&chunk[..cut], "hello ");
     }
 }
