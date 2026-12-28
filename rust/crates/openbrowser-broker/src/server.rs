@@ -41,7 +41,7 @@ use openbrowser_broker_core::remote_policy::{
 };
 use openbrowser_broker_core::shell_env::{ShellEnvLoader, ShellEnvSnapshot};
 use openbrowser_broker_core::stream_parser::{
-    bounded_json_text, json_char_bytes, json_string_bytes, normalise_subagent_status,
+    bounded_json_text, json_char_bytes, json_string_bytes, normalise_subagent_status, tail_chars,
     truncate_chars, ErrorText, HarnessStreamParser, MAX_RUN_ASSISTANT_BYTES,
     MAX_RUN_ASSISTANT_CHARS, MAX_RUN_ASSISTANT_JSON_BYTES, MAX_RUN_SUBAGENTS,
     MAX_RUN_SUBAGENTS_JSON_BYTES, MAX_RUN_SUBAGENT_STEPS_JSON_BYTES, MAX_RUN_TOOLS,
@@ -117,6 +117,9 @@ struct RemotePeerConnection {
 }
 
 type SharedState = Arc<Mutex<BrokerState>>;
+/// How many runs are remembered. Their answers stay in their threads.
+const MAX_RUNS: usize = 200;
+const MAX_LISTED_TOOLS_BYTES: usize = 512 * 1024;
 /// How much output of one command is sent while it runs.
 const MAX_LIVE_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 
@@ -309,6 +312,11 @@ impl BrokerState {
         }
         if reconciled_worker_runs > 0 || !domain.orchestrators.is_empty() {
             let _ = threads.save();
+        }
+
+        let interrupted = fail_interrupted_runs(&mut domain, &mut threads, &terminals, &mut events);
+        if let Err(reason) = interrupted {
+            eprintln!("interrupted agent runs were not all recorded: {reason}");
         }
 
         let pairing_ttl_ms = config.pairing_ttl_seconds.clamp(30, 900) * 1000;
@@ -1786,6 +1794,122 @@ fn run_record_active(run: &Value) -> bool {
         || matches!(state, "planning" | "launching" | "running" | "stopping")
 }
 
+/// Lists runs, newest first, without their texts. `run.get` returns a whole run. The tools of the
+/// newest runs are included while they fit in one message.
+fn list_runs(
+    runs: &BTreeMap<String, Value>,
+    thread_id: Option<&str>,
+    offset: usize,
+    limit: usize,
+) -> Value {
+    let mut found: Vec<&Value> = runs
+        .values()
+        .filter(|run| thread_id.is_none_or(|id| run["thread_id"] == id))
+        .collect();
+    found.sort_by_key(|run| std::cmp::Reverse(run["created_at_ms"].as_i64().unwrap_or(0)));
+    let mut room = MAX_LISTED_TOOLS_BYTES;
+    let page: Vec<Value> = found
+        .iter()
+        .skip(offset)
+        .take(limit)
+        .map(|run| {
+            let mut summary = (*run).clone();
+            if let Some(fields) = summary.as_object_mut() {
+                for long in ["assistant_text", "raw_output", "subagents", "provenance"] {
+                    fields.remove(long);
+                }
+                let size = json_bytes(&run["tools"]);
+                match room.checked_sub(size) {
+                    Some(left) => room = left,
+                    None => _ = fields.remove("tools"),
+                }
+            }
+            summary
+        })
+        .collect();
+    let next = offset.min(found.len()) + page.len();
+    json!({"runs": page, "next_offset": next, "has_more": next < found.len()})
+}
+
+/// Keeps every active run and the newest ended ones.
+fn forget_old_runs(runs: &mut BTreeMap<String, Value>) {
+    let mut ended: Vec<(i64, String)> = runs
+        .iter()
+        .filter(|(_, run)| !run_record_active(run))
+        .map(|(id, run)| (run["created_at_ms"].as_i64().unwrap_or(0), id.clone()))
+        .collect();
+    ended.sort();
+    let excess = runs.len().saturating_sub(MAX_RUNS).min(ended.len());
+    for (_, id) in ended.drain(..excess) {
+        runs.remove(&id);
+    }
+}
+
+/// Marks runs that were active when the broker stopped, and frees their threads.
+fn fail_interrupted_runs(
+    domain: &mut ParityDomainStore,
+    threads: &mut ThreadAndQueueStore,
+    terminals: &TerminalManager,
+    events: &mut EventStore,
+) -> Result<(), String> {
+    let active = domain.runs.iter().filter(|(_, run)| run_record_active(run));
+    let active: Vec<String> = active.map(|(id, _)| id.clone()).collect();
+    if active.is_empty() {
+        return Ok(());
+    }
+    for id in &active {
+        let prior = domain.runs[id].clone();
+        let terminal = prior["terminal_id"].as_str();
+        let terminal = terminal.and_then(|id| terminals.records.get(id));
+        let mut run = finalize_run_record(&prior, terminal, "failed");
+        run["error"] = json!("OpenBrowser was restarted while this agent was working.");
+        if terminal.is_none() {
+            run["receipt"] = not_started_receipt("OpenBrowser was restarted");
+        }
+        let thread = prior["thread_id"].as_str();
+        if let Some(thread) = thread.and_then(|id| threads.threads.get_mut(id)) {
+            if thread.status == "working" {
+                thread.status = "active".into();
+                thread.updated_at_ms = now_ms();
+            }
+        }
+        domain.runs.insert(id.clone(), run);
+    }
+    threads.save()?;
+    domain.save_runs()?;
+    for id in &active {
+        events.append("run.failed", domain.runs[id].clone())?;
+    }
+    Ok(())
+}
+
+/// The receipt of a run whose program never ran.
+fn not_started_receipt(reason: &str) -> Value {
+    json!({
+        "terminal_status": "not_started",
+        "process_tree_gone": true,
+        "process_group_alive": false,
+        "leader_alive": false,
+        "exit_code": null,
+        "error": reason,
+    })
+}
+
+/// Waits until the end of a stopped program is recorded, so the reply holds its last words.
+async fn run_after_stop(state: &Arc<Mutex<BrokerState>>, run_id: &str) -> Option<Value> {
+    for _ in 0..500 {
+        {
+            let s = state.lock().await;
+            let run = s.domain.runs.get(run_id)?;
+            if !run_record_active(run) {
+                return Some(run.clone());
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    None
+}
+
 fn thread_has_active_run(runs: &BTreeMap<String, Value>, thread_id: &str) -> bool {
     runs.values().any(|run| {
         run.get("thread_id").and_then(Value::as_str) == Some(thread_id) && run_record_active(run)
@@ -2002,6 +2126,27 @@ fn required_bool(payload: &Value, key: &str) -> Result<bool, (String, String)> {
     optional_bool(payload, key)?.ok_or_else(|| map_err(format!("{key} must be a boolean")))
 }
 
+/// An unknown value must not be ignored: the agent would then work with another setting than the
+/// one that was asked for.
+fn optional_text(payload: &Value, key: &str) -> Result<Option<String>, (String, String)> {
+    match payload.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) if !text.trim().is_empty() => Ok(Some(text.clone())),
+        Some(_) => Err(map_err(format!("{key} must be a non-empty text"))),
+    }
+}
+
+/// The folder an agent was asked to work in.
+fn requested_folder(payload: &Value) -> Result<Option<String>, (String, String)> {
+    let folder = optional_text(payload, "cwd")?;
+    match folder {
+        Some(path) if !Path::new(&path).is_dir() => {
+            Err(map_err(format!("cwd must be an existing folder: {path}")))
+        }
+        folder => Ok(folder),
+    }
+}
+
 fn page_number(
     payload: &Value,
     key: &str,
@@ -2048,7 +2193,7 @@ fn thread_payload(
     Ok(out)
 }
 
-fn json_bytes(value: &Value) -> usize {
+fn json_bytes<T: serde::Serialize + ?Sized>(value: &T) -> usize {
     serde_json::to_vec(value)
         .map(|bytes| bytes.len())
         .unwrap_or(usize::MAX)
@@ -2213,11 +2358,11 @@ fn apply_tool_event(run: &mut Value, item: &Value, now: i64) -> Value {
     if !replaced {
         tools.push(entry.clone());
     }
-    while tools.len() > 1 && json_bytes(&Value::Array(tools.clone())) > MAX_RUN_TOOLS_JSON_BYTES {
+    while tools.len() > 1 && json_bytes(&tools) > MAX_RUN_TOOLS_JSON_BYTES {
         tools.remove(0);
         run["tools_truncated"] = json!(true);
     }
-    if json_bytes(&Value::Array(tools.clone())) > MAX_RUN_TOOLS_JSON_BYTES {
+    if json_bytes(&tools) > MAX_RUN_TOOLS_JSON_BYTES {
         let summary = entry
             .get("summary")
             .and_then(Value::as_str)
@@ -2237,7 +2382,7 @@ fn apply_tool_event(run: &mut Value, item: &Value, now: i64) -> Value {
 }
 
 fn subagents_json_bytes(subagents: &[Value]) -> usize {
-    json_bytes(&Value::Array(subagents.to_vec()))
+    json_bytes(subagents)
 }
 
 fn merge_subagent(run: &mut Value, item: &Value, now: i64) -> Option<Value> {
@@ -2825,6 +2970,7 @@ fn apply_parser_events(
                     }
                 }
             }
+            "recovered" => run["error"] = Value::Null,
             "error" => {
                 let message = truncate_chars(
                     item.get("message")
@@ -2902,7 +3048,7 @@ fn finalize_run_record(
         out["pgid"] = json!(t.pgid);
         out["exit_code"] = json!(t.exit_code);
         out["timed_out"] = json!(was_timed_out || t.timed_out);
-        out["raw_output"] = json!(t.output.chars().take(65_536).collect::<String>());
+        out["raw_output"] = json!(tail_chars(&t.output, 65_536));
         out["receipt"] = json!({
             "terminal_id": t.terminal_id,
             "terminal_status": t.status,
@@ -3159,6 +3305,7 @@ fn spawn_thread_run(
                 "worker_id": worker_id.clone(),
             });
             s.domain.runs.insert(run_id.clone(), run_rec.clone());
+            forget_old_runs(&mut s.domain.runs);
             let redactor = s.redactor.clone();
             let metadata = json!({
                 "run_id": run_id,
@@ -3260,8 +3407,12 @@ fn spawn_thread_run(
                         last_checkpoint_ms = now;
                         let _ = s.domain.save_runs();
                     }
+                    let mut lost = false;
                     for (event_type, payload) in outgoing {
-                        let _ = s.emit_event(&event_type, payload);
+                        lost |= s.emit_event(&event_type, payload).is_err();
+                    }
+                    if let Some(run) = s.domain.runs.get_mut(&r_w).filter(|_| lost) {
+                        run["error"] = json!("The activity journal could not record this run.");
                     }
                     drop(s);
                     pending_w.fetch_sub(1, Ordering::SeqCst);
@@ -3351,9 +3502,14 @@ fn spawn_thread_run(
                     } else {
                         None
                     };
-                    let status = if stop_path {
+                    if prior["run_id"].is_string() && !run_record_active(&prior) {
+                        let _ = s.emit_event("terminal.exited", json!(rec));
+                        return;
+                    }
+                    // Agents can report an error and still end with exit code 0.
+                    let mut status = if stop_path {
                         "stopped"
-                    } else if rec.exit_code == Some(0) {
+                    } else if rec.exit_code == Some(0) && prior["error"].is_null() {
                         "completed"
                     } else {
                         "failed"
@@ -3390,8 +3546,9 @@ fn spawn_thread_run(
                             "effort_id": prior.get("effort_id").cloned().unwrap_or(Value::Null),
                             "permission_mode": prior.get("permission_mode").cloned().unwrap_or(Value::Null),
                             "status": status,
+                            "partial": status == "stopped",
                         });
-                        if let Ok(msg) = s.threads.append_message(
+                        match s.threads.append_message(
                             &t2,
                             "assistant",
                             if side_run { "side" } else { "chat" },
@@ -3399,13 +3556,26 @@ fn spawn_thread_run(
                             metadata,
                             &redactor,
                         ) {
-                            if let Some(obj) = final_rec.as_object_mut() {
-                                obj.insert("assistant_message_id".into(), json!(msg.message_id));
+                            Ok(msg) => {
+                                if let Some(obj) = final_rec.as_object_mut() {
+                                    obj.insert(
+                                        "assistant_message_id".into(),
+                                        json!(msg.message_id),
+                                    );
+                                }
+                                let _ = s.emit_event(
+                                    "thread.message",
+                                    json!({"thread_id": t2, "message": msg}),
+                                );
                             }
-                            let _ = s.emit_event(
-                                "thread.message",
-                                json!({"thread_id": t2, "message": msg}),
-                            );
+                            Err(reason) => {
+                                if status == "completed" {
+                                    status = "failed";
+                                }
+                                final_rec["status"] = json!(status);
+                                final_rec["error"] =
+                                    json!(format!("the answer could not be saved: {reason}"));
+                            }
                         }
                     }
                     if !side_run {
@@ -3543,7 +3713,14 @@ fn spawn_thread_run(
                 Format::Text
             },
         };
-        match TerminalManager::start(terminals, launch, on_output, on_exit).await {
+        let started = TerminalManager::start(terminals.clone(), launch, on_output, on_exit).await;
+        if let Ok(term) = &started {
+            let run = state.lock().await.domain.runs.get(&run_id).cloned();
+            if run.is_none_or(|run| run["status"] == "stopping" || !run_record_active(&run)) {
+                let _ = TerminalManager::stop(&terminals, &term.terminal_id).await;
+            }
+        }
+        match started {
             Ok(term) => {
                 let mut s = state.lock().await;
                 let mut started_rec = Value::Null;
@@ -3623,6 +3800,7 @@ fn spawn_thread_run(
                 if let Some(rec) = s.domain.runs.get_mut(&run_id) {
                     rec["status"] = json!("failed");
                     rec["error"] = json!(err);
+                    rec["receipt"] = not_started_receipt(&err);
                     rec["finished_at_ms"] = json!(now);
                     rec["updated_at_ms"] = json!(now);
                 }
@@ -4550,7 +4728,7 @@ async fn browser_action(
     method: &str,
     payload: Value,
 ) -> Result<Value, (String, String)> {
-    let mut audit = json!({"method": method});
+    let mut audit = json!({"method": method.strip_prefix("tab.").unwrap_or(method)});
     for key in ["tab_id", "window_id"] {
         if let Some(value) = payload.get(key) {
             audit[key] = value.clone();
@@ -5507,30 +5685,12 @@ async fn dispatch_rpc(
                 RunStartSpec {
                     thread_id: payload["thread_id"].as_str().unwrap_or("").to_string(),
                     prompt: payload["prompt"].as_str().unwrap_or("").to_string(),
-                    harness_id: payload
-                        .get("harness_id")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    profile_id: payload
-                        .get("profile_id")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    model_id: payload
-                        .get("model_id")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    effort_id: payload
-                        .get("effort_id")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    permission_mode: payload
-                        .get("permission_mode")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    cwd: payload
-                        .get("cwd")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
+                    harness_id: optional_text(&payload, "harness_id")?,
+                    profile_id: optional_text(&payload, "profile_id")?,
+                    model_id: optional_text(&payload, "model_id")?,
+                    effort_id: optional_text(&payload, "effort_id")?,
+                    permission_mode: optional_text(&payload, "permission_mode")?,
+                    cwd: requested_folder(&payload)?,
                     timeout_seconds: requested_timeout(&payload)?,
                     client_id: Some(client_id.to_string()),
                     queued_queue_id: None,
@@ -5620,6 +5780,14 @@ async fn dispatch_rpc(
             if !stop_requests.is_empty() {
                 let _ = stop_orchestrator_targets(&state, &terminals, stop_requests).await;
             }
+            if let Some(Ok(rec)) = &stop_result {
+                let ended = run_after_stop(&state, &run_id).await;
+                let mut s = state.lock().await;
+                let _ = s.emit_event("terminal.stopped", json!(rec));
+                if let Some(run) = ended {
+                    return Ok(run);
+                }
+            }
             let mut s = state.lock().await;
             let prior = s
                 .domain
@@ -5638,14 +5806,9 @@ async fn dispatch_rpc(
                 _ => None,
             };
             let mut final_rec = finalize_run_record(&prior, terminal_snapshot, "stopped");
-            if let Some(Err(err)) = &stop_result {
-                final_rec["error"] = json!(err);
-                final_rec["receipt"] = json!({
-                    "process_tree_gone": false,
-                    "process_group_alive": Value::Null,
-                    "leader_alive": Value::Null,
-                    "error": err,
-                });
+            if !matches!(stop_result, Some(Ok(_))) {
+                // The program is not started yet. It is ended as soon as it is attached.
+                final_rec["receipt"] = not_started_receipt("stopped before the agent started");
             }
             let assistant_text = prior
                 .get("assistant_text")
@@ -5665,6 +5828,7 @@ async fn dispatch_rpc(
                     "effort_id": prior.get("effort_id").cloned().unwrap_or(Value::Null),
                     "permission_mode": prior.get("permission_mode").cloned().unwrap_or(Value::Null),
                     "status": "stopped",
+                    "partial": true,
                 });
                 if let Some(tid) = tid_opt.as_deref() {
                     if let Ok(msg) = s.threads.append_message(
@@ -5694,12 +5858,6 @@ async fn dispatch_rpc(
             s.domain.runs.insert(run_id.clone(), final_rec.clone());
             let _ = s.threads.save();
             let _ = s.domain.save_runs();
-            if let Some(Ok(rec)) = &stop_result {
-                let _ = s.emit_event(
-                    "terminal.stopped",
-                    serde_json::to_value(rec).unwrap_or(Value::Null),
-                );
-            }
             let _ = s.emit_event("run.stopped", final_rec.clone());
             Ok(final_rec)
         }
@@ -5714,34 +5872,16 @@ async fn dispatch_rpc(
                 .ok_or_else(|| ("invalid_request".into(), "unknown run_id".into()))
         }
         "run.list" => {
+            let thread_id = optional_text(&payload, "thread_id")?;
+            let limit = page_number(&payload, "limit", 200, 1..=500)?;
+            let offset = page_number(&payload, "offset", 0, 0..=usize::MAX)?;
             let s = state.lock().await;
-            let thread_id = payload.get("thread_id").and_then(Value::as_str);
-            let limit = payload
-                .get("limit")
-                .and_then(Value::as_u64)
-                .unwrap_or(200)
-                .clamp(1, 500) as usize;
-            let mut runs: Vec<Value> = s
-                .domain
-                .runs
-                .values()
-                .filter(|run| {
-                    thread_id
-                        .map(|tid| run.get("thread_id").and_then(Value::as_str) == Some(tid))
-                        .unwrap_or(true)
-                })
-                .cloned()
-                .collect();
-            runs.sort_by_key(|run| {
-                std::cmp::Reverse(
-                    run.get("started_at_ms")
-                        .and_then(Value::as_i64)
-                        .or_else(|| run.get("created_at_ms").and_then(Value::as_i64))
-                        .unwrap_or(0),
-                )
-            });
-            runs.truncate(limit);
-            Ok(json!({"runs": runs}))
+            Ok(list_runs(
+                &s.domain.runs,
+                thread_id.as_deref(),
+                offset,
+                limit,
+            ))
         }
 
         // --- Projects, Environment, Source Sheet, Worktrees, Git Writes, Checks, Ports, Editor, Notes, Snapshots ---
@@ -7769,6 +7909,10 @@ async fn dispatch_rpc(
         )),
     }
 }
+
+#[cfg(test)]
+#[path = "run_tests.rs"]
+mod run_tests;
 
 #[cfg(test)]
 mod subagent_step_tests {

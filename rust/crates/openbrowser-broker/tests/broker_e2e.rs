@@ -2968,9 +2968,10 @@ printf '{"type":"turn.completed","usage":{"input_tokens":3,"output_tokens":2}}\n
     let done = wait_for_run_status(&mut ws, &run_id, &["completed"], 8_000).await;
     assert_eq!(done["provenance"], provenance, "{done}");
     let listed = rpc(&mut ws, "run.list", json!({"thread_id": tid})).await;
-    assert_eq!(
-        listed["payload"]["runs"][0]["provenance"], provenance,
-        "{listed}"
+    assert_eq!(listed["payload"]["runs"][0]["run_id"], done["run_id"]);
+    assert!(
+        listed["payload"]["runs"][0]["provenance"].is_null(),
+        "the list is short, run.get has the whole run: {listed}"
     );
 
     let mut too_many_keys = serde_json::Map::new();

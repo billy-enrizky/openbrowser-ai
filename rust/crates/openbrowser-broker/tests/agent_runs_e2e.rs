@@ -1,0 +1,631 @@
+//! Agent runs from the first request to the last record. These run on macOS, Linux and Windows.
+
+mod support;
+
+use futures_util::StreamExt;
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use support::*;
+use tempfile::TempDir;
+use tungstenite::Message;
+
+const TOKEN: &str = "sk-abcdefghijklmnop1234";
+
+/// A home folder with a `codex` that plays a script.
+struct Home {
+    dir: TempDir,
+}
+
+impl Home {
+    fn new(script: &[Value]) -> Self {
+        let home = Self {
+            dir: TempDir::new().unwrap(),
+        };
+        let bin = home.bin();
+        fs::create_dir_all(&bin).unwrap();
+        fs::copy(
+            stand_in_agent(),
+            bin.join(if cfg!(windows) { "agent.exe" } else { "agent" }),
+        )
+        .unwrap();
+        if cfg!(windows) {
+            let codex = "@\"%~dp0agent.exe\" --echo-stdin \"%~dp0prompt.txt\" --echo-env \"%~dp0env.json\" --play \"%~dp0script.txt\" -- %*\r\n";
+            fs::write(bin.join("codex.cmd"), codex).unwrap();
+        } else {
+            let codex = "#!/bin/sh\nhere=$(dirname \"$0\")\n\
+                exec \"$here/agent\" --echo-args \"$here/args.json\" --echo-env \"$here/env.json\" --play \"$here/script.txt\" -- \"$@\"\n";
+            fs::write(bin.join("codex"), codex).unwrap();
+            let status = std::process::Command::new("chmod")
+                .arg("+x")
+                .arg(bin.join("codex"))
+                .status();
+            assert!(status.unwrap().success());
+        }
+        home.play(script);
+        home
+    }
+
+    fn play(&self, script: &[Value]) {
+        let lines: Vec<String> = script
+            .iter()
+            .map(|line| {
+                line.as_str()
+                    .map_or_else(|| line.to_string(), str::to_string)
+            })
+            .collect();
+        fs::write(self.bin().join("script.txt"), lines.join("\n")).unwrap();
+    }
+
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    fn bin(&self) -> PathBuf {
+        self.path().join(".local").join("bin")
+    }
+
+    async fn until_file(&self, name: &str) {
+        let path = self.bin().join(name);
+        wait_until(20, name, async || path.exists().then_some(())).await;
+    }
+}
+
+fn says(text: &str) -> Value {
+    json!({"type": "item.completed", "item": {"id": format!("m{}", text.len()), "type": "agent_message", "text": text}})
+}
+
+async fn ok(ws: &mut Ws, method: &str, payload: Value) -> Value {
+    let reply = rpc(ws, method, payload).await;
+    assert_eq!(reply["type"], format!("{method}.ok"), "{reply}");
+    reply["payload"].clone()
+}
+
+async fn new_thread(ws: &mut Ws) -> Value {
+    ok(ws, "thread.create", json!({"title": "Run"})).await["thread_id"].clone()
+}
+
+/// The request that the thread page sends for a prompt.
+async fn request(ws: &mut Ws, thread_id: &Value, prompt: &str) -> Value {
+    let caps = ok(ws, "capabilities.get", json!({})).await;
+    let harnesses = caps["harnesses"].as_array().unwrap();
+    let codex = harnesses.iter().find(|item| item["id"] == "codex").unwrap();
+    let model = &codex["models"][0];
+    json!({
+        "thread_id": thread_id, "prompt": prompt, "harness_id": "codex", "model_id": model["id"],
+        "effort_id": model["efforts"][0]["id"], "permission_mode": "supervised",
+    })
+}
+
+async fn start(ws: &mut Ws, thread_id: &Value, prompt: &str) -> Value {
+    let request = request(ws, thread_id, prompt).await;
+    ok(ws, "run.start", request).await["run_id"].clone()
+}
+
+async fn end(ws: &mut Ws, run_id: &Value) -> Value {
+    wait_until(20, "the run ends", async || {
+        let run = ok(ws, "run.get", json!({"run_id": run_id})).await["run"].clone();
+        let ended = ["completed", "failed", "stopped"];
+        ended
+            .contains(&run["status"].as_str().unwrap())
+            .then_some(run)
+    })
+    .await
+}
+
+async fn events(ws: &mut Ws) -> Vec<Value> {
+    let page = ok(ws, "events.since", json!({"since": 0, "limit": 1000})).await;
+    page["events"].as_array().unwrap().clone()
+}
+
+#[tokio::test]
+async fn a_run_is_streamed_cleaned_and_keeps_its_prompt_private() {
+    let home = Home::new(&[
+        json!({"type": "thread.started", "thread_id": "agent-session"}),
+        json!({"type": "item.started", "item": {"id": "c1", "type": "command_execution", "command": "printf safe"}}),
+        json!({"type": "item.completed", "item": {"id": "c1", "type": "command_execution", "command": "printf safe", "exit_code": 0, "aggregated_output": "safe"}}),
+        says(&format!("Done. Token {TOKEN}.")),
+        json!({"type": "turn.completed", "usage": {"input_tokens": 12, "output_tokens": 7}}),
+    ]);
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let thread = new_thread(&mut ws).await;
+    let note = json!({
+        "thread_id": thread, "role": "user", "kind": "attachment",
+        "content": "ATTACHMENT-ONLY-CONTENT", "metadata": {"filename": "notes.txt"},
+    });
+    ok(&mut ws, "thread.message", note).await;
+    let prompt = "\"; touch should-not-exist; $(printf pwned)";
+    let run_id = start(&mut ws, &thread, prompt).await;
+    let run = end(&mut ws, &run_id).await;
+
+    assert_eq!(run["status"], "completed", "{run}");
+    assert_eq!(
+        (&run["exit_code"], &run["error"]),
+        (&json!(0), &Value::Null)
+    );
+    assert_eq!(run["harness_session_id"], "agent-session");
+    let text = run["assistant_text"].as_str().unwrap();
+    assert!(text.contains("Done. Token [REDACTED_API_KEY]."), "{text}");
+    assert_eq!(
+        run["usage"],
+        json!({"input_tokens": 12, "output_tokens": 7, "total_tokens": 19})
+    );
+    let receipt = &run["receipt"];
+    assert_eq!(receipt["process_group_alive"], false);
+    assert_eq!(receipt["leader_alive"], false);
+    assert_eq!(receipt["exit_code"], 0);
+    assert_eq!(run["provenance"], json!({"kind": "user"}));
+    assert_eq!(
+        run["command_preview"].as_array().unwrap().last().unwrap(),
+        "<prompt>"
+    );
+
+    let received = match cfg!(windows) {
+        true => fs::read_to_string(home.bin().join("prompt.txt")).unwrap(),
+        false => fs::read_to_string(home.bin().join("args.json")).unwrap(),
+    };
+    assert!(!received.contains("ATTACHMENT-ONLY-CONTENT"), "{received}");
+    let variables = fs::read_to_string(home.bin().join("env.json")).unwrap();
+    let variables: Value = serde_json::from_str(&variables).unwrap();
+    assert_eq!(variables["NO_COLOR"], "1");
+    assert_eq!(variables["TERM"], "xterm-256color");
+    assert!(
+        variables["OPENBROWSER_BROKER_SECRET_BACKEND"].is_null(),
+        "only listed variables pass"
+    );
+
+    let detail = ok(&mut ws, "thread.get", json!({"thread_id": thread})).await;
+    assert_eq!(detail["status"], "active");
+    let messages = detail["messages"].as_array().unwrap();
+    let chat: Vec<&Value> = messages.iter().filter(|m| m["kind"] == "chat").collect();
+    assert_eq!(chat.len(), 2);
+    assert_eq!(
+        (&chat[0]["role"], &chat[0]["content"]),
+        (&json!("user"), &json!(prompt))
+    );
+    assert_eq!(chat[1]["role"], "assistant");
+    assert_eq!(chat[1]["metadata"]["run_id"], run_id);
+    assert!(messages.iter().any(|m| m["kind"] == "attachment"));
+
+    let recorded = events(&mut ws).await;
+    let kinds: Vec<&str> = recorded
+        .iter()
+        .map(|e| e["event"].as_str().unwrap())
+        .collect();
+    for expected in [
+        "run.requested",
+        "run.started",
+        "run.session",
+        "run.delta",
+        "run.tool",
+        "run.usage",
+        "run.completed",
+        "terminal.exited",
+    ] {
+        assert!(kinds.contains(&expected), "{expected}");
+    }
+    let of_run = recorded.iter().filter(|e| {
+        let kind = e["event"].as_str().unwrap();
+        kind.starts_with("run.") || kind.starts_with("terminal.")
+    });
+    let of_run: String = of_run.map(Value::to_string).collect();
+    let listed = ok(&mut ws, "terminal.list", json!({})).await.to_string();
+    let saved = ["runs.json", "terminals.json"]
+        .map(|name| fs::read_to_string(broker.data_dir().join(name)).unwrap())
+        .concat();
+    for (place, text) in [("events", of_run), ("the list", listed), ("files", saved)] {
+        assert!(
+            !text.contains("should-not-exist"),
+            "the prompt is in {place}: {text}"
+        );
+        assert!(!text.contains(TOKEN), "the token is in {place}");
+        assert!(text.contains("<prompt>"), "{place}");
+    }
+}
+
+#[tokio::test]
+async fn a_long_reply_is_cut_and_still_read_as_a_reply() {
+    let home = Home::new(&[says("Done."), says(&"x".repeat(140_000))]);
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let thread = new_thread(&mut ws).await;
+    let run_id = start(&mut ws, &thread, "large reply").await;
+    let run = end(&mut ws, &run_id).await;
+    assert_eq!(run["status"], "completed");
+    assert_eq!(run["assistant_chars"], 131_072);
+    assert_eq!(run["output_truncated"], true);
+    let text = run["assistant_text"].as_str().unwrap();
+    assert!(text.starts_with("Done.") && text.ends_with("xxx"));
+    assert!(!text.contains("item.completed"));
+    let detail = ok(&mut ws, "thread.get", json!({"thread_id": thread})).await;
+    assert_eq!(detail["messages"][1]["content"], run["assistant_text"]);
+}
+
+#[tokio::test]
+async fn a_stopped_run_keeps_what_the_agent_said() {
+    let home = Home::new(&[
+        says("Half an answer."),
+        json!("@touch said"),
+        json!("@sleep 60000"),
+    ]);
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let thread = new_thread(&mut ws).await;
+    let run_id = start(&mut ws, &thread, "slow").await;
+    home.until_file("said").await;
+    wait_until(10, "the text arrives", async || {
+        let run = ok(&mut ws, "run.get", json!({"run_id": run_id})).await["run"].clone();
+        run["assistant_text"]
+            .as_str()
+            .unwrap()
+            .contains("Half")
+            .then_some(())
+    })
+    .await;
+    let second = request(&mut ws, &thread, "a second one").await;
+    let refused = rpc(&mut ws, "run.start", second).await;
+    assert_eq!(refused["code"], "invalid_request", "{refused}");
+
+    let stop = json!({"run_id": run_id});
+    let stopped = ok(&mut ws, "run.stop", stop.clone()).await;
+    assert_eq!(stopped["status"], "stopped");
+    assert_eq!(stopped["receipt"]["process_group_alive"], false);
+    assert_eq!(stopped["receipt"]["leader_alive"], false);
+    assert!(stopped["assistant_text"]
+        .as_str()
+        .unwrap()
+        .contains("Half an answer."));
+    assert_eq!(
+        ok(&mut ws, "run.stop", stop).await,
+        stopped,
+        "a second stop changes nothing"
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let detail = ok(&mut ws, "thread.get", json!({"thread_id": thread})).await;
+    assert_eq!(detail["status"], "settled");
+    let messages = detail["messages"].as_array().unwrap();
+    let answers: Vec<&Value> = messages
+        .iter()
+        .filter(|m| m["role"] == "assistant")
+        .collect();
+    assert_eq!(answers.len(), 1, "{messages:?}");
+    assert_eq!(answers[0]["metadata"]["partial"], true);
+}
+
+#[tokio::test]
+async fn stopping_a_run_before_its_program_starts_leaves_nothing_running() {
+    let home = Home::new(&[json!("@sleep 60000")]);
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let mut other = pair(&broker).await;
+    for round in 0..8 {
+        let thread = new_thread(&mut ws).await;
+        let request = request(&mut ws, &thread, "stop me").await;
+        let stop = async {
+            // The event arrives before the program is started.
+            let run_id = loop {
+                let next = tokio::time::timeout(Duration::from_secs(10), other.next()).await;
+                let Message::Text(text) = next.unwrap().unwrap().unwrap() else {
+                    continue;
+                };
+                let event: Value = serde_json::from_str(&text).unwrap();
+                if event["event"] == "run.requested" && event["payload"]["thread_id"] == thread {
+                    break event["payload"]["run_id"].clone();
+                }
+            };
+            ok(&mut other, "run.stop", json!({"run_id": run_id})).await
+        };
+        let (_, stopped) = tokio::join!(rpc(&mut ws, "run.start", request), stop);
+        assert_eq!(stopped["status"], "stopped", "round {round}");
+        let run = ok(&mut ws, "run.get", json!({"run_id": stopped["run_id"]})).await["run"].clone();
+        assert_eq!(run["status"], "stopped", "round {round}");
+        wait_until(10, "no program is left", async || {
+            let listed = ok(&mut ws, "terminal.list", json!({})).await;
+            let terminals = listed["terminals"].as_array().unwrap();
+            terminals
+                .iter()
+                .all(|t| t["status"] == "exited")
+                .then_some(())
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn an_error_of_the_agent_fails_the_run_even_with_exit_code_zero() {
+    let home = Home::new(&[json!({"type": "error", "message": "no credit left"})]);
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let thread = new_thread(&mut ws).await;
+    let run_id = start(&mut ws, &thread, "fail").await;
+    let run = end(&mut ws, &run_id).await;
+    assert_eq!(
+        (&run["status"], &run["exit_code"]),
+        (&json!("failed"), &json!(0))
+    );
+    assert!(run["error"].as_str().unwrap().contains("no credit left"));
+    assert_eq!(run["receipt"]["process_tree_gone"], true);
+
+    home.play(&[
+        json!("@stderr 2026-01-01T00:00:00.1Z  WARN noise"),
+        json!("@stderr Error: key is not valid"),
+        json!("@exit 3"),
+    ]);
+    let run_id = start(&mut ws, &thread, "fail again").await;
+    let run = end(&mut ws, &run_id).await;
+    assert_eq!(
+        (&run["status"], &run["exit_code"]),
+        (&json!("failed"), &json!(3))
+    );
+    assert_eq!(run["error"], "Error: key is not valid");
+}
+
+#[tokio::test]
+async fn an_agent_that_recovers_from_a_lost_connection_completes() {
+    let home = Home::new(&[
+        json!({"type": "error", "message": "Reconnecting... 1/5"}),
+        says("The answer."),
+        json!({"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 2}}),
+    ]);
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let thread = new_thread(&mut ws).await;
+    let run_id = start(&mut ws, &thread, "answer").await;
+    let run = end(&mut ws, &run_id).await;
+    assert_eq!(
+        (&run["status"], &run["error"]),
+        (&json!("completed"), &Value::Null)
+    );
+}
+
+#[tokio::test]
+async fn an_agent_that_cannot_start_is_reported_and_frees_the_thread() {
+    let home = Home::new(&[says("ok")]);
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let thread = new_thread(&mut ws).await;
+    let request = request(&mut ws, &thread, "will fail").await;
+    // Keep the name and take the program away.
+    let agent = home
+        .bin()
+        .join(if cfg!(windows) { "codex.cmd" } else { "codex" });
+    let working = fs::read(&agent).unwrap();
+    fs::write(
+        &agent,
+        if cfg!(windows) {
+            "@exit 9\r\n"
+        } else {
+            "#!/missing/interpreter\n"
+        },
+    )
+    .unwrap();
+    let reply = rpc(&mut ws, "run.start", request.clone()).await;
+    let runs = ok(&mut ws, "run.list", json!({"thread_id": thread})).await;
+    let run_id = runs["runs"][0]["run_id"].clone();
+    let run = end(&mut ws, &run_id).await;
+    assert_eq!(run["status"], "failed", "{reply}");
+    assert!(!run["error"].as_str().unwrap().is_empty());
+    if cfg!(unix) {
+        assert_eq!(reply["type"], "run.start.error");
+        assert_eq!(run["receipt"]["terminal_status"], "not_started");
+        assert_eq!(run["receipt"]["process_tree_gone"], true);
+    }
+    let detail = ok(&mut ws, "thread.get", json!({"thread_id": thread})).await;
+    assert_eq!(detail["status"], "active");
+    fs::write(&agent, working).unwrap();
+    let run_id = ok(&mut ws, "run.start", request).await["run_id"].clone();
+    assert_eq!(end(&mut ws, &run_id).await["status"], "completed");
+}
+
+#[tokio::test]
+async fn unusable_run_requests_are_refused_and_leave_no_run() {
+    let home = Home::new(&[says("ok")]);
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let thread = new_thread(&mut ws).await;
+    let base = request(&mut ws, &thread, "check").await;
+    for (change, code) in [
+        (json!({"timeout_seconds": "900"}), "invalid_request"),
+        (json!({"timeout_seconds": true}), "invalid_request"),
+        (json!({"cwd": 123}), "invalid_request"),
+        (json!({"cwd": "  "}), "invalid_request"),
+        (
+            json!({"cwd": home.path().join("missing")}),
+            "invalid_request",
+        ),
+        (json!({"harness_id": 5}), "invalid_request"),
+        (json!({"harness_id": ""}), "invalid_request"),
+        (json!({"model_id": {"id": "x"}}), "invalid_request"),
+        (json!({"permission_mode": 2}), "invalid_request"),
+        (json!({"prompt": "   "}), "invalid_request"),
+        (
+            json!({"prompt": "\u{1}".repeat(131_072)}),
+            "invalid_request",
+        ),
+        (json!({"provenance": "user"}), "invalid_request"),
+        (
+            json!({"provenance": {"kind": "user", "padding": "x".repeat(5000)}}),
+            "invalid_request",
+        ),
+        (
+            json!({"provenance": {"kind": "user", "surface": "x".repeat(600)}}),
+            "invalid_request",
+        ),
+        (
+            json!({"provenance": {"kind": "user", "nested": {"x": "y"}}}),
+            "invalid_request",
+        ),
+        (
+            json!({"provenance": {"kind": "page", "tab_id": 7}, "confirmed": true}),
+            "permission_denied",
+        ),
+        (
+            json!({"provenance": {"kind": "attachment", "name": "a.txt"}}),
+            "permission_denied",
+        ),
+    ] {
+        let mut wrong = base.clone();
+        wrong
+            .as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        let reply = rpc(&mut ws, "run.start", wrong).await;
+        assert_eq!(reply["type"], "run.start.error", "{change}");
+        assert_eq!(reply["code"], code, "{change}: {reply}");
+    }
+    for (method, payload) in [
+        ("run.list", json!({"limit": "5"})),
+        ("run.list", json!({"limit": true})),
+        ("run.list", json!({"offset": "1"})),
+        ("run.list", json!({"thread_id": 7})),
+        ("run.get", json!({"run_id": 9})),
+        ("run.stop", json!({"run_id": 9})),
+    ] {
+        let reply = rpc(&mut ws, method, payload.clone()).await;
+        assert_eq!(reply["type"], format!("{method}.error"), "{payload}");
+    }
+    let listed = ok(&mut ws, "run.list", json!({"limit": 5, "offset": 0})).await;
+    assert_eq!(
+        listed,
+        json!({"runs": [], "next_offset": 0, "has_more": false})
+    );
+    let detail = ok(&mut ws, "thread.get", json!({"thread_id": thread})).await;
+    assert_eq!(detail["messages"], json!([]));
+}
+
+#[tokio::test]
+async fn a_run_works_in_the_chosen_folder_then_the_worktree_then_the_project() {
+    let home = Home::new(&[says("ok")]);
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let folder = |name: &str| {
+        let path = home.path().join(name);
+        fs::create_dir_all(&path).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let (explicit, worktree, project) = (folder("explicit"), folder("worktree"), folder("project"));
+    let missing = home.path().join("missing").to_string_lossy().into_owned();
+    for (cwd, tree, root, expected) in [
+        (
+            Some(&explicit),
+            Some(&worktree),
+            Some(&project),
+            Some(&explicit),
+        ),
+        (None, Some(&worktree), Some(&project), Some(&worktree)),
+        (None, Some(&missing), Some(&project), Some(&project)),
+        (None, None, Some(&missing), None),
+    ] {
+        let thread = json!({"title": "Folder", "worktree": tree, "project": root});
+        let thread = ok(&mut ws, "thread.create", thread).await["thread_id"].clone();
+        let mut request = request(&mut ws, &thread, "where").await;
+        if let Some(cwd) = cwd {
+            request["cwd"] = json!(cwd);
+        }
+        let run_id = ok(&mut ws, "run.start", request).await["run_id"].clone();
+        let run = end(&mut ws, &run_id).await;
+        match expected {
+            Some(expected) => assert_eq!(run["cwd"], json!(expected)),
+            None => assert!(Path::new(run["cwd"].as_str().unwrap()).is_dir()),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_run_ends_as_failed_when_the_journal_is_lost() {
+    let home = Home::new(&[json!("@touch started"), json!("@wait go"), says("Done.")]);
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let thread = new_thread(&mut ws).await;
+    let run_id = start(&mut ws, &thread, "finish").await;
+    home.until_file("started").await;
+    let journal = broker.data_dir().join("events.jsonl");
+    fs::rename(&journal, broker.data_dir().join("events.kept")).unwrap();
+    fs::create_dir(&journal).unwrap();
+    fs::write(home.bin().join("go"), "").unwrap();
+    let run = end(&mut ws, &run_id).await;
+    assert_eq!(run["status"], "failed");
+    assert!(run["error"].as_str().unwrap().contains("journal"), "{run}");
+    assert_eq!(run["receipt"]["process_group_alive"], false);
+    let detail = ok(&mut ws, "thread.get", json!({"thread_id": thread})).await;
+    assert_eq!(detail["status"], "active");
+}
+
+#[tokio::test]
+async fn a_run_that_was_active_during_a_crash_is_failed_and_frees_the_thread() {
+    let home = Home::new(&[
+        says("Half."),
+        json!("@touch started"),
+        json!("@sleep 60000"),
+    ]);
+    let mut broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let thread = new_thread(&mut ws).await;
+    let run_id = start(&mut ws, &thread, "crash").await;
+    home.until_file("started").await;
+    let run = ok(&mut ws, "run.get", json!({"run_id": run_id})).await["run"].clone();
+    let pid = run["pid"].as_u64().unwrap() as u32;
+    let waiting = json!({"thread_id": thread, "prompt": "next", "permission_mode": "supervised"});
+    ok(&mut ws, "thread.queue.add", waiting).await;
+
+    home.play(&[says("Fresh start.")]);
+    broker.restart().await;
+    let mut ws = pair(&broker).await;
+    let run = ok(&mut ws, "run.get", json!({"run_id": run_id})).await["run"].clone();
+    assert_eq!(run["status"], "failed", "{run}");
+    assert!(
+        run["error"].as_str().unwrap().contains("restarted"),
+        "{run}"
+    );
+    assert_eq!(run["receipt"]["process_tree_gone"], true);
+    assert!(!process_running(pid));
+    let failed = events(&mut ws).await;
+    let failed: Vec<&Value> = failed
+        .iter()
+        .filter(|e| e["event"] == "run.failed")
+        .collect();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0]["payload"]["run_id"], run_id);
+    let detail = ok(&mut ws, "thread.get", json!({"thread_id": thread})).await;
+    assert_eq!(detail["status"], "active");
+    assert_eq!(detail["queue"]["active_run_id"], Value::Null);
+    let queued = detail["queue"]["queue"].as_array().unwrap();
+    assert_eq!(
+        queued.len(),
+        1,
+        "a waiting message is kept: {}",
+        detail["queue"]
+    );
+
+    broker.restart().await;
+    let mut ws = pair(&broker).await;
+    let again = events(&mut ws).await;
+    let again = again.iter().filter(|e| e["event"] == "run.failed").count();
+    assert_eq!(again, 1, "reported once");
+}
+
+#[tokio::test]
+async fn a_run_continues_while_the_page_is_closed() {
+    let home = Home::new(&[json!("@touch started"), json!("@wait go"), says("Done.")]);
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let thread = new_thread(&mut ws).await;
+    let mut request = request(&mut ws, &thread, "go on").await;
+    request["model_id"] = json!("a-model-that-is-gone");
+    let run_id = ok(&mut ws, "run.start", request.clone()).await["run_id"].clone();
+    home.until_file("started").await;
+    drop(ws);
+    fs::write(home.bin().join("go"), "").unwrap();
+    let mut ws = pair(&broker).await;
+    let run = end(&mut ws, &run_id).await;
+    assert_eq!(run["status"], "completed");
+    assert_ne!(
+        run["model_id"], request["model_id"],
+        "a model that exists is used"
+    );
+    assert!(run["assistant_text"].as_str().unwrap().contains("Done."));
+    let recorded = events(&mut ws).await;
+    assert!(recorded.iter().any(|e| e["event"] == "run.completed"));
+}

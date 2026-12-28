@@ -5,6 +5,10 @@
 //! `--exit-now`          ends after the message and leaves the child running
 //! `--echo-stdin <path>` writes the bytes received on standard input
 //! `--echo-args <path>`  writes the arguments after `--` as JSON
+//! `--echo-env <path>`   writes the variables it received as JSON
+//! `--play <path>`       prints the lines of a file. Lines that start with `@` are orders:
+//!                       `@sleep <ms>`, `@touch <file>`, `@wait <file>`, `@stderr <text>` and
+//!                       `@exit <code>`. Files are in the folder of the script.
 //! `--child`             is the child
 
 use std::fs::{self, OpenOptions};
@@ -44,6 +48,13 @@ fn main() {
         std::io::stdin().read_to_end(&mut received).unwrap();
         fs::write(path, received).unwrap();
     }
+    if let Some(path) = value("--echo-env") {
+        let received: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+        fs::write(path, serde_json::to_string(&received).unwrap()).unwrap();
+    }
+    if let Some(path) = value("--play") {
+        return play(std::path::Path::new(&path));
+    }
     if let Some(path) = &pid_file {
         // Left running on purpose: the broker has to end it.
         #[allow(clippy::zombie_processes)]
@@ -61,5 +72,27 @@ fn main() {
     std::io::stdout().flush().unwrap();
     if pid_file.is_some() && !flag("--exit-now") {
         std::thread::sleep(Duration::from_secs(120));
+    }
+}
+
+fn play(script: &std::path::Path) {
+    let folder = script.parent().unwrap();
+    for line in fs::read_to_string(script).unwrap().lines() {
+        let (order, rest) = line.split_once(' ').unwrap_or((line, ""));
+        match order {
+            "@sleep" => std::thread::sleep(Duration::from_millis(rest.parse().unwrap())),
+            "@touch" => fs::write(folder.join(rest), "").unwrap(),
+            "@wait" => {
+                while !folder.join(rest).exists() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            "@stderr" => eprintln!("{rest}"),
+            "@exit" => std::process::exit(rest.parse().unwrap()),
+            _ => {
+                println!("{line}");
+                std::io::stdout().flush().unwrap();
+            }
+        }
     }
 }

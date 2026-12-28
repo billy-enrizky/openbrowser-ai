@@ -303,6 +303,8 @@ pub struct HarnessStreamParser {
     subagent_last_message: HashMap<String, String>,
     subagent_counter: usize,
     saw_text: bool,
+    /// True after an error that a completed turn has not answered yet.
+    saw_error: bool,
     saw_stream_delta: bool,
 }
 
@@ -321,6 +323,7 @@ impl HarnessStreamParser {
             subagent_last_message: HashMap::new(),
             subagent_counter: 0,
             saw_text: false,
+            saw_error: false,
             saw_stream_delta: false,
         }
     }
@@ -808,14 +811,19 @@ impl HarnessStreamParser {
             return Vec::new();
         }
         if kind == "turn.completed" {
-            return match obj.get("usage") {
-                Some(usage) if usage.is_object() => {
-                    vec![json!({"type": "usage", "usage": usage})]
-                }
-                _ => Vec::new(),
-            };
+            // Codex reports a lost connection as an error and then goes on with its answer.
+            let recovered = std::mem::take(&mut self.saw_error);
+            let mut events: Vec<Value> = recovered
+                .then(|| json!({"type": "recovered"}))
+                .into_iter()
+                .collect();
+            if let Some(usage) = obj.get("usage").filter(|usage| usage.is_object()) {
+                events.push(json!({"type": "usage", "usage": usage}));
+            }
+            return events;
         }
         if kind == "turn.failed" || kind == "error" {
+            self.saw_error = true;
             let message = obj
                 .get("error")
                 .and_then(Value::as_object)
@@ -1465,6 +1473,40 @@ impl HarnessStreamParser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_claude_task_becomes_a_worker() {
+        let mut parser = HarnessStreamParser::new("claude-code");
+        let started = json!({"type": "assistant", "message": {"content": [{
+            "type": "tool_use", "id": "task-1", "name": "Task",
+            "input": {"description": "promo-tests", "prompt": "Add tests for EU promo codes"},
+        }]}});
+        let completed = json!({"type": "user", "message": {"content": [{
+            "type": "tool_result", "tool_use_id": "task-1",
+            "content": [{"type": "text", "text": "Tests passed"}],
+        }]}});
+        let events = parser.feed(&format!("{started}\n{completed}\n"));
+        let workers: Vec<&Value> = events.iter().filter(|e| e["type"] == "subagent").collect();
+        assert_eq!(workers.len(), 2, "{events:?}");
+        assert_eq!(workers[0]["agent_id"], "task-1");
+        assert_eq!(workers[0]["name"], "promo-tests");
+        assert_eq!(workers[0]["status"], "starting");
+        assert_eq!(workers[0]["task"], "Add tests for EU promo codes");
+        assert_eq!(workers[1]["status"], "completed");
+        assert_eq!(workers[1]["summary"], "Tests passed");
+    }
+
+    #[test]
+    fn text_that_is_no_json_is_shown_as_it_is() {
+        let mut parser = HarnessStreamParser::new("codex");
+        let events = parser.feed("malformed output\n");
+        assert_eq!(
+            events,
+            [json!({"type": "delta", "text": "malformed output\n"})]
+        );
+        let long = "x".repeat(70_000);
+        assert_eq!(parser.feed(&long), [json!({"type": "delta", "text": long})]);
+    }
 
     #[test]
     fn error_text_keeps_messages_and_drops_log_lines_at_every_split() {

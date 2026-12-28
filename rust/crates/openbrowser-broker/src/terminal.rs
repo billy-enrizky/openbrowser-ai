@@ -454,7 +454,8 @@ impl TerminalManager {
         let initial = TerminalRecord {
             terminal_id: id.clone(),
             request_id: Some(req.request_id),
-            argv: req.argv,
+            // The full arguments of an agent hold the prompt. Only the shown ones are saved.
+            argv: req.display_argv.clone(),
             display_argv: req.display_argv,
             cwd: req.cwd,
             permission_mode: req.permission_mode,
