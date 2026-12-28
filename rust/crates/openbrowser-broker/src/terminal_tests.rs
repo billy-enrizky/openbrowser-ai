@@ -283,6 +283,57 @@ fn a_command_knows_the_home_folder() {
     }
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn a_windows_script_program_runs_with_a_whole_argument() {
+    let dir = TempDir::new().unwrap();
+    let bin = dir.path().join("folder with space");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("hello.cmd"), "@echo off\r\necho %~1\r\n").unwrap();
+    let path = bin.to_string_lossy().into_owned();
+    assert_eq!(check_program("hello", &path), Ok(()));
+
+    let mut manager = manager(&dir);
+    let req = manager
+        .request_command(
+            vec!["hello".into(), "a b".into()],
+            path.clone(),
+            Vec::new(),
+            "full-access".into(),
+            json!({"kind": "user"}),
+            30.0,
+            None,
+        )
+        .unwrap();
+    let mut env = BTreeMap::new();
+    env.insert("PATH".into(), path);
+    let launch = Launch {
+        terminal_id: "t1".into(),
+        request: req,
+        redactor: Redactor::new(),
+        shell_env: Some(ShellEnvSnapshot {
+            platform: "windows".into(),
+            shell: "cmd".into(),
+            home: dir.path().to_path_buf(),
+            env,
+            user_vars: BTreeMap::new(),
+            sources: BTreeMap::new(),
+            sources_loaded: Vec::new(),
+            probed_shell: false,
+        }),
+        extra_env: BTreeMap::new(),
+        stdin: None,
+        format: Format::Text,
+    };
+    let out = command(&launch).output().await.expect("start hello.cmd");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "a b");
+}
+
 /// These start real programs through a shell. `contract_e2e.rs` covers the same on Windows.
 #[cfg(unix)]
 mod programs {
