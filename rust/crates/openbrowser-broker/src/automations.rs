@@ -3,7 +3,7 @@
 
 use crate::server::BrokerState;
 use crate::store::{new_id, now_ms};
-use crate::terminal::TerminalManager;
+use crate::terminal::{check_program, TerminalManager};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -134,6 +134,8 @@ async fn create_work(
         } else {
             cwd
         };
+        let path = state.lock().await.shell_env.resolved_path();
+        check_program(&argv[0], &path)?;
         Some(terminals.lock().await.request_command(
             argv,
             folder,

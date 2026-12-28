@@ -1,5 +1,6 @@
 //! Windows: job objects, access lists, `PATHEXT` and directory links.
 
+use super::{KnownProcess, RecordedTree};
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io;
@@ -128,6 +129,19 @@ impl ProcessTree {
         }
     }
 
+    /// No program can leave the job, so there is nothing to look for.
+    pub fn observe(&self) -> bool {
+        false
+    }
+
+    pub fn escaped(&self) -> Vec<KnownProcess> {
+        Vec::new()
+    }
+
+    pub fn leader_started_at_ms(&self) -> Option<i64> {
+        None
+    }
+
     /// Windows has no process groups. The job identifies the processes.
     pub fn pgid(&self) -> Option<i32> {
         None
@@ -161,7 +175,7 @@ fn resume(pid: u32) -> io::Result<()> {
 }
 
 /// An earlier broker's job closed when that broker ended, which ended its programs.
-pub fn stop_recorded(_pgid: Option<i32>) -> bool {
+pub fn stop_recorded(_tree: &RecordedTree) -> bool {
     true
 }
 

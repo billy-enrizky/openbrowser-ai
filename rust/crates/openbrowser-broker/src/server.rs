@@ -15,7 +15,10 @@ use crate::store::{
     token_urlsafe, write_atomic_0600, write_versioned, BrokerLock, EventStore, OutboxStore,
     SessionStore,
 };
-use crate::terminal::{normalize_timeout_seconds, TerminalManager, SAFE_RUN_ENV_KEYS};
+use crate::terminal::{
+    check_program, normalize_timeout_seconds, Launch, OnExit, OnOutput, TerminalManager,
+    SAFE_RUN_ENV_KEYS,
+};
 use crate::tls::TlsServerMaterial;
 use async_tungstenite::tokio::accept_hdr_async;
 use futures_util::StreamExt;
@@ -23,6 +26,7 @@ use openbrowser_broker_core::capabilities::{
     atomic_switch_harness, atomic_switch_harness_with_profile, intersect_permission_mode,
     resolve_selection, Selection,
 };
+use openbrowser_broker_core::output::Format;
 use openbrowser_broker_core::protocol::{
     canonical_json, error_response, is_loopback_host, ok_response, sha256_hex, EVENT_PAGE_BYTES,
     MAX_MESSAGE_BYTES, PROTOCOL_VERSION, SCHEMA_VERSION,
@@ -36,11 +40,11 @@ use openbrowser_broker_core::remote_policy::{
 use openbrowser_broker_core::shell_env::{ShellEnvLoader, ShellEnvSnapshot};
 use openbrowser_broker_core::stream_parser::{
     bounded_json_text, json_char_bytes, json_string_bytes, normalise_subagent_status,
-    truncate_chars, HarnessStreamParser, MAX_RUN_ASSISTANT_BYTES, MAX_RUN_ASSISTANT_CHARS,
-    MAX_RUN_ASSISTANT_JSON_BYTES, MAX_RUN_SUBAGENTS, MAX_RUN_SUBAGENTS_JSON_BYTES,
-    MAX_RUN_SUBAGENT_STEPS_JSON_BYTES, MAX_RUN_TOOLS, MAX_RUN_TOOLS_JSON_BYTES, MAX_SUBAGENT_STEPS,
-    MAX_SUBAGENT_STEP_TEXT_CHARS, MAX_SUBAGENT_STEP_TOOL_CALLS, MAX_SUBAGENT_STEP_TOOL_INPUT_CHARS,
-    MAX_TOOL_SUMMARY_CHARS,
+    truncate_chars, ErrorText, HarnessStreamParser, MAX_RUN_ASSISTANT_BYTES,
+    MAX_RUN_ASSISTANT_CHARS, MAX_RUN_ASSISTANT_JSON_BYTES, MAX_RUN_SUBAGENTS,
+    MAX_RUN_SUBAGENTS_JSON_BYTES, MAX_RUN_SUBAGENT_STEPS_JSON_BYTES, MAX_RUN_TOOLS,
+    MAX_RUN_TOOLS_JSON_BYTES, MAX_SUBAGENT_STEPS, MAX_SUBAGENT_STEP_TEXT_CHARS,
+    MAX_SUBAGENT_STEP_TOOL_CALLS, MAX_SUBAGENT_STEP_TOOL_INPUT_CHARS, MAX_TOOL_SUMMARY_CHARS,
 };
 use openbrowser_broker_core::tab_audit::TabAuditValidationError;
 use openbrowser_broker_core::workspace_stores::{BoardMoveCommand, BoardState, PluginManifest};
@@ -111,6 +115,9 @@ struct RemotePeerConnection {
 }
 
 type SharedState = Arc<Mutex<BrokerState>>;
+/// How much output of one command is sent while it runs.
+const MAX_LIVE_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+
 type SharedTerminals = Arc<Mutex<TerminalManager>>;
 type RpcFuture = Pin<Box<dyn Future<Output = Result<Value, (String, String)>> + Send>>;
 
@@ -3011,6 +3018,7 @@ fn spawn_thread_run(
                 .map_err(map_err)?;
             r.display_argv = invocation.display_argv.clone();
             r.status = "consumed".into();
+            tm.approvals.remove(&r.request_id);
             r
         };
 
@@ -3214,29 +3222,24 @@ fn spawn_thread_run(
         }
         let structured_jsonl_harness =
             matches!(sel_harness.as_str(), "codex" | "claude-code" | "opencode");
-        let stderr_tail = Arc::new(std::sync::Mutex::new(String::new()));
-        let on_chunk = {
+        let stderr_text = Arc::new(std::sync::Mutex::new(ErrorText::default()));
+        let on_output: OnOutput = {
             let tx = chunk_tx;
             let pending_c = pending_chunks.clone();
-            let stderr_c = stderr_tail.clone();
+            let stderr_c = stderr_text.clone();
             let harness_c = sel_harness.clone();
-            Arc::new(move |_t: String, chunk: String, is_stderr: bool| {
+            Arc::new(move |text, is_stderr| {
                 if is_stderr && structured_jsonl_harness {
-                    if !openbrowser_broker_core::stream_parser::is_harness_stderr_noise(
-                        &harness_c, &chunk,
-                    ) {
-                        if let Ok(mut buf) = stderr_c.lock() {
-                            if buf.len() < 16 * 1024 {
-                                buf.push_str(&chunk);
-                            }
-                        }
+                    if let Ok(mut kept) = stderr_c.lock() {
+                        kept.push(&harness_c, &text);
                     }
-                    return;
+                } else {
+                    pending_c.fetch_add(1, Ordering::SeqCst);
+                    if tx.send(text).is_err() {
+                        pending_c.fetch_sub(1, Ordering::SeqCst);
+                    }
                 }
-                pending_c.fetch_add(1, Ordering::SeqCst);
-                if tx.send(chunk).is_err() {
-                    pending_c.fetch_sub(1, Ordering::SeqCst);
-                }
+                Box::pin(std::future::ready(Ok(())))
             })
         };
 
@@ -3245,10 +3248,11 @@ fn spawn_thread_run(
         let st_e = state.clone();
         let tm_e = terminals.clone();
         let parser_x = parser.clone();
-        let stderr_e = stderr_tail.clone();
+        let stderr_e = stderr_text.clone();
+        let harness_e = sel_harness.clone();
         let orch_e = worker_orchestrator.clone();
         let wid_e = worker_id.clone();
-        let on_exit = Arc::new(move |rec: crate::terminal::TerminalRecord| {
+        let on_exit: OnExit = Arc::new(move |rec| {
             let st2 = st_e.clone();
             let tm2 = tm_e.clone();
             let r2 = rid_e.clone();
@@ -3256,6 +3260,7 @@ fn spawn_thread_run(
             let pending_x = pending_chunks.clone();
             let parser_x = parser_x.clone();
             let stderr_x = stderr_e.clone();
+            let harness_x = harness_e.clone();
             let orch_x = orch_e.clone();
             let wid_x = wid_e.clone();
             tokio::spawn(async move {
@@ -3284,7 +3289,7 @@ fn spawn_thread_run(
                             .get("timed_out")
                             .and_then(Value::as_bool)
                             .unwrap_or(false);
-                    let stop_path = was_stopping || was_stopped || timed_out;
+                    let stop_path = was_stopping || was_stopped || rec.stopped || timed_out;
                     let side_run = prior.get("surface").and_then(Value::as_str) == Some("side");
                     let next = if side_run {
                         None
@@ -3309,8 +3314,9 @@ fn spawn_thread_run(
                     if status == "failed" {
                         let existing_err = prior.get("error").and_then(Value::as_str).unwrap_or("");
                         if existing_err.trim().is_empty() {
-                            if let Ok(guard) = stderr_x.lock() {
-                                let trimmed = guard.trim();
+                            if let Ok(mut kept) = stderr_x.lock() {
+                                let text = kept.finish(&harness_x);
+                                let trimmed = text.trim();
                                 if !trimmed.is_empty() {
                                     let summary: String = trimmed.chars().take(1_000).collect();
                                     final_rec["error"] = json!(summary);
@@ -3473,21 +3479,23 @@ fn spawn_thread_run(
                     .await;
                 }
             });
+            Box::pin(std::future::ready(Ok(())))
         });
 
-        match TerminalManager::spawn_terminal_with_streams(
-            terminals,
-            terminal_id.clone(),
-            req,
+        let launch = Launch {
+            terminal_id: terminal_id.clone(),
+            request: req,
             redactor,
-            Some(shell_env),
-            Some(extra_env),
-            invocation.stdin,
-            on_chunk,
-            on_exit,
-        )
-        .await
-        {
+            shell_env: Some(shell_env),
+            extra_env,
+            stdin: invocation.stdin,
+            format: if structured_jsonl_harness || sel_harness == "cursor" {
+                Format::JsonLines
+            } else {
+                Format::Text
+            },
+        };
+        match TerminalManager::start(terminals, launch, on_output, on_exit).await {
             Ok(term) => {
                 let mut s = state.lock().await;
                 let mut started_rec = Value::Null;
@@ -3686,7 +3694,6 @@ async fn stop_orchestrator_targets(
     let mut stopped_terminals: HashMap<String, crate::terminal::TerminalRecord> = HashMap::new();
     let mut terminal_errors: HashMap<String, String> = HashMap::new();
     {
-        let mut tm = terminals.lock().await;
         for (_, _, targets) in &plans {
             for t in targets {
                 let Some(tid) = t.terminal_id.as_deref() else {
@@ -3695,7 +3702,7 @@ async fn stop_orchestrator_targets(
                 if stopped_terminals.contains_key(tid) || terminal_errors.contains_key(tid) {
                     continue;
                 }
-                match tm.stop_terminal(tid) {
+                match TerminalManager::stop(terminals, tid).await {
                     Ok(rec) => {
                         stopped_terminals.insert(tid.to_string(), rec);
                     }
@@ -4700,6 +4707,8 @@ async fn dispatch_rpc(
                 .unwrap_or_else(|| SAFE_RUN_ENV_KEYS.iter().map(|s| (*s).to_string()).collect());
             let permission_mode = {
                 let s = state.lock().await;
+                let program = argv.first().map_or("", String::as_str);
+                check_program(program, &s.shell_env.resolved_path()).map_err(map_err)?;
                 payload
                     .get("permission_mode")
                     .and_then(Value::as_str)
@@ -4761,51 +4770,58 @@ async fn dispatch_rpc(
                 let mut tm = terminals.lock().await;
                 tm.consume_approved(request_id, hash).map_err(map_err)?
             };
-            let (redactor, shell_env) = {
+            let terminal_id = new_id();
+            let launch = {
                 let s = state.lock().await;
-                (s.redactor.clone(), s.shell_env.clone())
+                Launch {
+                    terminal_id: terminal_id.clone(),
+                    request: approved,
+                    redactor: s.redactor.clone(),
+                    shell_env: Some(s.shell_env.clone()),
+                    extra_env: BTreeMap::new(),
+                    stdin: None,
+                    format: Format::Text,
+                }
             };
-            let st_chunk = state.clone();
-            let st_exit = state.clone();
-            let on_chunk = Arc::new(move |terminal_id: String, chunk: String| {
-                let st_c = st_chunk.clone();
-                tokio::spawn(async move {
-                    let mut s = st_c.lock().await;
-                    let _ = s.emit_event(
-                        "terminal.output",
-                        json!({"terminal_id": terminal_id, "chunk": chunk}),
-                    );
-                });
-            });
-            let on_exit = Arc::new(move |rec: crate::terminal::TerminalRecord| {
-                let st_e = st_exit.clone();
-                tokio::spawn(async move {
-                    let mut s = st_e.lock().await;
-                    let _ = s.emit_event("terminal.exited", serde_json::to_value(&rec).unwrap());
-                });
-            });
-            let rec = TerminalManager::spawn_terminal(
-                terminals,
-                new_id(),
-                approved,
-                redactor,
-                Some(shell_env),
-                None,
-                on_chunk,
-                on_exit,
-            )
-            .await
-            .map_err(map_err)?;
+            let on_output: OnOutput = {
+                let state = state.clone();
+                let sent = Arc::new(AtomicUsize::new(0));
+                Arc::new(move |chunk, _| {
+                    // One endless command must not fill the journal, which would stop every
+                    // later action. The end of the output is in the record of the command.
+                    if sent.fetch_add(chunk.len(), Ordering::Relaxed) > MAX_LIVE_OUTPUT_BYTES {
+                        return Box::pin(std::future::ready(Ok(())));
+                    }
+                    let state = state.clone();
+                    let event = json!({"terminal_id": terminal_id, "chunk": chunk});
+                    Box::pin(async move {
+                        let mut s = state.lock().await;
+                        s.emit_event("terminal.output", event).map(|_| ())
+                    })
+                })
+            };
+            let on_exit: OnExit = {
+                let state = state.clone();
+                Arc::new(move |record| {
+                    let state = state.clone();
+                    Box::pin(async move {
+                        let mut s = state.lock().await;
+                        s.emit_event("terminal.exited", json!(record)).map(|_| ())
+                    })
+                })
+            };
+            let rec = TerminalManager::start(terminals, launch, on_output, on_exit)
+                .await
+                .map_err(map_err)?;
             let mut s = state.lock().await;
             let _ = s.emit_event("terminal.started", serde_json::to_value(&rec).unwrap());
             named_reply("terminal", &rec)
         }
         "terminal.stop" => {
             let terminal_id = payload["terminal_id"].as_str().unwrap_or("");
-            let rec = {
-                let mut tm = terminals.lock().await;
-                tm.stop_terminal(terminal_id).map_err(map_err)?
-            };
+            let rec = TerminalManager::stop(&terminals, terminal_id)
+                .await
+                .map_err(map_err)?;
             let mut s = state.lock().await;
             let _ = s.emit_event("terminal.stopped", serde_json::to_value(&rec).unwrap());
             let mut reply = named_reply("terminal", &rec)?;
@@ -5375,8 +5391,7 @@ async fn dispatch_rpc(
                 (tid, terminal_id)
             };
             let stop_result = if let Some(terminal_id) = terminal_id.as_deref() {
-                let mut tm = terminals.lock().await;
-                Some(tm.stop_terminal(terminal_id))
+                Some(TerminalManager::stop(&terminals, terminal_id).await)
             } else {
                 None
             };

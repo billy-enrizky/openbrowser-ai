@@ -1,17 +1,22 @@
-use crate::platform::{self, ProcessTree, RealPath};
-use crate::store::{new_id, now_ms, read_versioned, write_versioned};
+use crate::platform::{self, KnownProcess, ProcessTree, RealPath, RecordedTree, SpawnedTree};
+use crate::store::{new_id, now_ms, read_versioned, set_aside, write_versioned};
+use openbrowser_broker_core::output::{Format, OutputRedactor};
 use openbrowser_broker_core::protocol::digest_value;
 use openbrowser_broker_core::redaction::Redactor;
+use openbrowser_broker_core::shell_env::ShellEnvSnapshot;
+use openbrowser_broker_core::stream_parser::json_char_bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
-use tokio::sync::Mutex;
+use tokio::sync::{watch, Mutex};
 
 pub const SAFE_RUN_ENV_KEYS: &[&str] = &[
     "PATH",
@@ -76,6 +81,17 @@ const ALWAYS_PASSED: &[&str] = &[];
 const OUTPUT_GRACE: Duration = Duration::from_millis(500);
 /// How long to wait for output once everything the program started has been ended.
 const OUTPUT_LIMIT: Duration = Duration::from_secs(5);
+/// How long a stop waits for the last output and the exit code.
+const STOP_LIMIT: Duration = Duration::from_secs(8);
+/// How often a running program is checked for children that leave its group.
+const OBSERVE_EVERY: Duration = Duration::from_millis(250);
+
+/// The end of the output is kept, because it holds the error of a failed command.
+const MAX_OUTPUT_BYTES: usize = 256 * 1024;
+const MAX_RECORDS: usize = 200;
+const MAX_RECORDS_WITH_OUTPUT: usize = 20;
+const MAX_LISTED_OUTPUT_BYTES: usize = 512 * 1024;
+const MAX_REQUESTS: usize = 200;
 
 pub const MIN_POSITIVE_TIMEOUT_SECONDS: f64 = 0.1;
 pub const MAX_TIMEOUT_SECONDS: f64 = 3600.0;
@@ -110,7 +126,7 @@ pub struct ApprovalRequest {
     pub created_at_ms: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TerminalRecord {
     pub terminal_id: String,
     pub request_id: Option<String>,
@@ -121,53 +137,128 @@ pub struct TerminalRecord {
     pub provenance: Value,
     pub pid: Option<u32>,
     pub pgid: Option<i32>,
-    pub status: String, // starting | running | stopping | exited | failed | orphaned
+    pub status: String, // running | stopping | exited | failed | orphaned
     pub exit_code: Option<i32>,
     #[serde(default)]
     pub timed_out: bool,
+    /// True when the user ended the command.
+    #[serde(default)]
+    pub stopped: bool,
     pub output: String,
+    #[serde(default)]
+    pub output_bytes: u64,
+    #[serde(default)]
+    pub output_truncated: bool,
     pub started_at_ms: i64,
     pub finished_at_ms: Option<i64>,
     pub process_tree_gone: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub leader_started_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub escaped: Vec<KnownProcess>,
+}
+
+impl TerminalRecord {
+    fn is_running(&self) -> bool {
+        matches!(self.status.as_str(), "starting" | "running" | "stopping")
+    }
+
+    fn tree(&self) -> RecordedTree {
+        RecordedTree {
+            pgid: self.pgid,
+            started_at_ms: self.started_at_ms,
+            leader_started_at_ms: self.leader_started_at_ms,
+            escaped: self.escaped.clone(),
+        }
+    }
+}
+
+/// What a callback does with a piece of output or an ended command. An error means that it could
+/// not be recorded.
+pub type Recorded = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
+/// Receives clean output, and whether it came from the error stream.
+pub type OnOutput = Arc<dyn Fn(String, bool) -> Recorded + Send + Sync>;
+pub type OnExit = Arc<dyn Fn(TerminalRecord) -> Recorded + Send + Sync>;
+
+pub struct Launch {
+    pub terminal_id: String,
+    pub request: ApprovalRequest,
+    pub redactor: Redactor,
+    pub shell_env: Option<ShellEnvSnapshot>,
+    pub extra_env: BTreeMap<String, String>,
+    pub stdin: Option<String>,
+    /// How the program writes its normal output. Its error stream is always plain text.
+    pub format: Format,
+}
+
+#[derive(Clone)]
+struct Running {
+    tree: Arc<ProcessTree>,
+    ended: watch::Receiver<bool>,
 }
 
 pub struct TerminalManager {
     state_path: PathBuf,
     pub approvals: BTreeMap<String, ApprovalRequest>,
     pub records: BTreeMap<String, TerminalRecord>,
-    active_trees: HashMap<String, Arc<ProcessTree>>,
+    running: HashMap<String, Running>,
 }
 
 impl TerminalManager {
     pub fn open(state_path: PathBuf) -> Result<Self, String> {
         let (_, data) = read_versioned(&state_path)?;
-        let records: BTreeMap<String, TerminalRecord> = data
-            .and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or_default();
+        let records = match data.map(serde_json::from_value).transpose() {
+            Ok(records) => records.unwrap_or_default(),
+            Err(_) => {
+                set_aside(&state_path)?;
+                BTreeMap::new()
+            }
+        };
         Ok(Self {
             state_path,
             approvals: BTreeMap::new(),
             records,
-            active_trees: HashMap::new(),
+            running: HashMap::new(),
         })
     }
 
-    pub fn persist(&self) -> Result<(), String> {
+    pub fn persist(&mut self) -> Result<(), String> {
+        self.forget_old_records();
         let val = serde_json::to_value(&self.records).map_err(|e| e.to_string())?;
         write_versioned(&self.state_path, &val)
     }
 
-    /// Reconciles active processes left over from a prior crashed broker instance.
+    fn forget_old_records(&mut self) {
+        let mut ended: Vec<(i64, String)> = self
+            .records
+            .values()
+            .filter(|record| !record.is_running())
+            .map(|record| (record.started_at_ms, record.terminal_id.clone()))
+            .collect();
+        ended.sort();
+        let excess = self.records.len().saturating_sub(MAX_RECORDS);
+        for (_, id) in ended.drain(..excess.min(ended.len())) {
+            self.records.remove(&id);
+        }
+        let old = ended.len().saturating_sub(MAX_RECORDS_WITH_OUTPUT);
+        for (_, id) in ended.drain(..old) {
+            if let Some(record) = self.records.get_mut(&id) {
+                drop_output(record);
+            }
+        }
+    }
+
+    /// Ends the commands that an earlier broker left running.
     pub fn reconcile(&mut self) -> Result<Vec<TerminalRecord>, String> {
         let mut reconciled = Vec::new();
-        for rec in self.records.values_mut() {
-            if matches!(rec.status.as_str(), "starting" | "running" | "stopping") {
-                let gone = platform::stop_recorded(rec.pgid);
-                rec.process_tree_gone = gone;
-                rec.status = if gone { "failed" } else { "orphaned" }.into();
-                rec.finished_at_ms = Some(now_ms());
-                reconciled.push(rec.clone());
-            }
+        for rec in self.records.values_mut().filter(|rec| rec.is_running()) {
+            rec.process_tree_gone = platform::stop_recorded(&rec.tree());
+            rec.status = ended_status(rec.process_tree_gone, "failed");
+            rec.error = Some("OpenBrowser was restarted while this command was running.".into());
+            rec.finished_at_ms = Some(now_ms());
+            reconciled.push(rec.clone());
         }
         if !reconciled.is_empty() {
             self.persist()?;
@@ -195,20 +286,23 @@ impl TerminalManager {
         if !cwd_path.is_dir() {
             return Err(format!("cwd is not an existing directory: {cwd}"));
         }
-        let clean_env: Vec<String> = env_keys
-            .into_iter()
-            .filter(|k| SAFE_RUN_ENV_KEYS.contains(&k.as_str()))
-            .collect();
+        let refused = env_keys
+            .iter()
+            .find(|key| !SAFE_RUN_ENV_KEYS.contains(&key.as_str()));
+        if let Some(key) = refused {
+            return Err(format!("the variable {key} cannot be passed to a command"));
+        }
         let prov_kind = provenance
             .get("kind")
             .and_then(Value::as_str)
             .unwrap_or("user");
         let requires_approval = prov_kind == "page" || permission_mode != "full-access";
         let timeout_seconds = normalize_timeout_seconds(timeout_seconds)?;
+        self.make_room_for_a_request()?;
         let canonical_target = json!({
             "argv": argv,
             "cwd": cwd,
-            "env_keys": clean_env,
+            "env_keys": env_keys,
             "permission_mode": permission_mode,
             "provenance": provenance,
             "timeout_seconds": timeout_seconds,
@@ -220,7 +314,7 @@ impl TerminalManager {
             display_argv: argv.clone(),
             argv,
             cwd,
-            env_keys: clean_env,
+            env_keys,
             permission_mode,
             provenance,
             timeout_seconds,
@@ -236,6 +330,20 @@ impl TerminalManager {
         };
         self.approvals.insert(request_id, req.clone());
         Ok(req)
+    }
+
+    fn make_room_for_a_request(&mut self) -> Result<(), String> {
+        while self.approvals.len() >= MAX_REQUESTS {
+            let answered = self
+                .approvals
+                .values()
+                .filter(|request| matches!(request.status.as_str(), "consumed" | "declined"))
+                .min_by_key(|request| request.created_at_ms)
+                .map(|request| request.request_id.clone())
+                .ok_or("too many commands are waiting for an answer")?;
+            self.approvals.remove(&answered);
+        }
+        Ok(())
     }
 
     pub fn decide_approval(
@@ -296,19 +404,25 @@ impl TerminalManager {
     pub fn has_active_in_path(&self, root: &Path) -> bool {
         let canon = root.real_path().unwrap_or_else(|_| root.to_path_buf());
         self.records.values().any(|rec| {
-            if !matches!(rec.status.as_str(), "starting" | "running" | "stopping") {
-                return false;
-            }
             let cwd = Path::new(&rec.cwd)
                 .real_path()
                 .unwrap_or_else(|_| PathBuf::from(&rec.cwd));
-            cwd == canon || cwd.starts_with(&canon)
+            rec.is_running() && cwd.starts_with(&canon)
         })
     }
 
+    /// Lists the commands, oldest first. Together their outputs fit in one message.
     pub fn list_records(&self) -> Vec<TerminalRecord> {
         let mut items: Vec<TerminalRecord> = self.records.values().cloned().collect();
         items.sort_by_key(|r| r.started_at_ms);
+        let mut room = MAX_LISTED_OUTPUT_BYTES;
+        for record in items.iter_mut().rev() {
+            let size = record.output.chars().map(json_char_bytes).sum();
+            match room.checked_sub(size) {
+                Some(left) => room = left,
+                None => drop_output(record),
+            }
+        }
         items
     }
 
@@ -318,309 +432,394 @@ impl TerminalManager {
         items
     }
 
-    /// Spawns a real OS process-group leader (`setsid`), streams redacted output via callback,
-    /// and updates the durable terminal record.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn spawn_terminal(
+    /// Starts an approved command and returns at once. Output goes to `on_output` piece by piece,
+    /// already without secrets, and `on_exit` runs once, after the final record is saved.
+    pub async fn start(
         manager: Arc<Mutex<Self>>,
-        terminal_id: String,
-        req: ApprovalRequest,
-        redactor: Redactor,
-        shell_env: Option<openbrowser_broker_core::shell_env::ShellEnvSnapshot>,
-        extra_env: Option<BTreeMap<String, String>>,
-        on_chunk: Arc<dyn Fn(String, String) + Send + Sync>,
-        on_exit: Arc<dyn Fn(TerminalRecord) + Send + Sync>,
+        launch: Launch,
+        on_output: OnOutput,
+        on_exit: OnExit,
     ) -> Result<TerminalRecord, String> {
-        let wrapped = Arc::new(move |tid: String, chunk: String, _is_stderr: bool| {
-            on_chunk(tid, chunk);
-        });
-        Self::spawn_terminal_with_streams(
-            manager,
-            terminal_id,
-            req,
-            redactor,
-            shell_env,
-            extra_env,
-            None,
-            wrapped,
-            on_exit,
-        )
-        .await
-    }
-
-    /// Spawns a real OS process-group leader (`setsid`) and tags each streamed chunk with
-    /// `is_stderr` so structured JSONL harnesses can parse stdout cleanly without stderr tracing
-    /// diagnostics leaking into assistant messages.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn spawn_terminal_with_streams(
-        manager: Arc<Mutex<Self>>,
-        terminal_id: String,
-        req: ApprovalRequest,
-        redactor: Redactor,
-        shell_env: Option<openbrowser_broker_core::shell_env::ShellEnvSnapshot>,
-        extra_env: Option<BTreeMap<String, String>>,
-        stdin_text: Option<String>,
-        on_chunk: Arc<dyn Fn(String, String, bool) + Send + Sync>,
-        on_exit: Arc<dyn Fn(TerminalRecord) + Send + Sync>,
-    ) -> Result<TerminalRecord, String> {
-        let mut cmd = Command::new(&req.argv[0]);
-        if req.argv.len() > 1 {
-            cmd.args(&req.argv[1..]);
-        }
-        cmd.current_dir(&req.cwd);
-        cmd.env_clear();
-        let requested = req.env_keys.iter().map(String::as_str);
-        for key in requested.chain(ALWAYS_PASSED.iter().copied()) {
-            if let Some(val) = shell_env
-                .as_ref()
-                .and_then(|s| s.get(key).map(str::to_string))
-                .or_else(|| std::env::var(key).ok())
-            {
-                cmd.env(key, val);
-            }
-        }
-        if let Some(extra) = extra_env {
-            for (k, v) in extra {
-                cmd.env(k, v);
-            }
-        }
-        let resolved_path = shell_env
-            .as_ref()
-            .map(|s| s.resolved_path())
-            .or_else(|| std::env::var("PATH").ok())
-            .unwrap_or_else(|| "/usr/bin:/bin".into());
-        cmd.env("PATH", resolved_path);
-        cmd.env("TERM", "xterm-256color");
-        cmd.env("NO_COLOR", "1");
-        cmd.stdin(if stdin_text.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        });
-        cmd.stdout(Stdio::piped());
-        cmd.stderr(Stdio::piped());
-
-        let mut child =
-            platform::spawn_tree(cmd).map_err(|e| format!("failed to spawn command: {e}"))?;
+        let mut child = platform::spawn_tree(command(&launch))
+            .map_err(|e| format!("failed to spawn command: {e}"))?;
         let tree = child.tree.clone();
-        if let (Some(mut stdin), Some(text)) = (child.stdin.take(), stdin_text) {
+        if let (Some(mut stdin), Some(text)) = (child.stdin.take(), launch.stdin) {
             // An agent that ends early closes this pipe. Its exit code tells the story.
             tokio::spawn(async move {
                 let _ = stdin.write_all(text.as_bytes()).await;
             });
         }
-
+        let id = launch.terminal_id;
+        let req = launch.request;
         let initial = TerminalRecord {
-            terminal_id: terminal_id.clone(),
-            request_id: Some(req.request_id.clone()),
-            argv: req.argv.clone(),
-            display_argv: req.display_argv.clone(),
-            cwd: req.cwd.clone(),
-            permission_mode: req.permission_mode.clone(),
-            provenance: req.provenance.clone(),
+            terminal_id: id.clone(),
+            request_id: Some(req.request_id),
+            argv: req.argv,
+            display_argv: req.display_argv,
+            cwd: req.cwd,
+            permission_mode: req.permission_mode,
+            provenance: req.provenance,
             pid: child.pid,
             pgid: tree.pgid(),
             status: "running".into(),
             exit_code: None,
             timed_out: false,
+            stopped: false,
             output: String::new(),
+            output_bytes: 0,
+            output_truncated: false,
             started_at_ms: now_ms(),
             finished_at_ms: None,
             process_tree_gone: false,
+            error: None,
+            leader_started_at_ms: tree.leader_started_at_ms(),
+            escaped: Vec::new(),
         };
-        {
+        let (ended, wait_for_end) = watch::channel(false);
+        let saved = {
             let mut guard = manager.lock().await;
-            guard.records.insert(terminal_id.clone(), initial.clone());
-            guard.active_trees.insert(terminal_id.clone(), tree.clone());
-            let _ = guard.persist();
+            guard.records.insert(id.clone(), initial.clone());
+            let saved = guard.persist();
+            if saved.is_ok() {
+                let running = Running {
+                    tree: tree.clone(),
+                    ended: wait_for_end,
+                };
+                guard.running.insert(id.clone(), running);
+            } else {
+                guard.records.remove(&id);
+            }
+            saved
+        };
+        if let Err(error) = saved {
+            // After a crash nobody would know this program, so it does not run at all.
+            stop_tree(tree).await;
+            let _ = child.wait().await;
+            return Err(error);
         }
-
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-        let tid = terminal_id.clone();
-        let mgr_bg = manager.clone();
-        let timeout_dur =
+        let output = Arc::new(std::sync::Mutex::new(Output::default()));
+        let mut readers = Vec::new();
+        if let Some(stream) = child.stdout.take() {
+            let clean = OutputRedactor::new(launch.redactor.clone(), launch.format);
+            let reader = Reader::new(&output, &on_output, &tree, clean, false);
+            readers.push(tokio::spawn(reader.read(stream)));
+        }
+        if let Some(stream) = child.stderr.take() {
+            let clean = OutputRedactor::new(launch.redactor, Format::Text);
+            let reader = Reader::new(&output, &on_output, &tree, clean, true);
+            readers.push(tokio::spawn(reader.read(stream)));
+        }
+        let limit =
             (req.timeout_seconds > 0.0).then(|| Duration::from_secs_f64(req.timeout_seconds));
-
         tokio::spawn(async move {
-            let output_acc = Arc::new(Mutex::new(String::new()));
-            let mut tasks = Vec::new();
-            for (is_stderr, stream_opt) in [
-                (
-                    false,
-                    stdout.map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
-                ),
-                (
-                    true,
-                    stderr.map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
-                ),
-            ] {
-                if let Some(stream) = stream_opt {
-                    let acc = output_acc.clone();
-                    let r = redactor.clone();
-                    let cb = on_chunk.clone();
-                    let tid_c = tid.clone();
-                    tasks.push(tokio::spawn(async move {
-                        let mut reader = BufReader::new(stream);
-                        let mut line = String::new();
-                        while let Ok(n) = reader.read_line(&mut line).await {
-                            if n == 0 {
-                                break;
-                            }
-                            let clean = r.redact_text(&line);
-                            {
-                                let mut buf = acc.lock().await;
-                                if buf.len() < 256 * 1024 {
-                                    buf.push_str(&clean);
-                                }
-                            }
-                            cb(tid_c.clone(), clean, is_stderr);
-                            line.clear();
-                        }
-                    }));
-                }
-            }
-
-            let (exit_code, timed_out, wait_failed) = match timeout_dur {
-                Some(duration) => match tokio::time::timeout(duration, child.wait()).await {
-                    Ok(Ok(status)) => (platform::exit_code(status), false, false),
-                    Ok(Err(_)) => (None, false, true),
-                    Err(_) => {
-                        let _ = tree.stop();
-                        let status = child.wait().await.ok();
-                        (status.and_then(platform::exit_code), true, false)
-                    }
-                },
-                None => match child.wait().await {
-                    Ok(status) => (platform::exit_code(status), false, false),
-                    Err(_) => (None, false, true),
-                },
+            let result = wait(&manager, &id, &mut child, limit).await;
+            let gone = finish_output(readers, tree).await;
+            let output = std::mem::take(&mut *lock(&output));
+            let record = {
+                let mut guard = manager.lock().await;
+                guard.running.remove(&id);
+                let Some(record) = guard.records.get_mut(&id) else {
+                    return;
+                };
+                let failed = output.error.is_some() || result.is_err();
+                record.timed_out = matches!(result, Ok((_, true)));
+                record.exit_code = result.as_ref().ok().and_then(|(code, _)| *code);
+                record.status = ended_status(gone, if failed { "failed" } else { "exited" });
+                record.error = output.error.or(result.err());
+                record.output_truncated = output.truncated;
+                record.output_bytes = output.bytes;
+                record.output = output.text;
+                record.process_tree_gone = gone;
+                record.finished_at_ms = Some(now_ms());
+                record.escaped.clear();
+                let record = record.clone();
+                let _ = guard.persist();
+                record
             };
-            // A helper the program left behind can hold its output open. Read what is already
-            // there, end the helper, then read to the end.
-            let aborts: Vec<_> = tasks.iter().map(|task| task.abort_handle()).collect();
-            let mut readers = std::pin::pin!(async {
-                for task in tasks {
-                    let _ = task.await;
+            if let Err(error) = on_exit(record).await {
+                let mut guard = manager.lock().await;
+                if let Some(record) = guard.records.get_mut(&id) {
+                    record.status = ended_status(gone, "failed");
+                    record.error.get_or_insert(error);
                 }
-            });
-            let drained = tokio::time::timeout(OUTPUT_GRACE, &mut readers).await;
-            let gone = tree.stop();
-            if drained.is_err() && tokio::time::timeout(OUTPUT_LIMIT, readers).await.is_err() {
-                aborts.iter().for_each(|task| task.abort());
+                let _ = guard.persist();
             }
-            let collected = output_acc.lock().await.clone();
-
-            let final_rec = {
-                let mut guard = mgr_bg.lock().await;
-                guard.active_trees.remove(&tid);
-                if let Some(rec) = guard.records.get_mut(&tid) {
-                    rec.output = collected;
-                    rec.exit_code = exit_code;
-                    rec.timed_out = rec.timed_out || timed_out;
-                    rec.process_tree_gone = gone;
-                    rec.finished_at_ms = Some(now_ms());
-                    if rec.status != "stopping" {
-                        rec.status = if !gone {
-                            "orphaned".into()
-                        } else if wait_failed {
-                            "failed".into()
-                        } else {
-                            "exited".into()
-                        };
-                    } else {
-                        rec.status = if gone {
-                            "exited".into()
-                        } else {
-                            "orphaned".into()
-                        };
-                    }
-                    let cloned = rec.clone();
-                    let _ = guard.persist();
-                    Some(cloned)
-                } else {
-                    None
-                }
-            };
-            if let Some(rec) = final_rec {
-                on_exit(rec);
-            }
+            let _ = ended.send(true);
         });
-
         Ok(initial)
     }
 
-    /// EX18 control lane: kills the owned process group immediately without waiting on journal lock.
-    pub fn stop_terminal(&mut self, terminal_id: &str) -> Result<TerminalRecord, String> {
-        let tree = self.active_trees.remove(terminal_id);
-        let rec = self
+    /// EX18 control lane: ends a command and everything it started. It needs no journal, so a
+    /// full disk never prevents a stop. Stopping an ended command returns its record unchanged.
+    pub async fn stop(
+        manager: &Arc<Mutex<Self>>,
+        terminal_id: &str,
+    ) -> Result<TerminalRecord, String> {
+        let (record, running) = {
+            let mut guard = manager.lock().await;
+            let running = guard.running.get(terminal_id).cloned();
+            let record = guard
+                .records
+                .get_mut(terminal_id)
+                .ok_or("unknown terminal_id")?;
+            if running.is_some() {
+                record.status = "stopping".into();
+                record.stopped = true;
+            }
+            (record.clone(), running)
+        };
+        let gone = match running {
+            Some(Running { tree, mut ended }) => {
+                let gone = stop_tree(tree).await;
+                let end = ended.wait_for(|ended| *ended);
+                if tokio::time::timeout(STOP_LIMIT, end).await.is_ok() {
+                    let guard = manager.lock().await;
+                    return guard
+                        .records
+                        .get(terminal_id)
+                        .cloned()
+                        .ok_or_else(|| "unknown terminal_id".into());
+                }
+                gone
+            }
+            // An ended command is only touched again when a program of it was still running.
+            None if record.status != "orphaned" => return Ok(record),
+            None => {
+                let tree = record.tree();
+                let stop = tokio::task::spawn_blocking(move || platform::stop_recorded(&tree));
+                stop.await.unwrap_or(false)
+            }
+        };
+        let mut guard = manager.lock().await;
+        let record = guard
             .records
             .get_mut(terminal_id)
-            .ok_or_else(|| "unknown terminal_id".to_string())?;
-        let gone = match tree {
-            Some(tree) => tree.stop(),
-            None if rec.pgid.is_some() => platform::stop_recorded(rec.pgid),
-            // Nothing identifies the processes, so only an earlier proof counts.
-            None => rec.process_tree_gone,
+            .ok_or("unknown terminal_id")?;
+        record.process_tree_gone = gone;
+        record.status = ended_status(gone, "exited");
+        record.finished_at_ms = Some(now_ms());
+        let record = record.clone();
+        let _ = guard.persist();
+        Ok(record)
+    }
+}
+
+/// Checks the program of a command before anyone is asked to approve it.
+pub fn check_program(program: &str, path: &str) -> Result<(), String> {
+    let is_separator = |letter: char| letter == '/' || (cfg!(windows) && letter == '\\');
+    if !program.contains(is_separator) {
+        let found = platform::find_program(program, &platform::path_dirs(path));
+        return match found.filter(|_| !program.is_empty()) {
+            Some(_) => Ok(()),
+            None => Err(format!("the program {program} was not found")),
         };
-        rec.process_tree_gone = gone;
-        rec.finished_at_ms = Some(now_ms());
-        rec.status = if gone {
-            "exited".into()
-        } else {
-            "orphaned".into()
-        };
-        let snapshot = rec.clone();
-        let _ = self.persist();
-        Ok(snapshot)
+    }
+    if !Path::new(program).is_absolute() {
+        return Err("a program must be a name or a full path".into());
+    }
+    if program
+        .split(is_separator)
+        .any(|part| part == "." || part == "..")
+    {
+        return Err("the path of a program must not contain . or .. folders".into());
+    }
+    if !platform::is_executable(Path::new(program)) {
+        return Err(format!("{program} does not exist or cannot be run"));
+    }
+    Ok(())
+}
+
+fn command(launch: &Launch) -> Command {
+    let request = &launch.request;
+    let shell_env = launch.shell_env.as_ref();
+    let mut command = Command::new(&request.argv[0]);
+    command.args(&request.argv[1..]);
+    command.current_dir(&request.cwd);
+    command.env_clear();
+    let requested = request.env_keys.iter().map(String::as_str);
+    for key in requested.chain(ALWAYS_PASSED.iter().copied()) {
+        let value = shell_env
+            .and_then(|env| env.get(key).map(str::to_string))
+            .or_else(|| std::env::var(key).ok());
+        if let Some(value) = value {
+            command.env(key, value);
+        }
+    }
+    command.envs(&launch.extra_env);
+    let path = shell_env
+        .map(ShellEnvSnapshot::resolved_path)
+        .or_else(|| std::env::var("PATH").ok())
+        .unwrap_or_else(|| "/usr/bin:/bin".into());
+    command.env("PATH", path);
+    command.env("TERM", "xterm-256color");
+    command.env("NO_COLOR", "1");
+    command.stdin(match launch.stdin {
+        Some(_) => Stdio::piped(),
+        None => Stdio::null(),
+    });
+    command.stdout(Stdio::piped());
+    command.stderr(Stdio::piped());
+    command
+}
+
+fn ended_status(gone: bool, when_gone: &str) -> String {
+    if gone { when_gone } else { "orphaned" }.into()
+}
+
+fn drop_output(record: &mut TerminalRecord) {
+    if !record.output.is_empty() {
+        record.output.clear();
+        record.output_truncated = true;
+    }
+}
+
+/// Ending programs waits for them, so it runs outside the threads that serve requests.
+async fn stop_tree(tree: Arc<ProcessTree>) -> bool {
+    tokio::task::spawn_blocking(move || tree.stop())
+        .await
+        .unwrap_or(false)
+}
+
+/// Waits for the program to end and returns its exit code and whether the time limit ended it.
+async fn wait(
+    manager: &Arc<Mutex<TerminalManager>>,
+    id: &str,
+    child: &mut SpawnedTree,
+    limit: Option<Duration>,
+) -> Result<(Option<i32>, bool), String> {
+    let tree = child.tree.clone();
+    let mut observe = tokio::time::interval(OBSERVE_EVERY);
+    let mut timed_out = false;
+    let end = tokio::time::Instant::now() + limit.unwrap_or_default();
+    loop {
+        tokio::select! {
+            status = child.wait() => {
+                let status = status.map_err(|e| format!("the command cannot be followed: {e}"))?;
+                return Ok((platform::exit_code(status), timed_out));
+            }
+            _ = tokio::time::sleep_until(end), if limit.is_some() && !timed_out => {
+                timed_out = true;
+                stop_tree(tree.clone()).await;
+            }
+            _ = observe.tick() => {
+                if tree.observe() {
+                    let mut guard = manager.lock().await;
+                    if let Some(record) = guard.records.get_mut(id) {
+                        record.escaped = tree.escaped();
+                    }
+                    let _ = guard.persist();
+                }
+            }
+        }
+    }
+}
+
+/// Reads what is left and ends every helper the program left behind. A helper can hold the output
+/// open, so it is read, then the helper is ended, then the output is read to its end.
+async fn finish_output(readers: Vec<tokio::task::JoinHandle<()>>, tree: Arc<ProcessTree>) -> bool {
+    let aborts: Vec<_> = readers.iter().map(|task| task.abort_handle()).collect();
+    let mut readers = std::pin::pin!(futures_util::future::join_all(readers));
+    let drained = tokio::time::timeout(OUTPUT_GRACE, &mut readers).await;
+    let gone = stop_tree(tree).await;
+    if drained.is_err() && tokio::time::timeout(OUTPUT_LIMIT, readers).await.is_err() {
+        aborts.iter().for_each(|task| task.abort());
+    }
+    gone
+}
+
+#[derive(Default)]
+struct Output {
+    text: String,
+    bytes: u64,
+    truncated: bool,
+    /// Why the output could not be recorded.
+    error: Option<String>,
+}
+
+impl Output {
+    fn add(&mut self, text: &str, bytes: usize) {
+        self.bytes += bytes as u64;
+        self.text += text;
+        // Cutting at every piece would copy the text each time, so it may grow to twice its size.
+        if self.text.len() > 2 * MAX_OUTPUT_BYTES {
+            self.keep_end();
+        }
+    }
+
+    /// Keeps as much of the end as fits in `MAX_OUTPUT_BYTES` once it is written as JSON.
+    fn keep_end(&mut self) {
+        let mut size = 0;
+        let mut start = self.text.len();
+        for (at, letter) in self.text.char_indices().rev() {
+            size += json_char_bytes(letter);
+            if size > MAX_OUTPUT_BYTES {
+                self.truncated = true;
+                break;
+            }
+            start = at;
+        }
+        self.text.drain(..start);
+    }
+}
+
+fn lock<T>(value: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    value.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+struct Reader {
+    output: Arc<std::sync::Mutex<Output>>,
+    on_output: OnOutput,
+    tree: Arc<ProcessTree>,
+    clean: OutputRedactor,
+    is_stderr: bool,
+}
+
+impl Reader {
+    fn new(
+        output: &Arc<std::sync::Mutex<Output>>,
+        on_output: &OnOutput,
+        tree: &Arc<ProcessTree>,
+        clean: OutputRedactor,
+        is_stderr: bool,
+    ) -> Self {
+        Self {
+            output: output.clone(),
+            on_output: on_output.clone(),
+            tree: tree.clone(),
+            clean,
+            is_stderr,
+        }
+    }
+
+    async fn read(mut self, mut stream: impl AsyncRead + Unpin) {
+        let mut buffer = vec![0; 32 * 1024];
+        loop {
+            let count = stream.read(&mut buffer).await.unwrap_or(0);
+            let text = match count {
+                0 => self.clean.finish(),
+                _ => self.clean.push(&buffer[..count]),
+            };
+            let recorded = {
+                let mut output = lock(&self.output);
+                output.add(&text, count);
+                if count == 0 {
+                    output.keep_end();
+                }
+                output.error.is_none()
+            };
+            if recorded && !text.is_empty() {
+                if let Err(error) = (self.on_output)(text, self.is_stderr).await {
+                    lock(&self.output).error.get_or_insert(error);
+                    stop_tree(self.tree.clone()).await;
+                }
+            }
+            if count == 0 {
+                return;
+            }
+        }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_running_terminal_without_a_tree_is_not_reported_gone() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let mut manager = TerminalManager::open(dir.path().join("terminals.json")).unwrap();
-        let record = |status: &str, gone: bool| {
-            serde_json::from_value::<TerminalRecord>(json!({
-                "terminal_id": "t1", "request_id": null, "argv": ["x"], "display_argv": ["x"],
-                "cwd": "/", "permission_mode": "supervised", "provenance": {"kind": "user"},
-                "pid": null, "pgid": null, "status": status, "exit_code": null, "output": "",
-                "started_at_ms": 1, "finished_at_ms": null, "process_tree_gone": gone,
-            }))
-            .unwrap()
-        };
-        manager
-            .records
-            .insert("t1".into(), record("running", false));
-        let stopped = manager.stop_terminal("t1").unwrap();
-        assert!(!stopped.process_tree_gone);
-        assert_eq!(stopped.status, "orphaned");
-
-        manager.records.insert("t1".into(), record("exited", true));
-        let stopped = manager.stop_terminal("t1").unwrap();
-        assert!(stopped.process_tree_gone);
-        assert_eq!(stopped.status, "exited");
-    }
-
-    #[test]
-    fn safe_environment_includes_windows_temp() {
-        for key in ["TEMP", "TMP", "SYSTEMDRIVE", "PROGRAMDATA", "USERNAME"] {
-            assert!(SAFE_RUN_ENV_KEYS.contains(&key), "{key}");
-        }
-    }
-
-    #[test]
-    fn timeout_normalization_treats_zero_as_unbounded_and_clamps_positive() {
-        assert_eq!(normalize_timeout_seconds(0.0), Ok(0.0));
-        assert_eq!(normalize_timeout_seconds(0.01), Ok(0.1));
-        assert_eq!(normalize_timeout_seconds(90.0), Ok(90.0));
-        assert_eq!(normalize_timeout_seconds(9999.0), Ok(3600.0));
-        assert!(normalize_timeout_seconds(-1.0).is_err());
-        assert!(normalize_timeout_seconds(f64::NAN).is_err());
-        assert!(normalize_timeout_seconds(f64::INFINITY).is_err());
-    }
-}
+#[path = "terminal_tests.rs"]
+mod tests;
