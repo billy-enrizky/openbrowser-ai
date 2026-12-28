@@ -8,7 +8,8 @@ use crate::remote_transport::{open_remote_client, RemoteAuth, RemoteClient, Remo
 use crate::secrets::{default_secret_store, SecretStore};
 use crate::skills::{pinned_digest, SkillInstaller};
 use crate::state_stores::{
-    ParityDomainStore, SettingsAndMcpStore, TabActionAuditLedger, ThreadAndQueueStore,
+    forget_old_runs, run_record_active, ParityDomainStore, SettingsAndMcpStore,
+    TabActionAuditLedger, ThreadAndQueueStore,
 };
 use crate::store::{
     constant_time_eq, ensure_private_dir, load_or_create_host_id, new_id, now_ms, read_versioned,
@@ -119,8 +120,6 @@ struct RemotePeerConnection {
 }
 
 type SharedState = Arc<Mutex<BrokerState>>;
-/// How many runs are remembered. Their answers stay in their threads.
-const MAX_RUNS: usize = 200;
 const MAX_LISTED_TOOLS_BYTES: usize = 512 * 1024;
 /// Leaves room for the response envelope and for replaced secrets.
 const AGENT_SESSIONS_PAYLOAD_BYTES: usize = MAX_MESSAGE_BYTES - 65_536;
@@ -280,7 +279,7 @@ impl BrokerState {
         // EX32 restart reconciliation: an orchestrator worker left active at broker
         // shutdown must not keep a child run active or a child thread working.
         let reconcile_now = now_ms();
-        let mut reconciled_worker_runs = 0usize;
+        let mut reconciled_run_ids: Vec<String> = Vec::new();
         for orch in domain.orchestrators.values() {
             for worker in &orch.workers {
                 if worker.error.as_deref() != Some("broker restarted before worker completed") {
@@ -306,7 +305,7 @@ impl BrokerState {
                         rec["error"] = json!("broker restarted before worker completed");
                         rec["updated_at_ms"] = json!(reconcile_now);
                         domain.runs.insert(run_id.to_string(), rec);
-                        reconciled_worker_runs += 1;
+                        reconciled_run_ids.push(run_id.to_string());
                     }
                 }
                 if let Some(thread) = threads.threads.get_mut(&worker.thread_id) {
@@ -317,10 +316,11 @@ impl BrokerState {
                 }
             }
         }
-        if reconciled_worker_runs > 0 {
-            let _ = domain.save_runs();
+        if !reconciled_run_ids.is_empty() {
+            let ids: Vec<&str> = reconciled_run_ids.iter().map(String::as_str).collect();
+            let _ = domain.save_runs(&ids);
         }
-        if reconciled_worker_runs > 0 || !domain.orchestrators.is_empty() {
+        if !reconciled_run_ids.is_empty() || !domain.orchestrators.is_empty() {
             let _ = threads.save();
         }
 
@@ -1830,14 +1830,6 @@ fn map_err(err: String) -> (String, String) {
     (code.into(), err)
 }
 
-/// EX40: A run is active while its terminal process may still exist or be stopping.
-fn run_record_active(run: &Value) -> bool {
-    let status = run.get("status").and_then(Value::as_str).unwrap_or("");
-    let state = run.get("state").and_then(Value::as_str).unwrap_or("");
-    matches!(status, "starting" | "running" | "streaming" | "stopping")
-        || matches!(state, "planning" | "launching" | "running" | "stopping")
-}
-
 /// Lists runs, newest first, without their texts. `run.get` returns a whole run. The tools of the
 /// newest runs are included while they fit in one message.
 fn list_runs(
@@ -1918,20 +1910,6 @@ fn trim_agent_sessions_reply(
     }
 }
 
-/// Keeps every active run and the newest ended ones.
-fn forget_old_runs(runs: &mut BTreeMap<String, Value>) {
-    let mut ended: Vec<(i64, String)> = runs
-        .iter()
-        .filter(|(_, run)| !run_record_active(run))
-        .map(|(id, run)| (run["created_at_ms"].as_i64().unwrap_or(0), id.clone()))
-        .collect();
-    ended.sort();
-    let excess = runs.len().saturating_sub(MAX_RUNS).min(ended.len());
-    for (_, id) in ended.drain(..excess) {
-        runs.remove(&id);
-    }
-}
-
 /// Marks runs that were active when the broker stopped, and frees their threads.
 fn fail_interrupted_runs(
     domain: &mut ParityDomainStore,
@@ -1963,7 +1941,8 @@ fn fail_interrupted_runs(
         domain.runs.insert(id.clone(), run);
     }
     threads.save()?;
-    domain.save_runs()?;
+    let ids: Vec<&str> = active.iter().map(String::as_str).collect();
+    domain.save_runs(&ids)?;
     for id in &active {
         events.append("run.failed", domain.runs[id].clone())?;
     }
@@ -3401,7 +3380,7 @@ fn spawn_thread_run(
                 "worker_id": worker_id.clone(),
             });
             s.domain.runs.insert(run_id.clone(), run_rec.clone());
-            forget_old_runs(&mut s.domain.runs);
+            let forgotten = forget_old_runs(&mut s.domain.runs);
             let redactor = s.redactor.clone();
             let metadata = json!({
                 "run_id": run_id,
@@ -3443,7 +3422,10 @@ fn spawn_thread_run(
                 }
             }
             let _ = s.threads.save();
-            let _ = s.domain.save_runs();
+            let _ = s.domain.save_run(&run_id);
+            for old in &forgotten {
+                let _ = s.domain.save_run(old);
+            }
             let _ = s.emit_event("run.requested", run_rec);
             started_item
         };
@@ -3501,7 +3483,7 @@ fn spawn_thread_run(
                     if checkpoint {
                         last_checkpoint_chars = current_chars;
                         last_checkpoint_ms = now;
-                        let _ = s.domain.save_runs();
+                        let _ = s.domain.save_run(&r_w);
                     }
                     let mut lost = false;
                     for (event_type, payload) in outgoing {
@@ -3686,7 +3668,7 @@ fn spawn_thread_run(
                     }
                     s.domain.runs.insert(r2.clone(), final_rec.clone());
                     let _ = s.threads.save();
-                    let _ = s.domain.save_runs();
+                    let _ = s.domain.save_run(&r2);
                     let mut worker_event: Option<Value> = None;
                     let mut orchestrator_event: Option<Value> = None;
                     let mut worker_error: Option<String> = None;
@@ -3852,7 +3834,7 @@ fn spawn_thread_run(
                     }
                     started_rec = rec.clone();
                 }
-                let _ = s.domain.save_runs();
+                let _ = s.domain.save_run(&run_id);
                 let mut worker_attached: Option<Value> = None;
                 let mut worker_attach_error: Option<String> = None;
                 if let (Some(oid), Some(wid)) =
@@ -3921,7 +3903,7 @@ fn spawn_thread_run(
                     }
                 }
                 let _ = s.threads.save();
-                let _ = s.domain.save_runs();
+                let _ = s.domain.save_run(&run_id);
                 let _ = s.emit_event(
                     "run.error",
                     json!({"run_id": run_id, "thread_id": tid, "message": err, "surface": if side { json!("side") } else { Value::Null }}),
@@ -4054,7 +4036,7 @@ async fn stop_orchestrator_targets(
     let mut events: Vec<(String, Value)> = Vec::new();
     {
         let mut s = state.lock().await;
-        let mut runs_dirty = false;
+        let mut runs_dirty: Vec<String> = Vec::new();
         let mut threads_dirty = false;
         for (oid, cancel, targets) in &plans {
             let now = now_ms();
@@ -4098,7 +4080,7 @@ async fn stop_orchestrator_targets(
                                 });
                             }
                             s.domain.runs.insert(run_id.to_string(), rec.clone());
-                            runs_dirty = true;
+                            runs_dirty.push(run_id.to_string());
                             events.push(("run.stopped".into(), rec));
                         }
                     }
@@ -4178,8 +4160,9 @@ async fn stop_orchestrator_targets(
             }
         }
         let _ = s.domain.save_orchestrators();
-        if runs_dirty {
-            let _ = s.domain.save_runs();
+        if !runs_dirty.is_empty() {
+            let ids: Vec<&str> = runs_dirty.iter().map(String::as_str).collect();
+            let _ = s.domain.save_runs(&ids);
         }
         if threads_dirty || !plans.is_empty() {
             let _ = s.threads.save();
@@ -5829,7 +5812,7 @@ async fn dispatch_rpc(
                     }
                 }
                 let _ = s.threads.save();
-                let _ = s.domain.save_runs();
+                let _ = s.domain.save_run(&run_id);
                 (tid, terminal_id)
             };
             let stop_result = if let Some(terminal_id) = terminal_id.as_deref() {
@@ -5949,7 +5932,7 @@ async fn dispatch_rpc(
             }
             s.domain.runs.insert(run_id.clone(), final_rec.clone());
             let _ = s.threads.save();
-            let _ = s.domain.save_runs();
+            let _ = s.domain.save_run(&run_id);
             let _ = s.emit_event("run.stopped", final_rec.clone());
             Ok(final_rec)
         }
@@ -6969,7 +6952,7 @@ async fn dispatch_rpc(
                         ));
                     }
                     s.domain.runs.remove(&run_id);
-                    s.domain.save_runs().map_err(map_err)?;
+                    s.domain.save_run(&run_id).map_err(map_err)?;
                     let receipt = json!({
                         "receipt_id": new_id(),
                         "issuer": "openbrowser-broker",

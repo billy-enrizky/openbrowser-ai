@@ -997,6 +997,91 @@ fn toml_value_from_json(value: &Value) -> Result<toml_edit::Value, String> {
     }
 }
 
+/// How many runs are remembered. Their answers stay in their threads.
+pub const MAX_RUNS: usize = 200;
+
+/// EX40: A run is active while its terminal process may still exist or is stopping.
+pub fn run_record_active(run: &Value) -> bool {
+    let status = run.get("status").and_then(Value::as_str).unwrap_or("");
+    let state = run.get("state").and_then(Value::as_str).unwrap_or("");
+    matches!(status, "starting" | "running" | "streaming" | "stopping")
+        || matches!(state, "planning" | "launching" | "running" | "stopping")
+}
+
+/// Keeps every active run and the newest ended ones. Returns the ids that were forgotten.
+pub fn forget_old_runs(runs: &mut BTreeMap<String, Value>) -> Vec<String> {
+    let mut ended: Vec<(i64, String)> = runs
+        .iter()
+        .filter(|(_, run)| !run_record_active(run))
+        .map(|(id, run)| (run["created_at_ms"].as_i64().unwrap_or(0), id.clone()))
+        .collect();
+    ended.sort();
+    let excess = runs.len().saturating_sub(MAX_RUNS).min(ended.len());
+    let mut forgotten = Vec::new();
+    for (_, id) in ended.drain(..excess) {
+        runs.remove(&id);
+        forgotten.push(id);
+    }
+    forgotten
+}
+
+/// Reads one file per run under `runs/`. An old `runs.json` is read once, its runs are written
+/// as files, and it is kept as `runs.json.moved`.
+fn load_runs(data_dir: &Path) -> Result<BTreeMap<String, Value>, String> {
+    let dir = data_dir.join("runs");
+    let mut runs = BTreeMap::new();
+    if dir.is_dir() {
+        for entry in fs::read_dir(&dir).map_err(|e| format!("read runs {}: {e}", dir.display()))? {
+            let entry = entry.map_err(|e| format!("read runs {}: {e}", dir.display()))?;
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            let Some(id) = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            let Some(run) = read_versioned(&path)?.1 else {
+                continue;
+            };
+            if run.is_object() {
+                runs.insert(id, run);
+            }
+        }
+    }
+    let legacy = data_dir.join("runs.json");
+    if legacy.exists() {
+        let saved: BTreeMap<String, Value> = read_state(&legacy)?;
+        for (id, run) in saved {
+            if !run.is_object() {
+                continue;
+            }
+            if let std::collections::btree_map::Entry::Vacant(entry) = runs.entry(id) {
+                write_versioned(&dir.join(format!("{}.json", entry.key())), &run)?;
+                entry.insert(run);
+            }
+        }
+        let moved = data_dir.join("runs.json.moved");
+        if moved.exists() {
+            let _ = fs::remove_file(&moved);
+        }
+        fs::rename(&legacy, &moved)
+            .map_err(|e| format!("keep old runs file {}: {e}", legacy.display()))?;
+    }
+    let forgotten = forget_old_runs(&mut runs);
+    for id in forgotten {
+        match fs::remove_file(dir.join(format!("{id}.json"))) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("remove old run {id}: {error}")),
+        }
+    }
+    Ok(runs)
+}
+
 /// EX34 / EX35 / EX36 / EX13 / EX32 / EX20 / EX21 combined parity domain store.
 pub struct ParityDomainStore {
     data_dir: PathBuf,
@@ -1060,7 +1145,7 @@ impl ParityDomainStore {
             automations: crate::automations::load(
                 read_versioned(&data_dir.join("automations.json"))?.1,
             ),
-            runs: read_state(&data_dir.join("runs.json"))?,
+            runs: load_runs(data_dir)?,
         };
         store.normalize_remote_records();
         Ok(store)
@@ -2036,8 +2121,28 @@ impl ParityDomainStore {
         self.save_file("automations.json", &self.automations)
     }
 
-    pub fn save_runs(&self) -> Result<(), String> {
-        self.save_file("runs.json", &self.runs)
+    fn run_path(&self, run_id: &str) -> PathBuf {
+        self.data_dir.join("runs").join(format!("{run_id}.json"))
+    }
+
+    /// Writes the one run that changed. A run no longer in memory loses its file.
+    pub fn save_run(&self, run_id: &str) -> Result<(), String> {
+        let path = self.run_path(run_id);
+        match self.runs.get(run_id) {
+            Some(run) => write_versioned(&path, run),
+            None => match fs::remove_file(&path) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(error.to_string()),
+            },
+        }
+    }
+
+    pub fn save_runs(&self, run_ids: &[&str]) -> Result<(), String> {
+        for run_id in run_ids {
+            self.save_run(run_id)?;
+        }
+        Ok(())
     }
 
     pub fn canonical_summary_sha(&self) -> String {
