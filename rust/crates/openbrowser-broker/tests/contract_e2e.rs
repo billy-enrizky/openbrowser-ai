@@ -4,9 +4,12 @@ mod support;
 
 use serde_json::{json, Value};
 use std::fs;
+use std::net::TcpListener;
 use std::path::Path;
+use std::time::Duration;
 use support::*;
 use tempfile::TempDir;
+use tungstenite::Message;
 
 const LINEAR_KEY: &str = "lin_demo_not_a_real_key_12345";
 const HOOK_SECRET: &str = "demo-hook-secret-98765";
@@ -1109,4 +1112,26 @@ async fn skills_are_linked_only_into_the_home_of_the_agents() {
     let skill = ".codex/skills/openbrowser/setup/SKILL.md";
     assert!(home.path().join(skill).is_file(), "{reply}");
     assert!(!account.path().join(".codex/skills").exists(), "{reply}");
+}
+
+/// A slow sign-in service must not hold up anything else that the page asks for.
+#[tokio::test]
+async fn the_broker_answers_while_a_key_is_checked() {
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/models", silent.local_addr().unwrap());
+    let home = TempDir::new().unwrap();
+    let providers = json!({"openai": {"validation_url": address}});
+    fs::write(home.path().join("providers.json"), providers.to_string()).unwrap();
+    let broker = start_broker(home.path()).await;
+    let mut checking = pair(&broker).await;
+    let frame = json!({"v": 1, "type": "auth.api_key.validate", "id": "check",
+        "payload": {"provider": "openai", "api_key": "demo-key-not-real-24680"}});
+    checking
+        .send(Message::Text(frame.to_string().into()))
+        .await
+        .unwrap();
+    let (_asked, _) = silent.accept().unwrap();
+    let answer = rpc(&mut checking, "thread.list", json!({}));
+    let answer = tokio::time::timeout(Duration::from_secs(5), answer).await;
+    assert_eq!(answer.expect("the broker waits")["type"], "thread.list.ok");
 }
