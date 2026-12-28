@@ -300,14 +300,14 @@ pub async fn pair(broker: &SpawnedBroker) -> Ws {
     ws
 }
 
-/// Every file below `root`, at any depth.
+/// Every file below `root`, at any depth. Windows refuses to read the locked `broker.lock`.
 pub fn files_under(root: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for entry in fs::read_dir(root).unwrap().flatten() {
         let path = entry.path();
         if path.is_dir() {
             found.extend(files_under(&path));
-        } else {
+        } else if path.file_name() != Some("broker.lock".as_ref()) {
             found.push(path);
         }
     }

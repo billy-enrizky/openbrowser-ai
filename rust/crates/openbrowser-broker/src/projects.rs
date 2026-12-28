@@ -12,9 +12,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write as _;
+use std::io::{Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
 pub const SKIP_DIRS: [&str; 8] = [
     ".git",
@@ -124,29 +125,40 @@ fn wait_output_bounded(
     mut child: std::process::Child,
     timeout: std::time::Duration,
 ) -> Result<std::process::Output, String> {
-    let start = std::time::Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => {
-                return child
-                    .wait_with_output()
-                    .map_err(|e| format!("git output failed: {e}"));
+    // Read while the program runs. A full pipe would stop it before it could end.
+    let read = |stream: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut stream) = stream {
+                let _ = stream.read_to_end(&mut bytes);
             }
-            Ok(None) => {
-                if start.elapsed() >= timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err("git command timed out".into());
-                }
+            bytes
+        })
+    };
+    let stdout = read(child.stdout.take().map(|stream| Box::new(stream) as _));
+    let stderr = read(child.stderr.take().map(|stream| Box::new(stream) as _));
+    let start = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if start.elapsed() < timeout => {
                 std::thread::sleep(std::time::Duration::from_millis(15));
             }
-            Err(e) => {
+            stopped => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("git wait failed: {e}"));
+                return Err(match stopped {
+                    Err(e) => format!("git wait failed: {e}"),
+                    Ok(_) => "git command timed out".into(),
+                });
             }
         }
-    }
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
+    })
 }
 
 /// Cross-platform path to a program that immediately exits non-zero so git never prompts.
@@ -162,8 +174,37 @@ fn askpass_false_path() -> &'static str {
 
 /// Read-only git invocation with bounded timeout. Mirrors the Python broker's safe env and never prompts.
 fn git_cmd(cwd: &Path, args: &[&str]) -> Result<String, String> {
+    git_read(cwd, args, outside_autocrlf())
+}
+
+/// The line-ending setting of this computer, which Git for Windows turns on by default.
+fn outside_autocrlf() -> Option<&'static str> {
+    static SETTING: OnceLock<Option<String>> = OnceLock::new();
+    SETTING
+        .get_or_init(|| {
+            ["--global", "--system"].iter().find_map(|scope| {
+                let args = ["config", scope, "--get", "core.autocrlf"];
+                let value = git_write_cmd(&std::env::temp_dir(), &args).ok()?;
+                Some(value.trim().to_string()).filter(|value| !value.is_empty())
+            })
+        })
+        .as_deref()
+}
+
+/// Reads with this computer's git settings switched off, except for line endings. Checkouts
+/// use them, so without them every converted file would look modified.
+fn git_read(cwd: &Path, args: &[&str], autocrlf: Option<&str>) -> Result<String, String> {
+    let mut line_endings = Vec::new();
+    if let Some(value) = autocrlf {
+        // `-c` would win over a setting of the repository itself.
+        let own = ["config", "--local", "--get", "core.autocrlf"];
+        if git_read(cwd, &own, None).is_err() {
+            line_endings = vec!["-c".to_string(), format!("core.autocrlf={value}")];
+        }
+    }
     let child = Command::new("git")
         .args(GIT_SAFE_GLOBAL_ARGS)
+        .args(line_endings)
         .args(args)
         .current_dir(cwd)
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -3068,6 +3109,53 @@ impl ProjectManager {
 mod tests {
     use super::*;
 
+    fn repo_with_file(content: &str) -> tempfile::TempDir {
+        let dir = tempfile::TempDir::new().unwrap();
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["config", "user.name", "Test"],
+            vec!["config", "user.email", "test@openbrowser.invalid"],
+        ] {
+            git_write_cmd(dir.path(), &args).unwrap();
+        }
+        fs::write(dir.path().join("file.txt"), content).unwrap();
+        let no_conversion = ["-c", "core.autocrlf=false"];
+        for args in [vec!["add", "file.txt"], vec!["commit", "-q", "-m", "seed"]] {
+            git_write_cmd(dir.path(), &[&no_conversion[..], &args].concat()).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn converted_line_endings_do_not_count_as_changes() {
+        let repo = repo_with_file("one\ntwo\n");
+        // A checkout by Git for Windows, which converts line endings by default.
+        let file = repo.path().join("file.txt");
+        fs::remove_file(&file).unwrap();
+        let checkout = ["-c", "core.autocrlf=true", "checkout", "--", "file.txt"];
+        git_write_cmd(repo.path(), &checkout).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "one\r\ntwo\r\n");
+        let status = |outside| {
+            git_read(repo.path(), &["status", "--porcelain"], outside)
+                .unwrap()
+                .trim()
+                .to_string()
+        };
+        assert_eq!(status(Some("true")), "");
+        assert_eq!(status(None), "M file.txt");
+        git_write_cmd(repo.path(), &["config", "core.autocrlf", "false"]).unwrap();
+        assert_eq!(status(Some("true")), "M file.txt");
+    }
+
+    #[test]
+    fn large_git_output_is_read_completely() {
+        let repo = repo_with_file("");
+        let content = "a line of text\n".repeat(200_000);
+        fs::write(repo.path().join("file.txt"), &content).unwrap();
+        let diff = git_cmd(repo.path(), &["diff", "--no-ext-diff", "--", "file.txt"]).unwrap();
+        assert!(diff.len() > content.len(), "{}", diff.len());
+    }
+
     #[cfg(unix)]
     #[test]
     fn resolve_editor_uses_supplied_shell_path_and_allowlist() {
@@ -3894,10 +3982,7 @@ mod tests {
             format!("#!/bin/sh\nprintf '%s' \"$1\" > '{}'\n", marker_s),
         )
         .unwrap();
-        #[cfg(unix)]
-        {
-            platform::make_executable(&editor);
-        }
+        platform::make_executable(&editor);
         let unknown_editor = manager
             .open_editor(
                 Some("default"),
@@ -3910,27 +3995,31 @@ mod tests {
             unknown_editor.contains("unknown worktree"),
             "{unknown_editor}"
         );
-        let opened = manager
-            .open_editor(
-                Some("default"),
-                Some(&wt.id),
-                "code",
-                &bin.to_string_lossy(),
-            )
-            .unwrap();
-        assert_eq!(opened["worktree_id"], wt.id);
-        assert_eq!(opened["spawned"], true);
-        let mut target = String::new();
-        for _ in 0..80 {
-            if let Ok(content) = fs::read_to_string(&marker) {
-                if !content.is_empty() {
-                    target = content;
-                    break;
+        // The stand-in editor is a shell script.
+        #[cfg(unix)]
+        {
+            let opened = manager
+                .open_editor(
+                    Some("default"),
+                    Some(&wt.id),
+                    "code",
+                    &bin.to_string_lossy(),
+                )
+                .unwrap();
+            assert_eq!(opened["worktree_id"], wt.id);
+            assert_eq!(opened["spawned"], true);
+            let mut target = String::new();
+            for _ in 0..80 {
+                if let Ok(content) = fs::read_to_string(&marker) {
+                    if !content.is_empty() {
+                        target = content;
+                        break;
+                    }
                 }
+                std::thread::sleep(std::time::Duration::from_millis(20));
             }
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            assert_eq!(target, wt_path_text);
         }
-        assert_eq!(target, wt_path_text);
 
         let _ = fs::remove_dir_all(&root);
     }
