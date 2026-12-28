@@ -44,6 +44,8 @@ CHECKS = (
     "made_up_installer_installed_agent",
     "project_created",
     "setup_finishes_to_workspace",
+    "tour_shows_after_setup",
+    "tour_ends_with_escape",
     "first_answer_arrived",
     "first_message_starts_a_session",
     "second_answer_arrived",
@@ -272,6 +274,35 @@ async def check(args: argparse.Namespace, work: Path, results: dict) -> None:
             ),
         )
         results["setup_finishes_to_workspace"] = True
+
+        await until(
+            "the tour shows",
+            20,
+            lambda: page.run("document.querySelector('[data-testid=tour]') !== null"),
+        )
+        results["tour_shows_after_setup"] = True
+        await page.call(
+            "Input.dispatchKeyEvent",
+            type="keyDown",
+            key="Escape",
+            code="Escape",
+            windowsVirtualKeyCode=27,
+            nativeVirtualKeyCode=27,
+        )
+        await page.call(
+            "Input.dispatchKeyEvent",
+            type="keyUp",
+            key="Escape",
+            code="Escape",
+            windowsVirtualKeyCode=27,
+            nativeVirtualKeyCode=27,
+        )
+        await until(
+            "the tour ends with Escape",
+            20,
+            lambda: page.run("document.querySelector('[data-testid=tour]') === null"),
+        )
+        results["tour_ends_with_escape"] = True
 
         new_thread = """(() => {
             const button = [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "New thread");

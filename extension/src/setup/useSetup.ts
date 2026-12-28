@@ -109,6 +109,7 @@ export interface UseSetupResult {
   status: SetupStatus | null;
   error: string | null;
   later: boolean;
+  tourSeen: boolean;
   loading: boolean;
   progress: Record<string, SetupProgress>;
   signInState: SetupSignInState | null;
@@ -477,6 +478,7 @@ export function useSetup(broker: BrokerClient): UseSetupResult {
     status,
     error,
     later: memory.later,
+    tourSeen: memory.tourSeen,
     loading,
     progress,
     signInState,

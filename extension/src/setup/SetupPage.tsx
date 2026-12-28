@@ -33,10 +33,11 @@ const FINISH_LATER = new Set<SetupStep>(["agents", "sign_in", "project"]);
 export interface SetupPageProps {
   setup: UseSetupResult;
   onNavigate: (view: ViewId) => void;
+  onStartChat?: () => void | Promise<void>;
   platform?: SetupPlatform;
 }
 
-export function SetupPage({ setup, onNavigate, platform }: SetupPageProps) {
+export function SetupPage({ setup, onNavigate, onStartChat, platform }: SetupPageProps) {
   const resolvedPlatform = platform ?? detectPlatform();
   const [override, setOverride] = useState<SetupStep | null>(null);
   useEffect(() => {
@@ -86,7 +87,7 @@ export function SetupPage({ setup, onNavigate, platform }: SetupPageProps) {
       content = <ProjectStep setup={actionable} />;
       break;
     case "example":
-      content = <ExampleStep setup={actionable} />;
+      content = <ExampleStep setup={actionable} onStart={onStartChat} />;
       break;
     case "done":
       content = null;

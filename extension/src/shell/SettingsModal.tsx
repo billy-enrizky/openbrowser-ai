@@ -90,6 +90,7 @@ export function SettingsModal({
   onOpenProjectSource,
   onOpenView,
   onOpenInspector,
+  onShowTour,
 }: {
   open: boolean;
   onClose: () => void;
@@ -101,6 +102,7 @@ export function SettingsModal({
   onOpenProjectSource?: () => void;
   onOpenView?: (view: ViewId) => void;
   onOpenInspector?: (tab: InspectorTab) => void;
+  onShowTour?: () => void;
 }) {
   const [section, setSection] = useState<SettingsSectionId>(() => {
     try {
@@ -591,6 +593,29 @@ export function SettingsModal({
           </header>
 
           <div style={{ padding: 16, overflowY: "auto", flex: 1, display: "flex", flexDirection: "column", gap: 12 }}>
+            {section === "general" && (
+              <div data-testid="settings-general-pane" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                <div style={{ fontSize: 13, fontWeight: 600 }}>Tour</div>
+                <button
+                  type="button"
+                  data-testid="settings-show-tour"
+                  onClick={() => onShowTour?.()}
+                  style={{
+                    alignSelf: "flex-start",
+                    padding: "8px 14px",
+                    borderRadius: 8,
+                    border: "1px solid var(--border)",
+                    background: "transparent",
+                    color: "inherit",
+                    cursor: "pointer",
+                    fontSize: 13,
+                  }}
+                >
+                  Show the tour again
+                </button>
+              </div>
+            )}
+
             {section === "connection" && (
               <div data-testid="settings-connection-pane">
                 <RuntimeConnectionCard broker={broker} />

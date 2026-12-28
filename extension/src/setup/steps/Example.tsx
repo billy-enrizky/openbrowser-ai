@@ -8,7 +8,13 @@ const JOBS = [
   { label: "Build the page", delay: 3800 },
 ];
 
-export function ExampleStep({ setup }: { setup: UseSetupResult }) {
+export function ExampleStep({
+  setup,
+  onStart,
+}: {
+  setup: UseSetupResult;
+  onStart?: () => void | Promise<void>;
+}) {
   const lead =
     setup.agents.find((agent) => agent.ready)?.name ??
     setup.agents.find((agent) => agent.installed)?.name ??
@@ -59,7 +65,7 @@ export function ExampleStep({ setup }: { setup: UseSetupResult }) {
           variant="primary"
           className="setup-button"
           data-testid="setup-first-chat"
-          onClick={() => void setup.finish()}
+          onClick={() => void (onStart ? onStart() : setup.finish())}
         >
           Start my first chat
         </Button>

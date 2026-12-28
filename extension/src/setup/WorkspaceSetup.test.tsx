@@ -137,6 +137,7 @@ afterEach(async () => {
     root.unmount();
   });
   container.remove();
+  window.history.replaceState(null, "", "/");
   vi.restoreAllMocks();
 });
 
@@ -328,5 +329,197 @@ describe("WorkspaceShell setup flow", () => {
     });
     await settle();
     expect(setupPage()?.getAttribute("data-step")).toBe("agents");
+  });
+});
+
+const FIRST_PROJECT = {
+  id: "p1",
+  name: "My first project",
+  path: "/tmp/my-first-project",
+  branch: "main",
+  head: "abc",
+  dirty: false,
+  changed_files: 0,
+  is_default: false,
+};
+
+const READY_AGENTS: SetupAgent[] = [
+  { ...AGENTS[0], ready: true },
+  AGENTS[1],
+];
+
+function readyThread(project: string) {
+  return {
+    thread_id: "thread-1",
+    title: "My first project thread",
+    project,
+    branch: "main",
+    worktree: "",
+    pr_url: "",
+    harness_id: "codex",
+    model_id: "gpt-5-codex",
+    effort_id: "high",
+    permission_mode: "supervised",
+    status: "settled",
+    pinned: false,
+    snoozed_until_ms: null,
+    archived: false,
+    created_at_ms: 1,
+    updated_at_ms: 1,
+    pending_queue_count: 0,
+    draft: false,
+  };
+}
+
+const RUNNABLE_CODEX: HarnessCapability = {
+  id: "codex",
+  name: "Codex",
+  kind: "local",
+  available: true,
+  models: [
+    {
+      id: "gpt-5-codex",
+      name: "GPT-5 Codex",
+      provider: "openai",
+      efforts: [{ id: "high", name: "High" }],
+      image_support: false,
+    },
+  ],
+  permission_modes: [{ id: "supervised", name: "Supervised", terminal: "approval-required" }],
+  supports: { agent_run: true, subagents: true },
+  rate_limits: {},
+};
+
+function installBaseHandlers(broker: ReturnType<typeof makeBroker>) {
+  broker.handlers.set("thread.list", () => ({ threads: [] }));
+  broker.handlers.set("thread.get", () => ({ messages: [] }));
+  broker.handlers.set("run.list", () => ({ runs: [] }));
+  broker.handlers.set("audit.list", () => ({ events: [] }));
+  broker.handlers.set("thread.queue.list", () => ({ queue: null }));
+  broker.handlers.set("capabilities.get", () => ({ protocol: 1, host: null, harnesses: [RUNNABLE_CODEX], providers: {} }));
+  broker.handlers.set("settings.get", () => ({ preferences: {} }));
+  broker.handlers.set("orchestrator.list", () => ({ orchestrators: [] }));
+  broker.handlers.set("approval.list", () => ({ approvals: [] }));
+  broker.handlers.set("project.list", () => ({ projects: [] }));
+}
+
+async function settleTwice() {
+  await settle();
+  await settle();
+}
+
+describe("the example, the tour and settings", () => {
+  it("start_my_first_chat_creates_the_first_thread_in_the_chosen_project_and_starts_the_tour", async () => {
+    useWorkspaceStore.setState({ capabilities: null, selection: null });
+    const store: Record<string, unknown> = {
+      "openbrowser.setup": { started: true, later: false, finished: false, tourSeen: false },
+    };
+    installChrome(store);
+    const broker = makeBroker("connected");
+    installBaseHandlers(broker);
+    let createdProject: typeof FIRST_PROJECT | null = null;
+    const createdThread = readyThread(FIRST_PROJECT.path);
+    broker.handlers.set("setup.status", () => ({
+      agents: READY_AGENTS,
+      git: true,
+      project: createdProject !== null,
+      next: createdProject ? null : "project",
+    }));
+    broker.handlers.set("project.list", () => ({ projects: createdProject ? [createdProject] : [] }));
+    broker.handlers.set("project.add_source.commit", () => {
+      createdProject = FIRST_PROJECT;
+      return { project: FIRST_PROJECT };
+    });
+    broker.handlers.set("thread.create", () => createdThread);
+    broker.handlers.set("thread.list", () => ({ threads: [createdThread] }));
+
+    await mountShell(broker);
+    expect(setupPage()?.getAttribute("data-step")).toBe("project");
+
+    await act(async () => {
+      (container.querySelector("[data-testid=setup-project-new]") as HTMLButtonElement).click();
+    });
+    await settle();
+    const input = container.querySelector("[data-testid=setup-project-name]") as HTMLInputElement;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    await act(async () => {
+      setter?.call(input, "My first project");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      container.querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await settleTwice();
+
+    expect(setupPage()?.getAttribute("data-step")).toBe("example");
+    expect(container.textContent).toContain("Codex can split a big task");
+    expect(container.textContent).toContain("This is an example.");
+    expect(broker.request.mock.calls.filter(([method]) => method === "thread.create")).toHaveLength(0);
+
+    await act(async () => {
+      (container.querySelector("[data-testid=setup-first-chat]") as HTMLButtonElement).click();
+    });
+    await settleTwice();
+
+    const threadCreates = broker.request.mock.calls.filter(([method]) => method === "thread.create");
+    expect(threadCreates).toHaveLength(1);
+    expect(threadCreates[0]?.[1]).toMatchObject({ project: FIRST_PROJECT.path });
+    expect(setupPage()).toBeNull();
+    expect(container.querySelector("[data-testid=tour]")).not.toBeNull();
+    expect(container.querySelector("[role=dialog] h2")?.textContent?.trim()).toBe("Write what you want");
+  });
+
+  it("the_tour_runs_once", async () => {
+    useWorkspaceStore.setState({ capabilities: null, selection: null });
+    const store: Record<string, unknown> = {
+      "openbrowser.setup": { started: true, later: false, finished: false, tourSeen: true },
+    };
+    installChrome(store);
+    const broker = makeBroker("connected");
+    installBaseHandlers(broker);
+    const createdThread = readyThread(FIRST_PROJECT.path);
+    broker.handlers.set("setup.status", () => ({ agents: READY_AGENTS, git: true, project: true, next: null }));
+    broker.handlers.set("project.list", () => ({ projects: [FIRST_PROJECT] }));
+    broker.handlers.set("thread.create", () => createdThread);
+    broker.handlers.set("thread.list", () => ({ threads: [createdThread] }));
+
+    await mountShell(broker);
+    expect(setupPage()?.getAttribute("data-step")).toBe("example");
+    await act(async () => {
+      (container.querySelector("[data-testid=setup-first-chat]") as HTMLButtonElement).click();
+    });
+    await settleTwice();
+    expect(broker.request.mock.calls.filter(([method]) => method === "thread.create")).toHaveLength(1);
+    expect(setupPage()).toBeNull();
+    expect(container.querySelector("[data-testid=tour]")).toBeNull();
+  });
+
+  it("show_the_tour_again_starts_it_from_settings", async () => {
+    useWorkspaceStore.setState({ capabilities: null, selection: null });
+    window.history.replaceState(null, "", "/?view=threads&thread=thread-1");
+    const store: Record<string, unknown> = {
+      "openbrowser.setup": { started: true, later: false, finished: true, tourSeen: true },
+    };
+    installChrome(store);
+    const broker = makeBroker("connected");
+    installBaseHandlers(broker);
+    const thread = readyThread(FIRST_PROJECT.path);
+    broker.handlers.set("thread.list", () => ({ threads: [thread] }));
+
+    await mountShell(broker);
+    expect(setupPage()).toBeNull();
+
+    await act(async () => {
+      (container.querySelector("[data-testid=topbar-settings-modal]") as HTMLButtonElement).click();
+    });
+    await settle();
+    const button = container.querySelector("[data-testid=settings-show-tour]") as HTMLButtonElement | null;
+    expect(button?.textContent?.trim()).toBe("Show the tour again");
+    await act(async () => {
+      button?.click();
+    });
+    await settleTwice();
+    expect(container.querySelector("[data-testid=tour]")).not.toBeNull();
+    expect(container.querySelector("[role=dialog] h2")?.textContent?.trim()).toBe("Write what you want");
   });
 });

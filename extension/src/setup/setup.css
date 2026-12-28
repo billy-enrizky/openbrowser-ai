@@ -430,3 +430,69 @@
     transition: none !important;
   }
 }
+
+.tour-shade {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+}
+
+.tour-hole {
+  position: fixed;
+  z-index: 91;
+  border-radius: 12px;
+  box-shadow: 0 0 0 9999px rgb(0 0 0 / 0.55);
+  transition: all 0.35s var(--ease-out);
+  pointer-events: none;
+}
+
+.tour-tip {
+  position: fixed;
+  z-index: 92;
+  width: min(340px, calc(100vw - 32px));
+  background: var(--canvas);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 18px;
+  box-shadow: var(--shadow-popover);
+  transition: top 0.35s var(--ease-out), left 0.35s var(--ease-out);
+}
+
+.tour-tip h2 {
+  margin: 0 0 6px;
+  font-size: 18px;
+}
+
+.tour-tip p {
+  margin: 0 0 14px;
+  color: var(--muted);
+}
+
+.tour-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.tour-skip {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font: inherit;
+  padding: 6px 4px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.tour-skip:hover {
+  color: var(--text);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tour-hole,
+  .tour-tip {
+    transition: none !important;
+  }
+}

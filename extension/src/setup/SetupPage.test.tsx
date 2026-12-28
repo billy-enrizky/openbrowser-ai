@@ -32,6 +32,7 @@ function makeSetup(overrides: Partial<UseSetupResult> = {}): UseSetupResult {
     error: null,
     later: false,
     loading: false,
+    tourSeen: false,
     progress: {},
     signInState: null,
     start: vi.fn(async () => {}),

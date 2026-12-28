@@ -17,6 +17,7 @@ import { approvalPending, eventLabel, terminalOutputText, type Orchestrator, typ
 import { workerCountsByThread } from "./OrchestratorPanel";
 import { ActivityRail, type ViewId } from "./ActivityRail";
 import { SetupPage, SetupReminder } from "../setup/SetupPage";
+import { TOUR_STOPS, Tour } from "../setup/Tour";
 import { useSetup } from "../setup/useSetup";
 import { showsStarBanner } from "../setup/steps";
 import { ArtifactsView } from "./ArtifactsView";
@@ -232,6 +233,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
   const [projectsRevision, setProjectsRevision] = useState(0);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
   const [projectSourceOpen, setProjectSourceOpen] = useState(false);
   const [workbenchOpen, setWorkbenchOpen] = useState(false);
   const [wasmEngine, setWasmEngine] = useState<string>("loading");
@@ -805,8 +807,12 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
     };
   }, []);
 
-  const createThread = async (targetProject?: Project | null, targetWorktree?: Worktree | null) => {
-    if (needsSetup()) return;
+  const createThread = async (
+    targetProject?: Project | null,
+    targetWorktree?: Worktree | null,
+    options?: { fromSetup?: boolean },
+  ) => {
+    if (!options?.fromSetup && needsSetup()) return;
     if (broker.status !== "connected") {
       toast.error("Connect the runtime first");
       return;
@@ -850,6 +856,35 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
     }
     await createThread(chosen, worktree ?? null);
   };
+
+  const startFirstChat = async () => {
+    await loadCapabilities();
+    await setup.finish();
+    let chosen: Project | null = project ?? projects[0] ?? null;
+    if (!chosen && broker.status === "connected") {
+      try {
+        const listed = await broker.request("project.list");
+        chosen = Array.isArray(listed.projects) && listed.projects.length ? (listed.projects[0] as Project) : null;
+      } catch {
+        chosen = null;
+      }
+    }
+    if (chosen) setProject(chosen);
+    await createThread(chosen, null, { fromSetup: true });
+    if (!setup.tourSeen) setTourOpen(true);
+  };
+
+  const markTourSeen = setup.markTourSeen;
+  const finishTour = useCallback(() => {
+    setTourOpen(false);
+    void markTourSeen();
+  }, [markTourSeen]);
+
+  const showTourAgain = useCallback(() => {
+    setSettingsModalOpen(false);
+    navigate("threads");
+    setTourOpen(true);
+  }, [navigate]);
 
   const dismissStar = useCallback(async () => {
     useWorkspaceStore.getState().setStarDismissed(true);
@@ -1038,6 +1073,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
         onOpenProjectSource={() => { setSettingsModalOpen(false); setProjectSourceOpen(true); }}
         onOpenView={(view) => { setSettingsModalOpen(false); navigate(view); }}
         onOpenInspector={(tab) => { setSettingsModalOpen(false); openInspector(tab); }}
+        onShowTour={showTourAgain}
       />
       <ProjectSourceSheet
         open={projectSourceOpen}
@@ -1049,7 +1085,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
         }}
       />
       {setupVisible ? (
-        <SetupPage setup={setupPage} onNavigate={navigate} />
+        <SetupPage setup={setupPage} onNavigate={navigate} onStartChat={() => void startFirstChat()} />
       ) : (
         <>
           {showStar ? <StarPrompt broker={broker} onDismiss={() => void dismissStar()} /> : null}
@@ -1187,6 +1223,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
           </footer>
         </>
       )}
+      {tourOpen ? <Tour stops={TOUR_STOPS} onDone={finishTour} /> : null}
     </div>
   );
 }
