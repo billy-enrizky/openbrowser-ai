@@ -1632,6 +1632,120 @@ mod tests {
         assert!(events.iter().any(|event| event["type"] == "session"));
     }
 
+    fn read(agent: &str, lines: &[Value]) -> Vec<Value> {
+        let mut parser = HarnessStreamParser::new(agent);
+        let mut events = Vec::new();
+        for line in lines {
+            events.extend(parser.feed(&format!("{line}\n")));
+        }
+        events
+    }
+
+    fn of_type<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
+        events
+            .iter()
+            .filter(|event| event["type"] == kind)
+            .collect()
+    }
+
+    fn said(events: &[Value]) -> String {
+        let texts = of_type(events, "delta");
+        texts
+            .iter()
+            .map(|event| event["text"].as_str().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_claude_tool_keeps_its_name_and_input_until_it_ends() {
+        let delta = |delta: Value| json!({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": delta}});
+        let tool = json!({"type": "tool_use", "id": "tool-1", "name": "Bash", "input": {}});
+        let start = json!({"type": "content_block_start", "index": 0, "content_block": tool});
+        let events = read(
+            "claude-code",
+            &[
+                json!({"type": "system", "subtype": "init", "session_id": "s-tool"}),
+                json!({"type": "stream_event", "event": start}),
+                delta(json!({"type": "input_json_delta", "partial_json": "{\"command\": \"echo"})),
+                delta(json!({"type": "input_json_delta", "partial_json": " hi\"}"})),
+                json!({"type": "assistant", "message": {"content": [
+                    {"type": "tool_use", "id": "tool-1", "name": "Bash", "input": {"command": "echo hi"}},
+                ]}}),
+                json!({"type": "user", "message": {"content": [
+                    {"type": "tool_result", "tool_use_id": "tool-1", "content": [{"type": "text", "text": "hi"}]},
+                ]}}),
+            ],
+        );
+        let tools = of_type(&events, "tool");
+        assert!(tools.iter().all(|tool| tool["name"] == "Bash"), "{tools:?}");
+        let started = |tool: &&Value| {
+            tool["status"] == "started" && tool["summary"].as_str().unwrap().contains("echo hi")
+        };
+        assert!(tools.iter().any(started), "{tools:?}");
+        let last = tools.last().unwrap();
+        assert_eq!(
+            (&last["status"], &last["summary"]),
+            (&json!("completed"), &json!("hi"))
+        );
+    }
+
+    #[test]
+    fn claude_reports_the_cost_of_a_run() {
+        let result = json!({
+            "type": "result", "subtype": "success", "result": "Hi", "session_id": "s-1",
+            "usage": {"input_tokens": 3}, "total_cost_usd": 0.01,
+        });
+        let events = read("claude-code", &[result]);
+        let usage = of_type(&events, "usage")[0];
+        assert_eq!(
+            (&usage["usage"], &usage["cost_usd"]),
+            (&json!({"input_tokens": 3}), &json!(0.01))
+        );
+    }
+
+    #[test]
+    fn opencode_shows_its_text_tools_and_usage() {
+        let state = json!({"status": "running", "input": {"command": "pwd"}});
+        let events = read(
+            "opencode",
+            &[
+                json!({"type": "step_start"}),
+                json!({"type": "text", "part": {"id": "p1", "text": "Hel"}}),
+                json!({"type": "text", "part": {"id": "p1", "text": "Hello"}}),
+                json!({"type": "tool_use", "id": "call-1", "name": "bash", "state": state}),
+                json!({"type": "text", "part": {"id": "p2", "text": " world"}}),
+                json!({"type": "step_finish", "part": {"tokens": {"input": 4, "output": 2}}}),
+            ],
+        );
+        assert_eq!(said(&events), "Hello world");
+        let tool = of_type(&events, "tool")[0];
+        assert_eq!(
+            (&tool["name"], &tool["status"]),
+            (&json!("bash"), &json!("started"))
+        );
+        assert_eq!(tool["summary"], "pwd");
+        assert_eq!(of_type(&events, "usage").len(), 1);
+    }
+
+    #[test]
+    fn cursor_shows_its_text_once_with_its_tools() {
+        let text = |text: &str| json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}});
+        let events = read(
+            "cursor",
+            &[
+                json!({"type": "system", "session_id": "c-1"}),
+                text("First "),
+                text("second"),
+                json!({"type": "tool_call", "id": "x1", "name": "read_file", "status": "completed", "input": {"path": "README.md"}}),
+                json!({"type": "result", "result": "First second", "usage": {"total_tokens": 9}}),
+            ],
+        );
+        assert_eq!(said(&events), "First second");
+        assert_eq!(of_type(&events, "tool")[0]["name"], "read_file");
+        assert_eq!(of_type(&events, "session")[0]["session_id"], "c-1");
+        assert_eq!(of_type(&events, "usage")[0]["usage"]["total_tokens"], 9);
+    }
+
     #[test]
     fn opencode_text_dedupes_cumulative_parts() {
         let mut parser = HarnessStreamParser::new("opencode");

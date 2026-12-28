@@ -692,7 +692,7 @@ fn read_config(home: &Path, relative: &Path) -> Option<Value> {
 }
 
 /// JSON without comments and without commas in front of a closing bracket.
-fn without_comments(text: &str) -> String {
+pub fn without_comments(text: &str) -> String {
     let mut clean = String::with_capacity(text.len());
     let (mut rest, mut in_string) = (text.chars().peekable(), false);
     while let Some(c) = rest.next() {
