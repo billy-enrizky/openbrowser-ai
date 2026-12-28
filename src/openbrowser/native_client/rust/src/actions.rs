@@ -870,7 +870,9 @@ impl Browser {
         }
         args.push("--remote-debugging-pipe".to_string());
         let (argv_sha256, argv_template_sha256) = argv_hashes(&args);
-        let executable_sha256 = executable_sha256(&spec.chrome_executable, &spec.config_dir);
+        // The executable digest is only needed for the launch receipt. Start
+        // hashing on the blocking pool now so it overlaps Chrome startup.
+        let hash_task = spawn_executable_hash(&spec.chrome_executable, &spec.config_dir);
         let log_path = Path::new(&spec.config_dir).join("native-chrome.log");
         let _ = std::fs::create_dir_all(&spec.config_dir);
         let log =
@@ -1038,6 +1040,10 @@ impl Browser {
         }
         let pid = child.id();
         let start_time = pid.and_then(|pid| process_start_time(pid as i32));
+        let executable_sha256 = match hash_task.await {
+            Ok(digest) => digest,
+            Err(_) => executable_sha256(&spec.chrome_executable, &spec.config_dir),
+        };
         let browser = Browser {
             spec: spec.clone(),
             cdp,
@@ -4460,6 +4466,26 @@ pub async fn wait_download_redacted_armed(
 }
 
 pub fn binary_sha256() -> String {
+    static CACHED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    memoized_digest(&CACHED, compute_binary_sha256)
+}
+
+fn memoized_digest(
+    cache: &std::sync::OnceLock<String>,
+    compute: impl FnOnce() -> String,
+) -> String {
+    if let Some(sha) = cache.get() {
+        return sha.clone();
+    }
+    let sha = compute();
+    if sha.is_empty() {
+        return sha;
+    }
+    let _ = cache.set(sha.clone());
+    sha
+}
+
+fn compute_binary_sha256() -> String {
     use std::time::SystemTime;
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("openbrowser-ai"));
     let metadata = std::fs::metadata(&exe);
@@ -4601,6 +4627,12 @@ pub fn argv_hashes(args: &[String]) -> (String, String) {
     (raw, template)
 }
 
+fn spawn_executable_hash(path: &str, config_dir: &str) -> tokio::task::JoinHandle<String> {
+    let path = path.to_string();
+    let config_dir = config_dir.to_string();
+    tokio::task::spawn_blocking(move || executable_sha256(&path, &config_dir))
+}
+
 fn executable_sha256(path: &str, config_dir: &str) -> String {
     use std::time::SystemTime;
     let metadata = std::fs::metadata(path);
@@ -4663,6 +4695,42 @@ mod tests {
         tokens.push("0".to_string());
         tokens.push("0".to_string());
         format!("{pid} ({comm}) {}", tokens.join(" "))
+    }
+
+    #[test]
+    fn memoized_digest_computes_once_and_reuses() {
+        let cache = std::sync::OnceLock::new();
+        let calls = std::cell::Cell::new(0);
+        let first = memoized_digest(&cache, || {
+            calls.set(calls.get() + 1);
+            "a".repeat(64)
+        });
+        let second = memoized_digest(&cache, || {
+            calls.set(calls.get() + 1);
+            "b".repeat(64)
+        });
+        assert_eq!(calls.get(), 1);
+        assert_eq!(first, second);
+        assert_eq!(first, "a".repeat(64));
+    }
+
+    #[test]
+    fn memoized_digest_does_not_cache_empty() {
+        let cache = std::sync::OnceLock::new();
+        let first = memoized_digest(&cache, String::new);
+        assert!(first.is_empty());
+        let second = memoized_digest(&cache, || "c".repeat(64));
+        assert_eq!(second, "c".repeat(64));
+        assert_eq!(memoized_digest(&cache, String::new), "c".repeat(64));
+    }
+
+    #[test]
+    fn binary_sha256_is_stable_hex() {
+        let first = binary_sha256();
+        let second = binary_sha256();
+        assert_eq!(first, second);
+        assert_eq!(first.len(), 64);
+        assert!(first.chars().all(|ch| ch.is_ascii_hexdigit()));
     }
 
     #[test]
@@ -5212,5 +5280,24 @@ mod download_tests {
             .expect("must accept new file");
         assert_eq!(value["file_size"], 100);
         assert!(elapsed < Duration::from_secs(1), "elapsed {elapsed:?}");
+    }
+
+    #[tokio::test]
+    async fn spawn_executable_hash_matches_the_sync_digest() {
+        let dir = std::env::temp_dir().join(format!("ob-hash-task-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let executable = dir.join("chrome");
+        std::fs::write(&executable, b"openbrowser-executable-hash-fixture").unwrap();
+        let config = dir.join("config");
+        let synchronous = executable_sha256(executable.to_str().unwrap(), config.to_str().unwrap());
+        let _ = std::fs::remove_file(config.join("native-executable-sha256.json"));
+        let task = spawn_executable_hash(executable.to_str().unwrap(), config.to_str().unwrap());
+        let awaited = task.await.expect("hash task must not panic");
+        assert_eq!(awaited, synchronous);
+        assert_eq!(awaited.len(), 64);
+        let cached = std::fs::read_to_string(config.join("native-executable-sha256.json")).unwrap();
+        assert!(cached.contains(&awaited));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

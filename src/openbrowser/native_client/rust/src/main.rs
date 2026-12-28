@@ -827,13 +827,26 @@ fn spawn_native_service(spec_path: &Path, config_dir: &str) -> Result<(), String
 }
 
 #[cfg(unix)]
+const SERVICE_WAIT_FAST: Duration = Duration::from_millis(2);
+const SERVICE_WAIT_FAST_WINDOW: Duration = Duration::from_millis(200);
+
+fn service_wait_interval(elapsed: Duration) -> Duration {
+    if elapsed < SERVICE_WAIT_FAST_WINDOW {
+        SERVICE_WAIT_FAST
+    } else {
+        Duration::from_millis(20)
+    }
+}
+
 fn wait_for_service(socket: &Path, marker: &Path, spec: &LaunchSpec) -> Result<(), String> {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(10);
     while Instant::now() < deadline {
         if native_identity(socket, marker, spec) {
             return Ok(());
         }
-        std::thread::sleep(Duration::from_millis(20));
+        let interval = service_wait_interval(started.elapsed());
+        std::thread::sleep(interval.min(deadline.saturating_duration_since(Instant::now())));
     }
     let log = fs::read_to_string(Path::new(&spec.config_dir).join("native-service.log"))
         .unwrap_or_default();
@@ -2076,5 +2089,31 @@ mod connection_diagnostic_tests {
     fn write_failure_keeps_a_timeout_as_retryable() {
         let failure = write_failure(io::Error::new(io::ErrorKind::TimedOut, "timed out"), 2.5);
         assert_eq!(failure.code, "daemon_timeout");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod service_wait_tests {
+    use super::service_wait_interval;
+    use std::time::Duration;
+
+    #[test]
+    fn service_wait_interval_polls_fast_then_slow() {
+        assert_eq!(
+            service_wait_interval(Duration::from_millis(0)),
+            Duration::from_millis(2)
+        );
+        assert_eq!(
+            service_wait_interval(Duration::from_millis(199)),
+            Duration::from_millis(2)
+        );
+        assert_eq!(
+            service_wait_interval(Duration::from_millis(200)),
+            Duration::from_millis(20)
+        );
+        assert_eq!(
+            service_wait_interval(Duration::from_secs(5)),
+            Duration::from_millis(20)
+        );
     }
 }
