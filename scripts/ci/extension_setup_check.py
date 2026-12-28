@@ -46,6 +46,7 @@ CHECKS = (
     "setup_finishes_to_workspace",
     "tour_shows_after_setup",
     "tour_ends_with_escape",
+    "first_chat_opens_in_the_chosen_project",
     "first_answer_arrived",
     "first_message_starts_a_session",
     "second_answer_arrived",
@@ -304,15 +305,15 @@ async def check(args: argparse.Namespace, work: Path, results: dict) -> None:
         )
         results["tour_ends_with_escape"] = True
 
-        new_thread = """(() => {
-            const button = [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "New thread");
-            button?.click();
-            return Boolean(button);
-        })()"""
-        await until("the New thread button appears", 20, lambda: page.run(new_thread))
         await until(
-            "the message box appears", 20, lambda: page.run("document.querySelector('#thread-composer') !== null")
+            "the first chat opens in the chosen project",
+            20,
+            lambda: page.run(
+                "(document.querySelector('.thread-breadcrumb')?.textContent || '').includes('First project') "
+                "&& document.querySelector('#thread-composer') !== null"
+            ),
         )
+        results["first_chat_opens_in_the_chosen_project"] = True
         await until(
             "the harness list is ready",
             20,
