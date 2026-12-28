@@ -207,6 +207,7 @@ describe("openbrowser_core.wasm Rust policy bridge", () => {
     expect(protocol.validateBrokerUrl("ws://127.0.0.1:8765/")).toBe("ws://127.0.0.1:8765");
     expect(() => protocol.validateBrokerUrl("wss://remote.example.com:8765")).toThrow(/loopback/);
     expect(protocol.brokerErrorGuidance("permission_denied").message).toContain("denied permission");
+    expect(protocol.brokerErrorGuidance("folder_missing").message).toBe("OpenBrowser cannot find this folder.");
     expect(tabAudit.tabAuditOrigin("https://example.com:8443/path?secret=1#frag")).toBe("https://example.com:8443");
     expect(tabAudit.tabAuditOrigin("chrome://settings")).toBeNull();
   });

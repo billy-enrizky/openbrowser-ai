@@ -246,7 +246,7 @@ type BrokerEventListener = (event: BrokerEvent) => void | Promise<void>;
 export const MAX_BROKER_MESSAGE_BYTES = 1_048_576;
 export const MAX_ATTACHMENT_CONTENT_CHARS = 262_144 + 4_096;
 
-export type BrokerErrorCode = "permission_denied" | "invalid_request" | "retryable" | "internal_error";
+export type BrokerErrorCode = "permission_denied" | "invalid_request" | "folder_missing" | "retryable" | "internal_error";
 
 export interface BrokerErrorInit {
   message: string;
@@ -285,6 +285,10 @@ const BROKER_ERROR_GUIDANCE: Record<BrokerErrorCode, BrokerErrorGuidance> = {
   invalid_request: {
     message: "The runtime rejected the request as invalid.",
     action: "Review the inputs and protocol version, then try again.",
+  },
+  folder_missing: {
+    message: "OpenBrowser cannot find this folder.",
+    action: "Put it back, or add the project again.",
   },
   retryable: {
     message: "The runtime could not complete the operation yet.",

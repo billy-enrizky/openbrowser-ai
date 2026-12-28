@@ -323,9 +323,14 @@ describe("typed broker errors", () => {
     expect(message.length).toBeLessThan(420);
   });
 
-  it("maps the four broker codes to distinct UI-safe messages and actions", () => {
-    const guidance = ["permission_denied", "invalid_request", "retryable", "internal_error"].map((code) => brokerErrorGuidance(code));
-    expect(new Set(guidance.map((item) => `${item.message} ${item.action}`)).size).toBe(4);
+  it("maps the broker codes to distinct UI-safe messages and actions", () => {
+    const guidance = ["permission_denied", "invalid_request", "folder_missing", "retryable", "internal_error"].map((code) => brokerErrorGuidance(code));
+    expect(new Set(guidance.map((item) => `${item.message} ${item.action}`)).size).toBe(5);
+  });
+
+  it("says in plain words that a project folder is gone", () => {
+    const error = new BrokerError({ code: "folder_missing", message: "folder_missing: It was moved, renamed or deleted.", method: "project.files", request_id: "r3" });
+    expect(userErrorMessage(error)).toBe("OpenBrowser cannot find this folder. It was moved, renamed or deleted. Put it back, or add the project again.");
   });
 
   it("rejects a response envelope with an unsupported protocol version", async () => {

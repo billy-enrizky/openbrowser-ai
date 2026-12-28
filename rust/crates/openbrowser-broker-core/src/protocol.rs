@@ -96,6 +96,10 @@ pub fn broker_error_guidance(code: &str) -> ErrorGuidance {
             message: "The runtime rejected the request as invalid.".into(),
             action: "Review the inputs and protocol version, then try again.".into(),
         },
+        "folder_missing" => ErrorGuidance {
+            message: "OpenBrowser cannot find this folder.".into(),
+            action: "Put it back, or add the project again.".into(),
+        },
         "retryable" => ErrorGuidance {
             message: "The runtime could not complete the operation yet.".into(),
             action: "Retry the same operation with the same idempotency key.".into(),
@@ -148,6 +152,13 @@ pub fn validate_broker_url(raw: &str, allow_remote_wss: bool) -> Result<String, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_folder_is_explained_in_plain_words() {
+        let guidance = broker_error_guidance("folder_missing");
+        assert_eq!(guidance.message, "OpenBrowser cannot find this folder.");
+        assert_eq!(guidance.action, "Put it back, or add the project again.");
+    }
 
     #[test]
     fn canonical_sorts_nested_keys() {
