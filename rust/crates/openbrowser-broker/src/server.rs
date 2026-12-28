@@ -638,6 +638,10 @@ pub async fn run_server(
             retry_pending_remote_revocations(st).await;
         });
     }
+    tokio::spawn(crate::automations::run_when_due(
+        state.clone(),
+        terminals.clone(),
+    ));
 
     loop {
         tokio::select! {

@@ -1153,9 +1153,7 @@ impl ParityDomainStore {
                 .and_then(|v| serde_json::from_value(v).ok())
                 .unwrap_or_default(),
             orchestrators,
-            automations: load("automations.json")
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default(),
+            automations: crate::automations::load(load("automations.json")),
             runs: load("runs.json")
                 .and_then(|v| serde_json::from_value(v).ok())
                 .unwrap_or_default(),

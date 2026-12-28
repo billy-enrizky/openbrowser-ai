@@ -1,4 +1,5 @@
 mod auth;
+mod automations;
 mod connectors;
 mod harnesses;
 mod imports;

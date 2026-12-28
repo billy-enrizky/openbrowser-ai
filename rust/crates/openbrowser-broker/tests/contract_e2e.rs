@@ -677,6 +677,117 @@ async fn terminal_replies_have_the_fields_the_terminal_page_reads() {
     assert_eq!(stop["leader_alive"], false, "{stopped}");
 }
 
+fn edit_automations(broker: &SpawnedBroker, change: impl Fn(&mut Value)) {
+    let path = broker.data_dir().join("automations.json");
+    let mut saved: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    for automation in saved["data"].as_object_mut().unwrap().values_mut() {
+        change(automation);
+    }
+    fs::write(&path, saved.to_string()).unwrap();
+}
+
+async fn events_named(ws: &mut Ws, name: &str) -> Vec<Value> {
+    let reply = rpc(ws, "events.since", json!({"since": 0})).await;
+    assert_eq!(reply["payload"]["has_more"], false);
+    let events = reply["payload"]["events"].as_array().unwrap();
+    let named = events.iter().filter(|event| event["event"] == name);
+    named.map(|event| event["payload"].clone()).collect()
+}
+
+#[tokio::test]
+async fn automation_restart_runs_past_due_automation_once() {
+    let home = TempDir::new().unwrap();
+    let mut broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let created = rpc(
+        &mut ws,
+        "automation.create",
+        json!({
+            "name": "Daily",
+            "prompt": "Say hello",
+            "argv": ["echo", "hello"],
+            "cwd": home.path(),
+            "interval_seconds": 3600,
+        }),
+    )
+    .await;
+    let id = created["payload"]["automation"]["automation_id"].clone();
+    assert!(id.is_string(), "{created}");
+
+    broker.stop();
+    edit_automations(&broker, |automation| {
+        automation["next_run_at_ms"] = json!(1)
+    });
+    broker.start().await;
+    let mut ws = pair(&broker).await;
+    let fired = wait_until(10, "the automation runs", async || {
+        events_named(&mut ws, "automation.fired").await.pop()
+    })
+    .await;
+    assert_eq!(fired["automation_id"], id);
+    assert_eq!(fired["requires_approval"], true);
+
+    let thread = rpc(
+        &mut ws,
+        "thread.get",
+        json!({"thread_id": fired["thread_id"]}),
+    )
+    .await;
+    assert_eq!(thread["payload"]["title"], "Automation: Daily", "{thread}");
+    let message = &thread["payload"]["messages"][0];
+    assert_eq!(message["content"], "Say hello", "{thread}");
+    assert_eq!(message["kind"], "automation");
+
+    let waiting = rpc(&mut ws, "approval.list", json!({})).await;
+    let request = &waiting["payload"]["approvals"][0];
+    assert_eq!(request["request_id"], fired["request_id"], "{waiting}");
+    assert_eq!(request["status"], "pending");
+    assert_eq!(request["thread_id"], fired["thread_id"]);
+    assert_eq!(request["provenance"]["automation_id"], id);
+
+    let listed = rpc(&mut ws, "automation.list", json!({})).await;
+    let automation = &listed["payload"]["automations"][0];
+    assert_eq!(automation["run_state"], "completed", "{listed}");
+    let last_run = automation["last_run_at_ms"].as_i64().unwrap();
+    assert!(automation["next_run_at_ms"].as_i64().unwrap() >= last_run + 3_600_000);
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    assert_eq!(events_named(&mut ws, "automation.fired").await.len(), 1);
+}
+
+#[tokio::test]
+async fn paused_automation_does_not_run() {
+    let home = TempDir::new().unwrap();
+    let mut broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let payload = json!({"name": "Paused", "prompt": "x", "enabled": false});
+    rpc(&mut ws, "automation.create", payload).await;
+    broker.stop();
+    edit_automations(&broker, |automation| {
+        automation["next_run_at_ms"] = json!(1)
+    });
+    broker.start().await;
+    let mut ws = pair(&broker).await;
+    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+    assert!(events_named(&mut ws, "automation.fired").await.is_empty());
+}
+
+#[tokio::test]
+async fn automation_run_intent_is_marked_in_doubt_after_restart() {
+    let home = TempDir::new().unwrap();
+    let mut broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    rpc(&mut ws, "automation.create", json!({"name": "Daily"})).await;
+    broker.stop();
+    edit_automations(&broker, |automation| {
+        automation["run_state"] = json!("running")
+    });
+    broker.start().await;
+    let mut ws = pair(&broker).await;
+    let listed = rpc(&mut ws, "automation.list", json!({})).await;
+    let automation = &listed["payload"]["automations"][0];
+    assert_eq!(automation["run_state"], "in_doubt", "{listed}");
+}
+
 #[tokio::test]
 async fn unusable_requests_are_refused() {
     let home = TempDir::new().unwrap();
