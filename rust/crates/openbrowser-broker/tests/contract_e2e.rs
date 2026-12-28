@@ -1488,3 +1488,120 @@ async fn a_broker_starts_when_a_state_file_is_not_text() {
     assert!(!data.path().join("connectors.json").exists());
 }
 
+#[tokio::test]
+async fn snapshots_leave_out_images_and_restore_only_text() {
+    let home = TempDir::new().unwrap();
+    let mut broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+
+    let repo = home.path().join("snap-repo");
+    fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?}: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.email", "test@openbrowser.invalid"]);
+    git(&["config", "user.name", "OpenBrowser Test"]);
+    let png: Vec<u8> = vec![
+        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe, 0x00, 0x01,
+    ];
+    fs::write(repo.join("notes.md"), "first\n").unwrap();
+    fs::write(repo.join("pixel.png"), &png).unwrap();
+    git(&["add", "notes.md", "pixel.png"]);
+    git(&["commit", "-q", "-m", "seed"]);
+
+    let added = rpc(
+        &mut ws,
+        "project.add_source.commit",
+        json!({
+            "source_kind": "local_folder",
+            "target": repo.to_string_lossy(),
+            "confirmed": true,
+        }),
+    )
+    .await;
+    assert_eq!(added["type"], "project.add_source.commit.ok", "{added}");
+    let project_id = added["payload"]["project"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let patched = rpc(
+        &mut ws,
+        "settings.patch",
+        json!({"snapshots_enabled": true}),
+    )
+    .await;
+    assert_eq!(patched["type"], "settings.patch.ok", "{patched}");
+
+    let created = rpc(
+        &mut ws,
+        "snapshots.create",
+        json!({"project_id": project_id, "label": "before"}),
+    )
+    .await;
+    assert_eq!(created["type"], "snapshots.create.ok", "{created}");
+    assert_eq!(created["payload"]["snapshot"]["file_count"], 1, "{created}");
+    let snapshot_id = created["payload"]["snapshot"]["snapshot_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    fs::write(repo.join("notes.md"), "changed\n").unwrap();
+    let restored = rpc(
+        &mut ws,
+        "snapshots.restore",
+        json!({
+            "snapshot_id": snapshot_id,
+            "project_id": project_id,
+            "approved": true,
+        }),
+    )
+    .await;
+    assert_eq!(restored["type"], "snapshots.restore.ok", "{restored}");
+    assert_eq!(restored["payload"]["restored_files"], 1, "{restored}");
+    assert_eq!(
+        fs::read_to_string(repo.join("notes.md")).unwrap(),
+        "first\n"
+    );
+    assert_eq!(fs::read(repo.join("pixel.png")).unwrap(), png);
+
+    // An old snapshot that stored through a lossy decode never overwrites a file that is no text.
+    broker.stop();
+    let snapshots_path = broker.data_dir().join("snapshots.json");
+    let mut saved: Value =
+        serde_json::from_str(&fs::read_to_string(&snapshots_path).unwrap()).unwrap();
+    let files = saved["data"][snapshot_id.as_str()]["files"]
+        .as_object_mut()
+        .unwrap();
+    files.insert(
+        "pixel.png".to_string(),
+        json!(String::from_utf8_lossy(&png)),
+    );
+    fs::write(&snapshots_path, serde_json::to_string(&saved).unwrap()).unwrap();
+    broker.start().await;
+    let mut ws = pair(&broker).await;
+    let restored = rpc(
+        &mut ws,
+        "snapshots.restore",
+        json!({
+            "snapshot_id": snapshot_id,
+            "project_id": project_id,
+            "approved": true,
+        }),
+    )
+    .await;
+    assert_eq!(restored["type"], "snapshots.restore.ok", "{restored}");
+    assert_eq!(restored["payload"]["restored_files"], 1, "{restored}");
+    assert_eq!(fs::read(repo.join("pixel.png")).unwrap(), png);
+}

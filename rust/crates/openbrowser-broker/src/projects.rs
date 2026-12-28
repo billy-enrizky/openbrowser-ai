@@ -3011,7 +3011,9 @@ impl ProjectManager {
             }
             if let Ok(bytes) = fs::read(&target) {
                 if bytes.len() <= 64 * 1024 {
-                    captured.insert(clean, String::from_utf8_lossy(&bytes).into_owned());
+                    if let Ok(text) = String::from_utf8(bytes) {
+                        captured.insert(clean, text);
+                    }
                 }
             }
         }
@@ -3157,6 +3159,11 @@ impl ProjectManager {
                 }
                 if meta.is_dir() {
                     return Err("invalid_request: snapshot restore target is a directory".into());
+                }
+                if let Ok(bytes) = fs::read(&target) {
+                    if String::from_utf8(bytes).is_err() {
+                        continue;
+                    }
                 }
             }
             planned.push((target, content.as_str()));
