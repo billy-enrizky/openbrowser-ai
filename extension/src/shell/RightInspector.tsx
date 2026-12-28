@@ -27,7 +27,7 @@ import {
 import { listDecoratedTabs } from "../lib/tab-aliases";
 import { tabMentionLabel } from "../lib/tab-mentions";
 import { resolveBrowserAddress } from "../lib/browser-address";
-import { BrokerError, userErrorMessage, utf8ByteLength, type BrokerClient } from "../lib/protocol";
+import { BrokerError, GIT_NETWORK_TIMEOUT_MS, GITHUB_CLI_TIMEOUT_MS, userErrorMessage, utf8ByteLength, type BrokerClient } from "../lib/protocol";
 import { clampInspectorWidth, INSPECTOR_MAX, INSPECTOR_MIN, useWorkspaceStore, type LocalReceipt, type RunSnapshot, type StopReceipt, type TerminalRequest } from "../state/store";
 import { shellArgv } from "../lib/shell-command";
 import { activeSubagents, isActiveSubagent, mergeSubagent, subagentActionLabel, subagentDuration, subagentStatusLabel, subagentStepLabel, subagentStepStatusVisible } from "../lib/subagents";
@@ -1977,7 +1977,7 @@ export function DiffPanel({ broker, project, initialWorktreeId, onProjectChanged
     setGitBusy(true);
     try {
       const operationKey = `${method}:${project.id}:${selectedWorktree.id}:${commitMessage.trim()}`;
-      const result = await broker.requestWithOperation(method, operationKey, {
+      const payload = {
         project_id: project.id,
         worktree_id: selectedWorktree.id,
         root: project.path,
@@ -1985,7 +1985,13 @@ export function DiffPanel({ broker, project, initialWorktreeId, onProjectChanged
         branch: selectedWorktree.branch,
         approved: true,
         ...extra,
-      });
+      };
+      const result =
+        method === "git.push"
+          ? await broker.requestWithOperation(method, operationKey, payload, GIT_NETWORK_TIMEOUT_MS)
+          : method === "git.pr.create"
+            ? await broker.requestWithOperation(method, operationKey, payload, GITHUB_CLI_TIMEOUT_MS)
+            : await broker.requestWithOperation(method, operationKey, payload);
       if (method === "git.pr.create" && result?.url) {
         setPrUrl(String(result.url));
         toast.success(`Pull request created: ${result.url}`);
@@ -2142,11 +2148,11 @@ export function PullRequestPanel({ broker, project, initialWorktreeId }: { broke
     try {
       const base = { project_id: project.id || project.path, root: project.path, worktree_id: worktreeId || undefined };
       const [prRes, checksRes, linksRes, issuesRes, runsRes] = await Promise.all([
-        broker.request("project.pull_request", base).catch(() => null),
-        broker.request("git.pr.checks", base).catch(() => null),
+        broker.request("project.pull_request", base, GITHUB_CLI_TIMEOUT_MS).catch(() => null),
+        broker.request("git.pr.checks", base, GITHUB_CLI_TIMEOUT_MS).catch(() => null),
         broker.request("links.list", base).catch(() => null),
-        broker.request("issues.list", base).catch(() => null),
-        broker.request("workflow_runs.list", base).catch(() => null),
+        broker.request("issues.list", base, GITHUB_CLI_TIMEOUT_MS).catch(() => null),
+        broker.request("workflow_runs.list", base, GITHUB_CLI_TIMEOUT_MS).catch(() => null),
       ]);
       if (sequence !== loadSequence.current) return;
       if (prRes) setResult(prRes);

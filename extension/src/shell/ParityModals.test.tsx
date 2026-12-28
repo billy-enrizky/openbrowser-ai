@@ -500,6 +500,55 @@ describe("Parity modals and workbench surfaces", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("gives the folder window an hour and a git clone ten minutes", async () => {
+    const broker = makeMockBroker(async (method, params) => {
+      if (method === "project.pick_folder") {
+        return { cancelled: false, path: "/tmp/picked-repo", name: "picked-repo", is_git_repo: true, branch: "main" };
+      }
+      if (method === "project.add_source.preview") {
+        return { source_kind: params?.source_kind, target: params?.target, resolved_path: params?.target, valid: true };
+      }
+      if (method === "project.add_source.commit") {
+        return { project: { id: "p-1", name: "picked-repo", path: "/tmp/picked-repo", branch: "main" } };
+      }
+      return {};
+    });
+
+    await act(async () => {
+      root.render(<ProjectSourceSheet open onClose={vi.fn()} broker={broker} />);
+    });
+
+    await act(async () => {
+      (container.querySelector("[data-testid=project-source-local_folder]") as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid=project-source-browse]") as HTMLButtonElement).click();
+    });
+    await settle();
+    expect(broker.request).toHaveBeenCalledWith("project.pick_folder", expect.any(Object), 3_600_000);
+    expect((container.querySelector("[data-testid=project-source-target]") as HTMLInputElement).value).toBe("/tmp/picked-repo");
+
+    await act(async () => {
+      Array.from(container.querySelectorAll("button")).find((button) => button.textContent?.trim() === "Back")?.click();
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid=project-source-git_url]") as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      setNativeValue(container.querySelector("[data-testid=project-source-target]") as HTMLInputElement, "https://github.com/org/repo.git");
+    });
+    await settle(220);
+    await act(async () => {
+      (container.querySelector("[data-testid=project-source-commit]") as HTMLButtonElement).click();
+    });
+    await settle();
+    expect(broker.request).toHaveBeenCalledWith(
+      "project.add_source.commit",
+      expect.objectContaining({ source_kind: "git_url", target: "https://github.com/org/repo.git", confirmed: true }),
+      600_000,
+    );
+  });
+
   it("traps Tab inside ProjectSourceSheet and returns focus to the opener on close", async () => {
     const onClose = vi.fn();
     const broker = makeMockBroker(async (method, params) => {
@@ -1191,6 +1240,15 @@ describe("Parity modals and workbench surfaces", () => {
       expect.objectContaining({ project_id: "proj-1", worktree_id: "wt-1", path: project.worktrees?.[0]?.path, approved: true }),
     );
     await act(async () => {
+      (container.querySelector("[data-testid=git-push-btn]") as HTMLButtonElement).click();
+    });
+    expect(broker.requestWithOperation).toHaveBeenCalledWith(
+      "git.push",
+      expect.stringContaining("wt-1"),
+      expect.objectContaining({ project_id: "proj-1", worktree_id: "wt-1", approved: true }),
+      600_000,
+    );
+    await act(async () => {
       setNativeValue(select, "wt-2");
     });
     expect((container.querySelector("[data-testid=git-pr-btn]") as HTMLButtonElement).disabled).toBe(false);
@@ -1203,6 +1261,7 @@ describe("Parity modals and workbench surfaces", () => {
       "git.pr.create",
       expect.stringContaining("wt-2"),
       expect.objectContaining({ project_id: "proj-1", worktree_id: "wt-2", approved: true }),
+      45_000,
     );
     await act(async () => {
       await Promise.resolve();

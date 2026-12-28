@@ -30,7 +30,7 @@ import { Badge, Button, Card, CardHeader, EmptyState, Field, InlineMeta, Input, 
 import { ExternalLink } from "../components/ExternalLink";
 import { RichText } from "../components/RichText";
 import { isRichText } from "../lib/rich-text";
-import { activeProfileForHarness, defaultSelectionForHarness, MAX_ATTACHMENT_CONTENT_CHARS, modelsForProfile, profilesForHarness, selectionForProfile, usageBreakdown, userErrorMessage, type BrokerClient, type Capabilities, type Selection } from "../lib/protocol";
+import { activeProfileForHarness, defaultSelectionForHarness, GIT_NETWORK_TIMEOUT_MS, MAX_ATTACHMENT_CONTENT_CHARS, modelsForProfile, PICK_FOLDER_TIMEOUT_MS, profilesForHarness, selectionForProfile, usageBreakdown, userErrorMessage, type BrokerClient, type Capabilities, type Selection } from "../lib/protocol";
 import { useWorkspaceStore } from "../state/store";
 import { activeSubagents, isActiveSubagent, mergeSubagent, subagentStatusLabel } from "../lib/subagents";
 import { eventLabel, type AgentRun, type Automation, type Connector, type ImportedHarness, type ImportedSession, type ImportStatus, type Project, type RunSubagent, type Worktree, type RunTool, type SkillInventory, type Thread, type ThreadMessage, type ThreadQueueState } from "../lib/workspace-types";
@@ -1726,10 +1726,14 @@ export function ProjectsView({
     setPicking(true);
     setChooseError("");
     try {
-      const picked = await broker.request("project.pick_folder", {
-        initial_dir: projectInput.trim() || undefined,
-        prompt: "Choose a local project folder",
-      });
+      const picked = await broker.request(
+        "project.pick_folder",
+        {
+          initial_dir: projectInput.trim() || undefined,
+          prompt: "Choose a local project folder",
+        },
+        PICK_FOLDER_TIMEOUT_MS,
+      );
       if (picked?.cancelled || !picked?.path) return;
       const pickedPath = String(picked.path);
       setProjectInput(pickedPath);
@@ -1779,12 +1783,16 @@ export function ProjectsView({
         kind === "git_url" || kind === "github_repo"
           ? trimmed
           : String(resolved?.resolved_path ?? trimmed);
-      const committed = await broker.request("project.add_source.commit", {
+      const commitPayload = {
         source_kind: kind,
         target: commitTarget,
         name: typeof resolved?.name === "string" ? resolved.name : undefined,
         confirmed: true,
-      });
+      };
+      const committed =
+        kind === "git_url" || kind === "github_repo"
+          ? await broker.request("project.add_source.commit", commitPayload, GIT_NETWORK_TIMEOUT_MS)
+          : await broker.request("project.add_source.commit", commitPayload);
       await load();
       const added = committed?.project as Project | undefined;
       toast.success(resolved?.will_create ? `Created ${added?.name ?? "project"}` : `Opened ${added?.name ?? "project"}`);

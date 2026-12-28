@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { FolderOpen, GitBranch, Github, Plus, X } from "lucide-react";
 import { toast } from "sonner";
 import type { BrokerClient } from "../lib/protocol";
-import { userErrorMessage } from "../lib/protocol";
+import { GIT_NETWORK_TIMEOUT_MS, PICK_FOLDER_TIMEOUT_MS, userErrorMessage } from "../lib/protocol";
 import type { Project } from "../lib/workspace-types";
 
 type SourceKind = "new_project" | "local_folder" | "git_url" | "github_repo";
@@ -169,10 +169,14 @@ export function ProjectSourceSheet({
     setPicking(true);
     setError(null);
     try {
-      const picked = await broker.request("project.pick_folder", {
-        initial_dir: target.trim() || undefined,
-        prompt: selected === "new_project" ? "Choose a parent folder or project directory" : "Select local project folder",
-      });
+      const picked = await broker.request(
+        "project.pick_folder",
+        {
+          initial_dir: target.trim() || undefined,
+          prompt: selected === "new_project" ? "Choose a parent folder or project directory" : "Select local project folder",
+        },
+        PICK_FOLDER_TIMEOUT_MS,
+      );
       if (picked?.cancelled || !picked?.path) return;
       setTarget(String(picked.path));
       if (!name.trim() && typeof picked.name === "string" && picked.name.trim()) {
@@ -212,12 +216,16 @@ export function ProjectSourceSheet({
         selected === "git_url" || selected === "github_repo"
           ? target.trim()
           : (resolvedPreview?.resolved_path ?? target.trim() ?? effective);
-      const res = await broker.request("project.add_source.commit", {
+      const commitPayload = {
         source_kind: selected,
         target: commitTarget,
         name: name.trim() || undefined,
         confirmed: true,
-      });
+      };
+      const res =
+        selected === "git_url" || selected === "github_repo"
+          ? await broker.request("project.add_source.commit", commitPayload, GIT_NETWORK_TIMEOUT_MS)
+          : await broker.request("project.add_source.commit", commitPayload);
       toast.success(selected === "new_project" ? "Project created" : "Project registered");
       onProjectAdded?.(res?.project as Project | undefined);
       setSelected(null);

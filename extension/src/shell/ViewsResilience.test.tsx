@@ -135,7 +135,7 @@ describe("Workspace views schema resilience", () => {
       (container.querySelector("[data-testid=choose-project-pick-folder]") as HTMLButtonElement).click();
     });
 
-    expect((broker.request as any)).toHaveBeenCalledWith("project.pick_folder", expect.any(Object));
+    expect((broker.request as any)).toHaveBeenCalledWith("project.pick_folder", expect.any(Object), 3_600_000);
     expect((broker.request as any)).toHaveBeenCalledWith(
       "project.add_source.commit",
       expect.objectContaining({

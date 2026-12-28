@@ -246,6 +246,13 @@ type BrokerEventListener = (event: BrokerEvent) => void | Promise<void>;
 export const MAX_BROKER_MESSAGE_BYTES = 1_048_576;
 export const MAX_ATTACHMENT_CONTENT_CHARS = 262_144 + 4_096;
 
+/** The folder window stays open until the user picks a folder or closes it. */
+export const PICK_FOLDER_TIMEOUT_MS = 60 * 60 * 1000;
+/** Clone and push wait on the network, so the page waits as long as the broker does. */
+export const GIT_NETWORK_TIMEOUT_MS = 10 * 60 * 1000;
+/** The broker stops a GitHub CLI call after 30 seconds; the page waits a little longer. */
+export const GITHUB_CLI_TIMEOUT_MS = 45 * 1000;
+
 export type BrokerErrorCode = "permission_denied" | "invalid_request" | "folder_missing" | "hidden_keys" | "retryable" | "internal_error";
 
 export interface BrokerErrorInit {
