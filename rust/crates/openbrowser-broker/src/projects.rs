@@ -1,4 +1,4 @@
-use crate::platform;
+use crate::platform::{self, RealPath};
 use crate::store::{ensure_private_dir, new_id, now_ms, read_versioned, write_versioned};
 use openbrowser_broker_core::git_policy::{
     is_protected_branch, is_secret_filename, secret_exclude_pathspecs, secret_include_pathspecs,
@@ -473,13 +473,13 @@ fn safe_restore_target(root: &Path, relative: &str) -> Result<PathBuf, String> {
         if meta.file_type().is_symlink() {
             return Err("symlink_escape_save: snapshot restore target is a symlink".into());
         }
-        let canon = target.canonicalize().map_err(|e| e.to_string())?;
+        let canon = target.real_path().map_err(|e| e.to_string())?;
         if !canon.starts_with(root) {
             return Err("symlink_escape_save: snapshot restore target escapes project root".into());
         }
     } else if let Some(parent) = target.parent() {
         if let Some(existing) = parent.ancestors().find(|candidate| candidate.exists()) {
-            let canon = existing.canonicalize().map_err(|e| e.to_string())?;
+            let canon = existing.real_path().map_err(|e| e.to_string())?;
             if !canon.starts_with(root) {
                 return Err(
                     "symlink_escape_save: snapshot restore parent escapes project root".into(),
@@ -642,7 +642,7 @@ impl ProjectManager {
                 if raw.is_empty() {
                     return Err("unknown project: empty project identifier".into());
                 }
-                let requested_canon = Path::new(raw).canonicalize().ok();
+                let requested_canon = Path::new(raw).real_path().ok();
                 self.projects
                     .values()
                     .find(|p| {
@@ -650,7 +650,7 @@ impl ProjectManager {
                             || requested_canon
                                 .as_ref()
                                 .map(|canon| {
-                                    Path::new(&p.path).canonicalize().ok().as_deref()
+                                    Path::new(&p.path).real_path().ok().as_deref()
                                         == Some(canon.as_path())
                                 })
                                 .unwrap_or(false)
@@ -667,7 +667,7 @@ impl ProjectManager {
 
     /// Snapshot helper so `project.list` can run git status probes without holding the broker state mutex.
     pub fn list_projects_from(default_root: &Path, projects: &[ProjectRecord]) -> Vec<Value> {
-        let default_canon = default_root.canonicalize().ok();
+        let default_canon = default_root.real_path().ok();
         projects
             .iter()
             .map(|p| {
@@ -686,7 +686,7 @@ impl ProjectManager {
                 let is_default = p.id == "default"
                     || default_canon
                         .as_ref()
-                        .map(|canon| root.canonicalize().ok().as_deref() == Some(canon.as_path()))
+                        .map(|canon| root.real_path().ok().as_deref() == Some(canon.as_path()))
                         .unwrap_or(false);
                 json!({
                     "id": p.id,
@@ -811,7 +811,7 @@ impl ProjectManager {
                 }
                 None => (PathBuf::from(&project.path), None),
             };
-        let target_path = target_path.canonicalize().map_err(|_| {
+        let target_path = target_path.real_path().map_err(|_| {
             "editor_target_missing: selected workspace path does not exist".to_string()
         })?;
         if !target_path.is_dir() {
@@ -1255,7 +1255,7 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $dlg.SelectedPath) {
         raw_path.as_str()
     };
     let canon = PathBuf::from(trimmed)
-        .canonicalize()
+        .real_path()
         .map_err(|_| "selected folder does not exist".to_string())?;
     if !canon.is_dir() {
         return Err("selected path is not a directory".into());
@@ -1323,7 +1323,7 @@ impl ProjectManager {
                         "requires_confirmation": false,
                     }));
                 }
-                let canon = match p.canonicalize() {
+                let canon = match p.real_path() {
                     Ok(c) if c.is_dir() => c,
                     Ok(_) => {
                         return Ok(json!({
@@ -1539,14 +1539,14 @@ impl ProjectManager {
                     }
                 }
                 resolved
-                    .canonicalize()
+                    .real_path()
                     .map_err(|e| format!("could not resolve created project directory: {e}"))?
             }
             "local_folder" => {
                 let expanded = expand_home_path(effective_target);
                 validate_no_traversal(&expanded)?;
                 let c = expanded
-                    .canonicalize()
+                    .real_path()
                     .map_err(|_| "target directory must exist before registering".to_string())?;
                 if !c.is_dir() {
                     return Err("target must be a directory".into());
@@ -1598,7 +1598,7 @@ impl ProjectManager {
                         ));
                     }
                 }
-                dest.canonicalize()
+                dest.real_path()
                     .map_err(|e| format!("could not resolve cloned directory: {e}"))?
             }
             _ => return Err("unsupported source_kind".into()),
@@ -1607,7 +1607,7 @@ impl ProjectManager {
         if let Some(existing) = self
             .projects
             .values()
-            .find(|p| Path::new(&p.path).canonicalize().ok().as_deref() == Some(canon.as_path()))
+            .find(|p| Path::new(&p.path).real_path().ok().as_deref() == Some(canon.as_path()))
         {
             return Ok(existing.clone());
         }
@@ -1665,7 +1665,7 @@ impl ProjectManager {
     ) -> Result<Value, String> {
         let project = self.resolve_project(project_id)?;
         let target_root = self.resolve_target_cwd(project_id, worktree_id)?;
-        let root = target_root.canonicalize().map_err(|e| e.to_string())?;
+        let root = target_root.real_path().map_err(|e| e.to_string())?;
         let clean = if relative.trim().is_empty() {
             String::new()
         } else {
@@ -1675,7 +1675,7 @@ impl ProjectManager {
             root.clone()
         } else {
             root.join(&clean)
-                .canonicalize()
+                .real_path()
                 .map_err(|_| "directory not found".to_string())?
         };
         if !target.starts_with(&root) {
@@ -1755,10 +1755,10 @@ impl ProjectManager {
             );
         }
         let target_root = self.resolve_target_cwd(project_id, worktree_id)?;
-        let root = target_root.canonicalize().map_err(|e| e.to_string())?;
+        let root = target_root.real_path().map_err(|e| e.to_string())?;
         let target = root
             .join(&clean_rel)
-            .canonicalize()
+            .real_path()
             .map_err(|_| "file not found".to_string())?;
         if !target.starts_with(&root) {
             return Err("permission_denied: path escapes project root".into());
@@ -1802,11 +1802,11 @@ impl ProjectManager {
             return Err("permission_denied: refusing to write secret-named file via editor".into());
         }
         let target_root = self.resolve_target_cwd(project_id, worktree_id)?;
-        let root = target_root.canonicalize().map_err(|e| e.to_string())?;
+        let root = target_root.real_path().map_err(|e| e.to_string())?;
         let target = root.join(&clean_rel);
         let escapes = target
             .parent()
-            .and_then(|p| p.canonicalize().ok())
+            .and_then(|p| p.real_path().ok())
             .map(|p| !p.starts_with(&root))
             .unwrap_or(true)
             || target.is_symlink();
@@ -1929,7 +1929,7 @@ impl ProjectManager {
         let project = self.resolve_project(project_id)?.clone();
         let slug = safe_slug(name)?;
         let root = Path::new(&project.path)
-            .canonicalize()
+            .real_path()
             .map_err(|e| e.to_string())?;
         let wt_dir = root.join(".worktrees");
         if wt_dir.is_symlink() {
@@ -1987,7 +1987,7 @@ impl ProjectManager {
         }
         if !target.is_dir()
             || target
-                .canonicalize()
+                .real_path()
                 .map(|p| !p.starts_with(&root))
                 .unwrap_or(true)
         {
@@ -2021,7 +2021,7 @@ impl ProjectManager {
     ) -> Result<Value, String> {
         let project = self.resolve_project(project_id)?.clone();
         let root = Path::new(&project.path)
-            .canonicalize()
+            .real_path()
             .map_err(|e| e.to_string())?;
         let worktrees_root = root.join(".worktrees");
         if worktrees_root.is_symlink() {
@@ -2033,7 +2033,7 @@ impl ProjectManager {
                     .into(),
             );
         }
-        let worktrees_canon = worktrees_root.canonicalize().map_err(|e| e.to_string())?;
+        let worktrees_canon = worktrees_root.real_path().map_err(|e| e.to_string())?;
         let raw = PathBuf::from(target_raw.trim());
         if raw.as_os_str().is_empty() {
             return Err("cleanup target path is required".into());
@@ -2050,11 +2050,11 @@ impl ProjectManager {
             }
         }
         let target = if candidate.exists() {
-            candidate.canonicalize().map_err(|e| e.to_string())?
+            candidate.real_path().map_err(|e| e.to_string())?
         } else {
             let parent = candidate
                 .parent()
-                .and_then(|p| p.canonicalize().ok())
+                .and_then(|p| p.real_path().ok())
                 .ok_or_else(|| {
                     "permission_denied: cleanup target is outside the managed worktrees directory"
                         .to_string()
@@ -2074,7 +2074,7 @@ impl ProjectManager {
             .worktrees
             .iter()
             .position(|w| {
-                Path::new(&w.path).canonicalize().ok().as_deref() == Some(target.as_path())
+                Path::new(&w.path).real_path().ok().as_deref() == Some(target.as_path())
                     || Path::new(&w.path) == target
             })
             .ok_or_else(|| {
@@ -2834,7 +2834,7 @@ impl ProjectManager {
         let (project_id, project_path) = {
             let project = self.resolve_project(project_id)?;
             let root = PathBuf::from(&project.path)
-                .canonicalize()
+                .real_path()
                 .map_err(|e| e.to_string())?;
             (project.id.clone(), root)
         };
@@ -3003,7 +3003,7 @@ impl ProjectManager {
         }
         let project = self.resolve_project(Some(&snap.project_id))?;
         let root = Path::new(&project.path)
-            .canonicalize()
+            .real_path()
             .map_err(|e| e.to_string())?;
         let mut planned: Vec<(PathBuf, &str)> = Vec::new();
         for (rel, content) in &snap.files {
@@ -3100,7 +3100,7 @@ mod tests {
             .resolve_project(Some(project.to_string_lossy().as_ref()))
             .unwrap();
         assert_eq!(by_path.id, "default");
-        let canon = project.canonicalize().unwrap();
+        let canon = project.real_path().unwrap();
         let by_canon = manager
             .resolve_project(Some(canon.to_string_lossy().as_ref()))
             .unwrap();
@@ -3810,7 +3810,7 @@ mod tests {
                 Some("HEAD"),
             )
             .unwrap();
-        let wt_path = PathBuf::from(&wt.path).canonicalize().unwrap();
+        let wt_path = PathBuf::from(&wt.path).real_path().unwrap();
         fs::write(repo.join("README.md"), "main checkout\n").unwrap();
         fs::write(wt_path.join("README.md"), "worktree checkout\n").unwrap();
 

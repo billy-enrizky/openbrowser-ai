@@ -1312,7 +1312,7 @@ mod tests {
         let bin = home.path().join(".local/bin");
         fs::create_dir_all(&bin).unwrap();
         for name in ["codex", "claude", "opencode", "cursor-agent"] {
-            let path = bin.join(name);
+            let path = bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
             fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
             platform::make_executable(&path);
         }
@@ -1340,9 +1340,11 @@ mod tests {
                     raw,
                 )
                 .expect(harness_id);
+            let delivered = stdin.as_ref().unwrap_or(argv.last().unwrap());
+            assert_eq!(delivered, &expected, "{harness_id}");
             assert_eq!(
-                &argv[argv.len() - 2..],
-                &["--".to_string(), expected.clone()],
+                stdin.is_some(),
+                cfg!(windows) && matches!(harness_id, "codex" | "claude-code"),
                 "{harness_id}"
             );
             assert_eq!(
@@ -1350,7 +1352,6 @@ mod tests {
                 Some("<prompt>"),
                 "{harness_id}"
             );
-            assert_eq!(stdin, None, "{harness_id}");
             let rendered = display.join(" ");
             assert!(!rendered.contains(raw), "{harness_id}");
             assert!(

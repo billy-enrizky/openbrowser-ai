@@ -1,3 +1,4 @@
+use crate::platform::RealPath;
 use crate::store::{ensure_private_dir, new_id, now_ms, read_versioned, write_versioned};
 use openbrowser_broker_core::protocol::sha256_hex;
 use openbrowser_broker_core::redaction::Redactor;
@@ -483,10 +484,10 @@ fn validate_contained(root: &Path, candidate: &Path) -> Result<PathBuf, String> 
         return Err("symlink_refused".into());
     }
     let root_canon = root
-        .canonicalize()
+        .real_path()
         .map_err(|_| "harness_root_missing".to_string())?;
     let cand_canon = candidate
-        .canonicalize()
+        .real_path()
         .map_err(|_| "source_missing".to_string())?;
     if !cand_canon.starts_with(&root_canon) {
         return Err("path_escape_refused".into());

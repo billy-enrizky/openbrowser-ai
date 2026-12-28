@@ -13,7 +13,7 @@ mod windows;
 pub use windows::*;
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::Arc;
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
@@ -71,4 +71,30 @@ pub fn path_dirs(path: &str) -> Vec<PathBuf> {
     std::env::split_paths(path)
         .filter(|dir| !dir.as_os_str().is_empty())
         .collect()
+}
+
+pub trait RealPath {
+    /// The real path of an existing file, in the form other programs accept.
+    ///
+    /// Windows reports `\\?\C:\folder` for `C:\folder`, and git cannot use that form.
+    fn real_path(&self) -> io::Result<PathBuf>;
+}
+
+impl<P: AsRef<Path> + ?Sized> RealPath for P {
+    fn real_path(&self) -> io::Result<PathBuf> {
+        dunce::canonicalize(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canonical_paths_have_no_windows_prefix() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let real = dir.path().join(".").real_path().unwrap();
+        assert!(real.is_dir());
+        assert!(!real.to_string_lossy().starts_with(r"\\?\"));
+    }
 }

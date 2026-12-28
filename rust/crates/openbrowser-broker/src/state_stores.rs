@@ -1,4 +1,4 @@
-use crate::platform;
+use crate::platform::{self, RealPath};
 use crate::store::{
     ensure_private_dir, new_id, now_ms, read_versioned, write_atomic_0600, write_versioned,
     EventStore,
@@ -902,7 +902,7 @@ impl SkillInstaller {
             && skills
                 .iter()
                 .all(|item| item["valid"].as_bool().unwrap_or(false));
-        let source_canon = self.source_root.canonicalize().ok();
+        let source_canon = self.source_root.real_path().ok();
         let targets: Vec<Value> = self
             .target_roots
             .iter()
@@ -922,7 +922,7 @@ impl SkillInstaller {
                     None
                 };
                 let current = if is_symlink {
-                    match (target.canonicalize().ok(), source_canon.as_ref()) {
+                    match (target.real_path().ok(), source_canon.as_ref()) {
                         (Some(dest), Some(src)) => dest == *src,
                         _ => false,
                     }
@@ -965,7 +965,7 @@ impl SkillInstaller {
         }
         let source_canon = self
             .source_root
-            .canonicalize()
+            .real_path()
             .map_err(|e| format!("canonical skill source unavailable: {e}"))?;
         let mut results = Vec::new();
         for root in &self.target_roots {
@@ -986,7 +986,7 @@ impl SkillInstaller {
             if let Some(m) = meta {
                 if m.file_type().is_symlink() {
                     let current = target
-                        .canonicalize()
+                        .real_path()
                         .map(|dest| dest == source_canon)
                         .unwrap_or(false);
                     if current {
@@ -1057,8 +1057,8 @@ impl SkillInstaller {
             match fs::symlink_metadata(&target) {
                 Err(_) => true,
                 Ok(m) if m.file_type().is_symlink() => {
-                    let src = self.source_root.canonicalize().ok();
-                    let dst = target.canonicalize().ok();
+                    let src = self.source_root.real_path().ok();
+                    let dst = target.real_path().ok();
                     src.is_some() && dst != src
                 }
                 Ok(_) => false,

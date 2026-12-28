@@ -1,0 +1,4 @@
+disallowed-methods = [
+    { path = "std::fs::canonicalize", reason = "use RealPath::real_path; git cannot use Windows \\\\?\\ paths" },
+    { path = "std::path::Path::canonicalize", reason = "use RealPath::real_path; git cannot use Windows \\\\?\\ paths" },
+]

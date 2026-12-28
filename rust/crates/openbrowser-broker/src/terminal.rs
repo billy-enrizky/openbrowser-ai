@@ -1,4 +1,4 @@
-use crate::platform::{self, ProcessTree};
+use crate::platform::{self, ProcessTree, RealPath};
 use crate::store::{new_id, now_ms, read_versioned, write_versioned};
 use openbrowser_broker_core::protocol::digest_value;
 use openbrowser_broker_core::redaction::Redactor;
@@ -278,13 +278,13 @@ impl TerminalManager {
     }
 
     pub fn has_active_in_path(&self, root: &Path) -> bool {
-        let canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let canon = root.real_path().unwrap_or_else(|_| root.to_path_buf());
         self.records.values().any(|rec| {
             if !matches!(rec.status.as_str(), "starting" | "running" | "stopping") {
                 return false;
             }
             let cwd = Path::new(&rec.cwd)
-                .canonicalize()
+                .real_path()
                 .unwrap_or_else(|_| PathBuf::from(&rec.cwd));
             cwd == canon || cwd.starts_with(&canon)
         })
