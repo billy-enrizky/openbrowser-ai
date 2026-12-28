@@ -378,6 +378,104 @@ mod tests {
     }
 
     #[test]
+    fn selector_queries_preserve_compiled_semantics() {
+        const BODY: &str = r#"<!doctype html><html><body>
+<div id="outer">
+  <div id="a" class="one two" data-x="1" data-y="yes">
+    <div id="inner"><span id="leaf1" class="leaf" data-sku="A">Alpha</span></div>
+  </div>
+  <div id="b" class="two"><span id="leaf2" class="leaf" data-sku="B" data-x="1">Beta</span></div>
+</div>
+<span id="out"></span>
+<script>
+(function () {
+  function ids(nodes) {
+    return nodes.map(function (node) { return node.id || node.getAttribute('data-sku') || node.textContent; });
+  }
+  var root = document.getElementById('outer');
+  var result = {
+    descendant: ids(root.querySelectorAll('div .leaf')),
+    multiClass: ids(root.querySelectorAll('div.one.two')),
+    wildcard: ids(root.querySelectorAll('*.leaf')),
+    caseInsensitiveTag: ids(root.querySelectorAll('DIV#a')),
+    attributePresence: ids(root.querySelectorAll('div[DATA-Y]')),
+    attributeValue: ids(root.querySelectorAll('div[data-x="1"]')),
+    attributeUnquoted: ids(root.querySelectorAll('div[data-x=1]')),
+    multiAttribute: ids(root.querySelectorAll('.two[data-x="1"][data-y]')),
+    repeatedSameId: ids(root.querySelectorAll('#a#a')),
+    repeatedDifferentId: ids(root.querySelectorAll('#a#b')),
+    first: document.querySelector('#outer .leaf') ? document.querySelector('#outer .leaf').id : null,
+    selfExcluded: ids(root.querySelectorAll('#outer')),
+    empty: ids(root.querySelectorAll('')),
+    nothingToMatch: (function () {
+      try { return document.querySelectorAll('section > span').length; }
+      catch (error) { return 'threw ' + error.message; }
+    })(),
+    unsupported: (function () {
+      try { root.querySelectorAll('div > span'); return 'missed'; }
+      catch (error) { return String(error.message); }
+    })(),
+    malformedAttribute: (function () {
+      try { root.querySelectorAll('[data-x'); return 'missed'; }
+      catch (error) { return String(error.message); }
+    })(),
+    matchesSame: document.getElementById('a').matches('#a#a'),
+    matchesDifferent: document.getElementById('a').matches('#a#b'),
+    matchesClass: document.getElementById('a').matches('.one.two')
+  };
+  var out = document.getElementById('out');
+  out.textContent = JSON.stringify(result);
+  out.setAttribute('data-done', '1');
+})();
+</script>
+</body></html>"#;
+        let base = fixture(vec![("/selectors", BODY)]);
+        let result = scrape(
+            &format!("{base}/selectors"),
+            "json",
+            Some("#out"),
+            "#out[data-done=\"1\"]",
+            2_000,
+        )
+        .expect("selector scrape");
+        let text = result["content"][0]["text"]
+            .as_str()
+            .expect("selector JSON text");
+        let parsed: Value = serde_json::from_str(text).expect("selector JSON");
+        assert_eq!(parsed["descendant"], json!(["leaf1", "leaf2"]));
+        assert_eq!(parsed["multiClass"], json!(["a"]));
+        assert_eq!(parsed["wildcard"], json!(["leaf1", "leaf2"]));
+        assert_eq!(parsed["caseInsensitiveTag"], json!(["a"]));
+        assert_eq!(parsed["attributePresence"], json!(["a"]));
+        assert_eq!(parsed["attributeValue"], json!(["a"]));
+        assert_eq!(parsed["attributeUnquoted"], json!(["a"]));
+        assert_eq!(parsed["multiAttribute"], json!(["a"]));
+        assert_eq!(parsed["repeatedSameId"], json!(["a"]));
+        assert_eq!(parsed["repeatedDifferentId"], json!([]));
+        assert_eq!(parsed["first"], json!("leaf1"));
+        assert_eq!(parsed["selfExcluded"], json!([]));
+        assert_eq!(parsed["empty"], json!([]));
+        assert_eq!(parsed["nothingToMatch"], json!(0));
+        assert!(
+            parsed["unsupported"]
+                .as_str()
+                .is_some_and(|value| value.contains("unsupported selector combinator")),
+            "{}",
+            parsed["unsupported"]
+        );
+        assert!(
+            parsed["malformedAttribute"]
+                .as_str()
+                .is_some_and(|value| value.contains("invalid attribute selector")),
+            "{}",
+            parsed["malformedAttribute"]
+        );
+        assert_eq!(parsed["matchesSame"], json!(true));
+        assert_eq!(parsed["matchesDifferent"], json!(false));
+        assert_eq!(parsed["matchesClass"], json!(true));
+    }
+
+    #[test]
     fn unsupported_script_falls_back() {
         let base = fixture(vec![(
             "/page",
