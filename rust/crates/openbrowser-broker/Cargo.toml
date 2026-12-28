@@ -35,6 +35,7 @@ rusqlite.workspace = true
 reqwest.workspace = true
 dirs.workspace = true
 dunce = "1.0.5"
+toml_edit = "0.25.22"
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

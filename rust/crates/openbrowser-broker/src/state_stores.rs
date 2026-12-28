@@ -714,7 +714,7 @@ impl SettingsAndMcpStore {
             .and_then(Value::as_str)
             .ok_or_else(|| "next_sha256 is required".to_string())?;
 
-        let (_, existing, _) = self
+        let (target, existing, _) = self
             .read_mcp_json(harness_id, relative_path)
             .map_err(|err| self.sanitize_mcp_error(err))?;
         let updates = mcp_object_field(payload, "servers")?;
@@ -740,15 +740,26 @@ impl SettingsAndMcpStore {
 
         if preview.changed {
             let text = if relative_path.ends_with(".toml") {
-                let toml_val: toml::Value = serde_json::from_value(merged)
-                    .map_err(|err| format!("mcp_config_write: {err}"))?;
-                toml::to_string_pretty(&toml_val)
-                    .map_err(|err| format!("mcp_config_write: {err}"))?
+                let original = match fs::read_to_string(&target) {
+                    Ok(text) => text,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+                    Err(_) => return Err("mcp_config_read: unable to read MCP config".to_string()),
+                };
+                edit_mcp_toml(
+                    &original,
+                    &preview.servers_key,
+                    &preview.added_servers,
+                    &preview.updated_servers,
+                    &preview.removed_servers,
+                    &merged,
+                )?
             } else {
                 serde_json::to_string_pretty(&merged)
                     .map_err(|err| format!("mcp_config_write: {err}"))?
                     + "\n"
             };
+            self.write_mcp_backup_once(&target)
+                .map_err(|err| self.sanitize_mcp_error(err))?;
             self.write_mcp_config_atomic(harness_id, relative_path, &text)
                 .map_err(|err| self.sanitize_mcp_error(err))?;
         }
@@ -855,6 +866,134 @@ impl SettingsAndMcpStore {
         }
         let _ = platform::protect_file(&target);
         Ok(())
+    }
+
+    /// Keeps the file as the user wrote it before OpenBrowser changes it. Written once.
+    fn write_mcp_backup_once(&self, target: &Path) -> Result<(), String> {
+        let name = target
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| "mcp_config_backup: target has no name".to_string())?;
+        let backup = target.with_file_name(format!("{name}.before-openbrowser"));
+        if backup.exists() {
+            return Ok(());
+        }
+        let bytes = match fs::read(target) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(format!("mcp_config_backup: {err}")),
+        };
+        let parent = target
+            .parent()
+            .ok_or_else(|| "mcp_config_backup: target has no parent".to_string())?;
+        let tmp = parent.join(format!(".{name}.before-openbrowser.tmp.{}", new_id()));
+        let mut file = platform::private_options()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|err| format!("mcp_config_backup: {err}"))?;
+        let written = (|| -> Result<(), String> {
+            file.write_all(&bytes)
+                .map_err(|err| format!("mcp_config_backup: {err}"))?;
+            file.sync_all()
+                .map_err(|err| format!("mcp_config_backup: {err}"))?;
+            Ok(())
+        })();
+        drop(file);
+        if let Err(err) = written {
+            let _ = fs::remove_file(&tmp);
+            return Err(err);
+        }
+        if let Err(err) = platform::replace_file(&tmp, &backup) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("mcp_config_backup: {err}"));
+        }
+        let _ = platform::protect_file(&backup);
+        Ok(())
+    }
+}
+
+/// Changes only the servers that were added, updated or removed in a TOML document.
+/// Comments, key order and spacing outside those servers are kept.
+fn edit_mcp_toml(
+    original: &str,
+    servers_key: &str,
+    added: &[String],
+    updated: &[String],
+    removed: &[String],
+    merged: &Value,
+) -> Result<String, String> {
+    let mut doc = original
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|err| format!("mcp_config_parse: {err}"))?;
+    let merged_servers = merged
+        .get(servers_key)
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let root = doc.as_table_mut();
+    if !root.contains_key(servers_key) {
+        root.insert(servers_key, toml_edit::Item::Table(toml_edit::Table::new()));
+    }
+    let servers = root
+        .get_mut(servers_key)
+        .and_then(toml_edit::Item::as_table_mut)
+        .ok_or_else(|| format!("unsupported_mcp_structure: '{servers_key}' must be an object"))?;
+    for name in removed {
+        servers.remove(name);
+    }
+    for name in added.iter().chain(updated.iter()) {
+        let spec = merged_servers.get(name).ok_or_else(|| {
+            format!("missing_mcp_server: server '{name}' is missing from the merged config")
+        })?;
+        servers.insert(name, toml_item_from_json(spec)?);
+    }
+    Ok(doc.to_string())
+}
+
+fn toml_item_from_json(value: &Value) -> Result<toml_edit::Item, String> {
+    let map = value
+        .as_object()
+        .ok_or_else(|| "invalid_mcp_server_spec: server spec must be an object".to_string())?;
+    let mut table = toml_edit::Table::new();
+    for (key, item) in map {
+        table.insert(key, toml_value_item_from_json(item)?);
+    }
+    Ok(toml_edit::Item::Table(table))
+}
+
+fn toml_value_item_from_json(value: &Value) -> Result<toml_edit::Item, String> {
+    Ok(toml_edit::Item::Value(toml_value_from_json(value)?))
+}
+
+fn toml_value_from_json(value: &Value) -> Result<toml_edit::Value, String> {
+    match value {
+        Value::Bool(flag) => Ok((*flag).into()),
+        Value::Number(number) => {
+            if let Some(int) = number.as_i64() {
+                Ok(int.into())
+            } else if let Some(float) = number.as_f64() {
+                Ok(float.into())
+            } else {
+                Err("mcp_config_write: number out of range".to_string())
+            }
+        }
+        Value::String(text) => Ok(text.as_str().into()),
+        Value::Array(items) => {
+            let mut array = toml_edit::Array::new();
+            for item in items {
+                array.push(toml_value_from_json(item)?);
+            }
+            Ok(array.into())
+        }
+        Value::Object(map) => {
+            let mut inline = toml_edit::InlineTable::new();
+            for (key, item) in map {
+                inline.insert(key.as_str(), toml_value_from_json(item)?);
+            }
+            Ok(inline.into())
+        }
+        Value::Null => Err("mcp_config_write: null cannot be written to TOML".to_string()),
     }
 }
 
