@@ -17,7 +17,7 @@ apt_stage() {
     libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 \
     libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 \
     libasound2t64 libxshmfence1 libx11-xcb1 libxcb-dri3-0 libxcursor1 libxi6 libxtst6 \
-    libbrotli-dev libssl-dev fonts-liberation >/tmp/cohort-apt.log 2>&1
+    libbrotli-dev libssl-dev musl-tools fonts-liberation >/tmp/cohort-apt.log 2>&1
   echo "apt=ok"
 }
 
@@ -40,6 +40,19 @@ uv_stage() {
   curl -LsSf "https://astral.sh/uv/$UV_VERSION/install.sh" -o /tmp/cohort-uv-install.sh
   env UV_INSTALL_DIR="$ROOT/uv" sh /tmp/cohort-uv-install.sh >/tmp/cohort-uv-install.log 2>&1
   "$ROOT/uv/uv" --version
+}
+
+rust_stage() {
+  export CARGO_HOME="$ROOT/cargo" RUSTUP_HOME="$ROOT/rustup"
+  export PATH="$ROOT/cargo/bin:$PATH"
+  if [ ! -x "$CARGO_HOME/bin/cargo" ]; then
+    curl -sSf https://sh.rustup.rs -o /tmp/cohort-rustup.sh
+    sh /tmp/cohort-rustup.sh -y --profile minimal --default-toolchain stable >/tmp/cohort-rustup.log 2>&1
+  fi
+  rustup target add x86_64-unknown-linux-musl >>/tmp/cohort-rustup.log 2>&1
+  cargo --version
+  rustc --version
+  musl-gcc --version | head -1
 }
 
 chrome_stage() {
@@ -77,7 +90,8 @@ npm_stage() {
 }
 
 python_stage() {
-  export PATH="$ROOT/uv:$PATH"
+  export PATH="$ROOT/uv:$ROOT/cargo/bin:$PATH"
+  export CARGO_HOME="$ROOT/cargo" RUSTUP_HOME="$ROOT/rustup"
   if [ ! -x "$ROOT/browser-use-venv/bin/browser-use" ]; then
     "$ROOT/uv/uv" venv --python 3.12 "$ROOT/browser-use-venv" >/tmp/cohort-venv.log 2>&1
     "$ROOT/uv/uv" pip install --python "$ROOT/browser-use-venv/bin/python" browser-use==1.0.12 >>/tmp/cohort-venv.log 2>&1
@@ -87,11 +101,28 @@ python_stage() {
   candidate_sha="$(git -C "$candidate_src" rev-parse HEAD 2>/dev/null || echo unknown)"
   if [ ! -x "$ROOT/candidate-venv/bin/openbrowser-ai" ]; then
     "$ROOT/uv/uv" venv --python 3.12 "$ROOT/candidate-venv" >>/tmp/cohort-venv.log 2>&1
-    (cd "$candidate_src" && "$ROOT/uv/uv" pip install --python "$ROOT/candidate-venv/bin/python" ".[mcp]" >>/tmp/cohort-venv.log 2>&1)
+    # The release wheel ships the native CLI as openbrowser-ai. Build the
+    # candidate the same way: OPENBROWSER_BUILD_NATIVE=1 compiles the crate for
+    # the musl target, so the hidden worker and recognizer subcommands exist.
+    (
+      cd "$candidate_src"
+      export OPENBROWSER_BUILD_NATIVE=1
+      export OPENBROWSER_NATIVE_TARGET=x86_64-unknown-linux-musl
+      export CC_x86_64_unknown_linux_musl=musl-gcc
+      export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc
+      "$ROOT/uv/uv" pip install --python "$ROOT/candidate-venv/bin/python" ".[mcp]" >>/tmp/cohort-venv.log 2>&1
+    )
   fi
   echo "candidate_commit=$candidate_sha"
   "$ROOT/browser-use-venv/bin/browser-use" --version
   "$ROOT/candidate-venv/bin/openbrowser-ai" --version
+  # A pure Python wheel answers this hidden probe with a Click error. Fail the
+  # provisioning step here instead of failing the gates ten minutes later.
+  if ! "$ROOT/candidate-venv/bin/openbrowser-ai" __mcp-catalog | grep -q '"hash"'; then
+    echo "candidate is not the native CLI"
+    exit 1
+  fi
+  echo "candidate_native=ok"
 }
 
 bench_env_stage() {
@@ -169,6 +200,7 @@ all_stages() {
   apt_stage
   node_stage
   uv_stage
+  rust_stage
   chrome_stage
   npm_stage
   python_stage
