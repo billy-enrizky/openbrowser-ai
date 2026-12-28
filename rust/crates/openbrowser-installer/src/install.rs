@@ -132,13 +132,8 @@ mod tests {
         assert_eq!(fs::read(&report.broker).unwrap(), b"broker-bytes");
         assert_eq!(fs::read(&report.native_host).unwrap(), b"host-bytes");
         assert_eq!(report.extension_ids, ids);
-        assert!(
-            report
-                .manifests
-                .iter()
-                .any(|p| p
-                    .ends_with("google-chrome/NativeMessagingHosts/com.openbrowser.broker.json"))
-        );
+        assert!(report.manifests.iter().any(|p| Path::new(p)
+            .ends_with("google-chrome/NativeMessagingHosts/com.openbrowser.broker.json")));
         let manifest: Value =
             serde_json::from_str(&fs::read_to_string(&report.manifests[0]).unwrap()).unwrap();
         assert_eq!(
@@ -176,20 +171,16 @@ mod tests {
         let dir = home.path().join("bin");
         let ids = vec!["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string()];
         let report = install(&dir, &binaries(), &ids, home.path(), "macos").unwrap();
-        assert!(
-            report
-                .manifests
-                .iter()
-                .any(|p| p
-                    .ends_with("Google/Chrome/NativeMessagingHosts/com.openbrowser.broker.json"))
-        );
-        assert!(report.manifests.iter().any(|p| p.ends_with(
+        assert!(report.manifests.iter().any(|p| Path::new(p)
+            .ends_with("Google/Chrome/NativeMessagingHosts/com.openbrowser.broker.json")));
+        assert!(report.manifests.iter().any(|p| Path::new(p).ends_with(
             "Google/Chrome for Testing/NativeMessagingHosts/com.openbrowser.broker.json"
         )));
         assert!(report
             .manifests
             .iter()
-            .any(|p| p.ends_with("Chromium/NativeMessagingHosts/com.openbrowser.broker.json")));
+            .any(|p| Path::new(p)
+                .ends_with("Chromium/NativeMessagingHosts/com.openbrowser.broker.json")));
     }
 
     #[test]

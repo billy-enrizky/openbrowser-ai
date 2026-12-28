@@ -183,10 +183,12 @@ mod tests {
         let profile = home
             .path()
             .join("Library/Application Support/Google/Chrome/Default");
-        let prefs = format!(
-            r#"{{"extensions": {{"settings": {{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {{"path": "{}", "location": 4}}}}}}}}"#,
-            extension_dir.display()
-        );
+        let prefs = serde_json::json!({
+            "extensions": {"settings": {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+                "path": extension_dir.to_string_lossy(), "location": 4
+            }}}
+        })
+        .to_string();
         write(&profile.join("Secure Preferences"), &prefs);
         assert_eq!(
             discover_extension_ids(home.path(), "macos"),
@@ -228,10 +230,12 @@ mod tests {
             r#"{"name": "OpenBrowser Agent Workspace"}"#,
         );
         let profile = home.path().join(".config/google-chrome/Default");
-        let prefs = format!(
-            r#"{{"extensions": {{"settings": {{"dddddddddddddddddddddddddddddddd": {{"path": "{}"}}}}}}}}"#,
-            extension_dir.display()
-        );
+        let prefs = serde_json::json!({
+            "extensions": {"settings": {"dddddddddddddddddddddddddddddddd": {
+                "path": extension_dir.to_string_lossy()
+            }}}
+        })
+        .to_string();
         write(&profile.join("Preferences"), &prefs);
         assert_eq!(
             extension_ids_in_profile_dir(&profile),

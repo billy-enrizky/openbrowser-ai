@@ -178,12 +178,8 @@ mod tests {
             "all",
         )
         .unwrap();
-        assert!(
-            paths
-                .iter()
-                .any(|p| p
-                    .ends_with("google-chrome/NativeMessagingHosts/com.openbrowser.broker.json"))
-        );
+        assert!(paths.iter().any(|p| Path::new(p)
+            .ends_with("google-chrome/NativeMessagingHosts/com.openbrowser.broker.json")));
         let text = fs::read_to_string(
             home.path()
                 .join(".config/google-chrome/NativeMessagingHosts/com.openbrowser.broker.json"),
