@@ -443,6 +443,9 @@ class BloodBrowserArm:
         self._client = StdioMcpClient(command, env=ctx.env, cwd=str(ctx.root), timeout=120)
         self._result.process_starts += 1
         init = self._client.initialize()
+        # The engine child starts lazily on the first page call. Warm it here so the
+        # idle warm baseline observes the engine, like every Chrome-family warmup.
+        self._call("evaluate", {"expression": "1+1"})
         self._warm = True
         server_info = init.get("serverInfo") if isinstance(init, dict) else {}
         if isinstance(server_info, dict) and server_info.get("version"):
