@@ -4360,6 +4360,9 @@ async fn dispatch_rpc(
     msg_type: &str,
     payload: Value,
 ) -> Result<Value, (String, String)> {
+    if !payload.is_object() {
+        return Err(map_err("payload must be an object".into()));
+    }
     match msg_type {
         "ping" => Ok(json!({"pong": true, "ts": now_ms(), "engine": "openbrowser-broker-rust"})),
 
@@ -4769,7 +4772,13 @@ async fn dispatch_rpc(
         // --- Events / Audit / Outbox / Receipt ---
         "events.since" => {
             let s = state.lock().await;
-            let since = payload.get("since").and_then(Value::as_u64).unwrap_or(0);
+            // An empty page for a later number would hide every new event from the caller.
+            let since = match payload.get("since") {
+                None => Some(0),
+                Some(value) => value.as_u64().filter(|since| *since <= s.events.sequence),
+            };
+            let since =
+                since.ok_or_else(|| map_err("since is outside the broker event log".into()))?;
             let limit = payload.get("limit").and_then(Value::as_u64).unwrap_or(500) as usize;
             let (events, next_since, has_more) =
                 s.events.page(since, limit.clamp(1, 500), EVENT_PAGE_BYTES);
@@ -4933,6 +4942,9 @@ async fn dispatch_rpc(
                 .and_then(Value::as_str)
                 .unwrap_or("chat");
             let content = payload.get("content").and_then(Value::as_str).unwrap_or("");
+            if content.trim().is_empty() {
+                return Err(map_err("message content is required".into()));
+            }
             let meta = payload
                 .get("metadata")
                 .cloned()
@@ -5194,10 +5206,7 @@ async fn dispatch_rpc(
                         .get("cwd")
                         .and_then(Value::as_str)
                         .map(str::to_string),
-                    timeout_seconds: payload
-                        .get("timeout_seconds")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.0),
+                    timeout_seconds: requested_timeout(&payload)?,
                     client_id: Some(client_id.to_string()),
                     queued_queue_id: None,
                     orchestrator_id: None,
@@ -5239,10 +5248,7 @@ async fn dispatch_rpc(
                         .get("cwd")
                         .and_then(Value::as_str)
                         .map(str::to_string),
-                    timeout_seconds: payload
-                        .get("timeout_seconds")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.0),
+                    timeout_seconds: requested_timeout(&payload)?,
                     client_id: Some(client_id.to_string()),
                     queued_queue_id: None,
                     orchestrator_id: None,

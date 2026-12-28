@@ -676,3 +676,33 @@ async fn terminal_replies_have_the_fields_the_terminal_page_reads() {
     assert_eq!(stop["process_group_alive"], false, "{stopped}");
     assert_eq!(stop["leader_alive"], false, "{stopped}");
 }
+
+#[tokio::test]
+async fn unusable_requests_are_refused() {
+    let home = TempDir::new().unwrap();
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let created = rpc(&mut ws, "thread.create", json!({"title": "First"})).await;
+    let thread = created["payload"]["thread_id"].clone();
+    for (kind, payload) in [
+        ("ping", json!("text")),
+        ("settings.get", json!([])),
+        (
+            "thread.message",
+            json!({"thread_id": thread, "content": "  "}),
+        ),
+        ("thread.message", json!({"thread_id": thread})),
+        (
+            "run.start",
+            json!({"thread_id": thread, "prompt": "x", "timeout_seconds": "soon"}),
+        ),
+        ("events.since", json!({"since": -1})),
+        ("events.since", json!({"since": 1_000_000_000})),
+    ] {
+        let reply = rpc(&mut ws, kind, payload.clone()).await;
+        assert_eq!(
+            reply["code"], "invalid_request",
+            "{kind} {payload}: {reply}"
+        );
+    }
+}
