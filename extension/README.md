@@ -55,6 +55,16 @@ The extension owns browser grants, page context, and the workspace. Extension-si
 
 ## 3. Install
 
+The setup page installs the local program with one download per system:
+
+- macOS: `curl -fsSL https://openbrowser.me/install.sh | bash`.
+- Windows: `https://openbrowser.me/download/windows` (`OpenBrowser-Setup.exe`).
+- Linux: `https://openbrowser.me/download/linux` (`openbrowser-installer-linux-x86_64`).
+
+`installer/install.sh` downloads the matching `openbrowser-installer-*` asset and `SHA256SUMS` from the latest GitHub release, checks the SHA-256, and runs the installer. The installer (`rust/crates/openbrowser-installer`) embeds `openbrowser-broker` and `openbrowser-native-host`, places them in `~/.openbrowser/bin` (`%LOCALAPPDATA%\OpenBrowser\bin` on Windows), and writes the native messaging manifest through `openbrowser-native-host --install-user` for the extension ids it finds in the browser profiles (name `OpenBrowser Agent Workspace`) and any `--extension-id`. `.github/workflows/runtime-release.yml` builds the assets on a release.
+
+The manual path builds the same programs from source:
+
 1. Install [Bun](https://bun.sh) and [Rust](https://rustup.rs) 1.89 or newer. Build the policy module, the broker, the native host, and the extension from the repository root. The extension build copies the policy module, so build that first:
 
    ```sh

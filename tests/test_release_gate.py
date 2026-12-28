@@ -44,6 +44,7 @@ EXPECTED_WORKFLOWS = {
     "Native wheels": "push_filtered",
     "Publish Fallback": "no_push",
     "Publish to PyPI": "no_push",
+    "Runtime installer": "no_push",
     "Tests": "push_required",
 }
 
