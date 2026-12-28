@@ -170,12 +170,39 @@ async fn a_full_journal_does_not_stop_the_broker_from_starting() {
     let request = json!({"argv": [stand_in_agent()], "cwd": broker.data_dir(), "env_keys": [], "permission_mode": "supervised"});
     ok(&mut ws, "terminal.request", request).await;
     let receipt = ok(&mut ws, "receipt.get", json!({})).await;
-    assert_eq!(receipt["journal_quota_bytes"], 1024 * 1024 * 1024);
+    assert_eq!(receipt["journal_quota_bytes"], 64 * 1024 * 1024);
     let size = fs::metadata(broker.data_dir().join("events.jsonl"))
         .unwrap()
         .len();
     assert_eq!(receipt["journal_bytes"], size);
+    drop(ws);
 
+    // A disk with no room for another line: the journal can be read and not written.
+    broker.stop();
+    let journal = broker.data_dir().join("events.jsonl");
+    let mut permissions = fs::metadata(&journal).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&journal, permissions).unwrap();
+    broker.start().await;
+    let mut ws = pair(&broker).await;
+    let receipt = ok(&mut ws, "receipt.get", json!({})).await;
+    assert_eq!(receipt["journal_bytes"], size);
+    ok(&mut ws, "approval.list", json!({})).await;
+    let selection = json!({
+        "harness_id": "local-terminal", "model_id": "none", "effort_id": "fixed", "permission_mode": "supervised",
+    });
+    let error = refused(&mut ws, "selection.set", selection).await;
+    assert!(error.contains("journal"), "{error}");
+}
+
+#[tokio::test]
+async fn a_broker_at_its_journal_limit_still_starts_work() {
+    let home = TempDir::new().unwrap();
+    let mut broker = start_broker(home.path()).await;
+    {
+        let mut ws = pair(&broker).await;
+        ok(&mut ws, "thread.create", json!({"title": "before"})).await;
+    }
     broker.stop();
     broker
         .start_with(&[("OPENBROWSER_BROKER_MAX_JOURNAL_BYTES", "1")])
@@ -186,8 +213,13 @@ async fn a_full_journal_does_not_stop_the_broker_from_starting() {
     let selection = json!({
         "harness_id": "local-terminal", "model_id": "none", "effort_id": "fixed", "permission_mode": "supervised",
     });
-    let error = refused(&mut ws, "selection.set", selection).await;
-    assert!(error.contains("quota"), "{error}");
+    ok(&mut ws, "selection.set", selection).await;
+    let made = ok(&mut ws, "thread.create", json!({"title": "after"})).await;
+    assert!(made["thread_id"].is_string(), "{made}");
+    let archived = fs::read_dir(broker.data_dir().join("journal"))
+        .unwrap()
+        .count();
+    assert!(archived > 0, "the old file was set aside");
 }
 
 #[tokio::test]
@@ -334,8 +366,11 @@ async fn a_worktree_is_cleaned_once_and_never_while_a_program_runs_in_it() {
     let nameless = json!({"project_id": id, "path": folder});
     let reason = refused(&mut ws, "worktree.cleanup", nameless).await;
     assert!(reason.contains("operation_id"), "{reason}");
-    for path in [folder.clone(), PathBuf::from(".worktrees/busy")] {
-        let cleanup = json!({"project_id": id, "path": path, "operation_id": "cleanup-1"});
+    for (path, operation) in [
+        (folder.clone(), "cleanup-1"),
+        (PathBuf::from(".worktrees/busy"), "cleanup-2"),
+    ] {
+        let cleanup = json!({"project_id": id, "path": path, "operation_id": operation});
         let reason = refused(&mut ws, "worktree.cleanup", cleanup).await;
         assert!(reason.contains("active terminal"), "{reason}");
         assert!(folder.is_dir());
@@ -354,7 +389,10 @@ async fn a_worktree_is_cleaned_once_and_never_while_a_program_runs_in_it() {
     assert!(folder.is_dir(), "a repeated request must not clean again");
     let effects = ok(&mut ws, "outbox.list", json!({})).await["effects"].clone();
     let effects = effects.as_array().unwrap().iter();
-    let mut cleanups = effects.filter(|effect| effect["effect_type"] == "worktree.cleanup");
+    let mut cleanups = effects.filter(|effect| {
+        effect["effect_type"] == "worktree.cleanup"
+            && effect["payload"]["operation_id"] == "cleanup-1"
+    });
     let entry = cleanups.next().unwrap();
     assert_eq!(entry["payload"]["operation_id"], "cleanup-1");
     assert_eq!(

@@ -13,7 +13,7 @@ use crate::state_stores::{
 use crate::store::{
     constant_time_eq, ensure_private_dir, load_or_create_host_id, new_id, now_ms, read_versioned,
     token_urlsafe, write_atomic_0600, write_versioned, BrokerLock, EventStore, OutboxStore,
-    SessionStore,
+    SessionStore, DEFAULT_MAX_JOURNAL_BYTES,
 };
 use crate::terminal::{
     check_program, normalize_timeout_seconds, Launch, OnExit, OnOutput, TerminalManager,
@@ -183,7 +183,7 @@ impl BrokerState {
         let max_journal_bytes = std::env::var("OPENBROWSER_BROKER_MAX_JOURNAL_BYTES")
             .ok()
             .and_then(|s| s.parse::<usize>().ok())
-            .unwrap_or(1024 * 1024 * 1024);
+            .unwrap_or(DEFAULT_MAX_JOURNAL_BYTES);
 
         let mut events = EventStore::open(config.data_dir.join("events.jsonl"), max_journal_bytes)?;
         crate::python_data::upgrade(&config.data_dir, &events)?;
