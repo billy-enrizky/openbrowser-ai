@@ -96,6 +96,11 @@ jobs:
             --native-mixed --native-cells "$NATIVE_CELLS" --native-pins run-gates/native-pins-0.1.263.json --native-require-all \
             --interval 0.02 --workdir /tmp/ob-cold-res --output run/cold-resource.jsonl
           "$BENCH_PYTHON" .github/scripts/cohort-0262-load.py after run/load-receipt.json cold_resources
+      - name: Quiet wait before the warm lane
+        run: |
+          set -euo pipefail
+          source .github/scripts/cohort-0262-env.sh
+          "$BENCH_PYTHON" .github/scripts/cohort-0262-quiet-wait.py --target 2.0 --hold 30 --interval 5 --timeout 900
       - name: Warm lane
         run: |
           set -euo pipefail
