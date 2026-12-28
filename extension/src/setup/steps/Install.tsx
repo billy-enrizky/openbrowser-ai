@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "../../components/ui";
-import { DOWNLOAD_FILE_NAMES, DOWNLOAD_URLS, INSTALL_SH_COMMAND } from "../install-command";
+import { INSTALL_SH_COMMAND, WINDOWS_DOWNLOAD_FILE_NAME, WINDOWS_DOWNLOAD_URL } from "../install-command";
 import type { SetupPlatform } from "../platform";
 import { SETUP_UNAVAILABLE, type UseSetupResult } from "../useSetup";
 
@@ -29,7 +29,31 @@ function Unavailable({ setup, onDownloadAgain }: { setup: UseSetupResult; onDown
   );
 }
 
-function InstallMac({ setup }: { setup: UseSetupResult }) {
+const INSTALL_STEPS: Record<SetupPlatform, string[]> = {
+  mac: [
+    "Click Copy.",
+    "Open Terminal: press Command and Space, type Terminal and press Return.",
+    "Paste the line and press Return.",
+  ],
+  linux: ["Click Copy.", "Open Terminal.", "Paste the line and press Return."],
+  windows: [
+    "Click Download OpenBrowser.",
+    "When the download finishes, click Open.",
+    "If Windows shows a warning, click More info, then Run anyway.",
+  ],
+};
+
+function InstallOutline({ platform }: { platform: SetupPlatform }) {
+  return (
+    <ol className="setup-outline" data-testid="setup-install-steps">
+      {INSTALL_STEPS[platform].map((step) => (
+        <li key={step}>{step}</li>
+      ))}
+    </ol>
+  );
+}
+
+function InstallCommand({ setup, platform }: { setup: UseSetupResult; platform: "mac" | "linux" }) {
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
   const unavailable = setup.error === SETUP_UNAVAILABLE;
@@ -52,7 +76,7 @@ function InstallMac({ setup }: { setup: UseSetupResult }) {
           {copied ? "Copied" : "Copy"}
         </Button>
       </div>
-      <p className="setup-hint">To open Terminal, press Command and Space, type Terminal and press Return.</p>
+      <InstallOutline platform={platform} />
       {unavailable ? (
         <Unavailable setup={setup} onDownloadAgain={() => setCopied(false)} />
       ) : copied ? (
@@ -93,7 +117,7 @@ function waitForDownload(id: number): Promise<void> {
   });
 }
 
-function InstallDownload({ setup, platform }: { setup: UseSetupResult; platform: "windows" | "linux" }) {
+function InstallDownload({ setup }: { setup: UseSetupResult }) {
   const [phase, setPhase] = useState<DownloadPhase>("download");
   const [downloadId, setDownloadId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -117,8 +141,8 @@ function InstallDownload({ setup, platform }: { setup: UseSetupResult; platform:
       }
       if (mountedRef.current) setPhase("downloading");
       const id = await chrome.downloads.download({
-        url: DOWNLOAD_URLS[platform],
-        filename: DOWNLOAD_FILE_NAMES[platform],
+        url: WINDOWS_DOWNLOAD_URL,
+        filename: WINDOWS_DOWNLOAD_FILE_NAME,
         saveAs: false,
       });
       if (id === undefined) throw new Error("The download did not start.");
@@ -131,7 +155,7 @@ function InstallDownload({ setup, platform }: { setup: UseSetupResult; platform:
       setError(caught instanceof Error ? caught.message : "The download did not start.");
       setPhase("download");
     }
-  }, [platform]);
+  }, []);
 
   const openInstaller = async () => {
     if (downloadId === null) return;
@@ -147,11 +171,7 @@ function InstallDownload({ setup, platform }: { setup: UseSetupResult; platform:
     return (
       <>
         <h1>Open OpenBrowser</h1>
-        <p>
-          {platform === "windows"
-            ? "If Windows shows a warning, click More info, then Run anyway."
-            : "Your computer asks you to confirm."}
-        </p>
+        <p>Click Open. If Windows shows a warning, click More info, then Run anyway.</p>
         <div className="setup-row">
           <Button variant="primary" className="setup-button" data-testid="setup-open-download" onClick={() => void openInstaller()}>
             Open
@@ -178,7 +198,7 @@ function InstallDownload({ setup, platform }: { setup: UseSetupResult; platform:
       <p>Two clicks, then this page continues by itself.</p>
       <div className="setup-row">
         {phase === "denied" ? (
-          <a className="setup-button setup-button-main" data-testid="setup-download-link" href={DOWNLOAD_URLS[platform]} download>
+          <a className="setup-button setup-button-main" data-testid="setup-download-link" href={WINDOWS_DOWNLOAD_URL} download>
             Download OpenBrowser
           </a>
         ) : (
@@ -194,6 +214,7 @@ function InstallDownload({ setup, platform }: { setup: UseSetupResult; platform:
           </Button>
         )}
       </div>
+      <InstallOutline platform="windows" />
       {error ? <p className="setup-error" role="alert">{error}</p> : null}
       {unavailable ? <Unavailable setup={setup} onDownloadAgain={() => setPhase("download")} /> : null}
     </>
@@ -201,5 +222,5 @@ function InstallDownload({ setup, platform }: { setup: UseSetupResult; platform:
 }
 
 export function InstallStep({ setup, platform }: { setup: UseSetupResult; platform: SetupPlatform }) {
-  return platform === "mac" ? <InstallMac setup={setup} /> : <InstallDownload setup={setup} platform={platform} />;
+  return platform === "windows" ? <InstallDownload setup={setup} /> : <InstallCommand setup={setup} platform={platform} />;
 }

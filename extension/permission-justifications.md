@@ -30,7 +30,7 @@ Version: 0.2.0
 | --- | --- | --- |
 | `identity` | Run OAuth 2.0 Authorization Code with PKCE through `chrome.identity.launchWebAuthFlow`. | Requested only when the user chooses OAuth sign-in. |
 | `tabGroups` | Group agent-created tabs when the browser supports it. | Requested only when grouping is used. |
-| `downloads` | Download the OpenBrowser installer on Windows and Linux during setup. | Requested only on the first click of Download OpenBrowser. A refused request shows a normal download link instead. |
+| `downloads` | Download the OpenBrowser installer on Windows during setup. | Requested only on the first click of Download OpenBrowser. A refused request shows a normal download link instead. |
 | `downloads.open` | Open the downloaded OpenBrowser installer after the person clicks Open. | Requested together with `downloads`; the installer only runs when the person opens it. |
 
 ## 3. Host permissions
@@ -59,4 +59,4 @@ Direct user tab actions and metadata reads rely on `tabs` metadata only. Page te
 
 Page text stays in the browser and is not sent to a model or local harness run. Screenshots are captured locally through the debugger, cross the authenticated loopback broker only for the active workspace, and are not persisted in broker records or sent to models. Attachments are thread notes and are not sent to local harness runs. Local harness runs accept user prompts only and reject page and attachment provenance. The workspace shows a data-flow notice before any model sharing action. Direct terminal commands derived from page content require provenance and explicit approval.
 
-The setup uses the same permissions: `nativeMessaging` reaches the broker, `downloads` and `downloads.open` fetch and open the Windows or Linux installer after a click, and the macOS Copy button writes the single install line with the browser's transient activation. Agent installers run on the broker's machine and download from the maker's own hosts; the extension names an agent and never a download address. Saved agent accounts stay in the broker secret store and `accounts.json`; the extension never receives a saved key back.
+The setup uses the same permissions: `nativeMessaging` reaches the broker, `downloads` and `downloads.open` fetch and open the Windows installer after a click, and the Copy button on macOS and Linux writes the single install line with the browser's transient activation. Agent installers run on the broker's machine and download from the maker's own hosts; the extension names an agent and never a download address. Saved agent accounts stay in the broker secret store and `accounts.json`; the extension never receives a saved key back.

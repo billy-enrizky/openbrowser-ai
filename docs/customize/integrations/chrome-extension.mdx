@@ -35,7 +35,7 @@ The extension needs the OpenBrowser local program on the same computer. The inst
 |---|---|---|
 | macOS | clicks Copy, pastes `curl -fsSL https://openbrowser.me/install.sh | bash` into Terminal, presses Return | `https://openbrowser.me/install.sh` |
 | Windows | clicks Download OpenBrowser, then Open | `https://openbrowser.me/download/windows` (`OpenBrowser-Setup.exe`) |
-| Linux | clicks Download OpenBrowser, then Open | `https://openbrowser.me/download/linux` (`openbrowser-installer-linux-x86_64`) |
+| Linux | clicks Copy, pastes `curl -fsSL https://openbrowser.me/install.sh | bash` into Terminal, presses Return | `https://openbrowser.me/install.sh` |
 
 `installer/install.sh` runs these steps:
 
@@ -81,7 +81,7 @@ The broker accepts only the matching `chrome-extension://` Origin.
 
 A new install opens the setup on the first page, beside the same 14-icon sidebar. Its steps are Start, Install OpenBrowser on this computer, Which agents do you want to use?, Sign in to your agents, Where should your agents work?, and One message, several agents. The state is read from the computer each time, so a closed tab or a restart continues at the right step.
 
-- macOS shows one line to copy into Terminal: `curl -fsSL https://openbrowser.me/install.sh | bash`. Windows and Linux show Download OpenBrowser, then Open, asking for `downloads` and `downloads.open` at the click; a refusal shows a normal download link.
+- macOS and Linux show one line to copy into Terminal: `curl -fsSL https://openbrowser.me/install.sh | bash`, with three numbered steps under it. Windows shows Download OpenBrowser, then Open, asking for `downloads` and `downloads.open` at the click; a refusal shows a normal download link.
 - Codex, Claude Code, Cursor and OpenCode are installed by running each maker's own installer from the broker (HTTPS only, the maker's hosts only), with no Node and no administrator password. A newly installed agent is found without a restart.
 - "Sign in" runs the agent's own command (`codex login`, `claude auth login`, `cursor-agent login`) and waits for its own status command; OpenBrowser never reads, copies or stores those tokens. A saved account can be an API key, Amazon Bedrock, Google Vertex AI, Microsoft Azure or LiteLLM; "Save and test" sends one small request ("Reply with OK.") and reports each agent separately. Secrets go to the broker secret store and non-secret fields to the broker's `accounts.json`; Codex company accounts use the generated `openbrowser` profile with no key in it and leave the person's `config.toml` unchanged.
 - "Create a new project" makes a folder in `~/Projects` with a first empty version when Git is usable; "Choose a folder I already have" opens the system folder window and leaves the folder unchanged.
