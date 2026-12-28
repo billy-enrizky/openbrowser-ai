@@ -959,6 +959,93 @@ impl HarnessRegistry {
         }
     }
 
+    fn discover_one(&self, id: &str, name: &str, cmd: &str) -> Option<(HarnessCapability, String)> {
+        let exe = self.find_executable(id, cmd)?;
+        let base_models = self.local_catalog(id);
+        if base_models.is_empty() {
+            return None;
+        }
+        let profiles = self.discover_profiles(id, &base_models);
+        let mut models = Vec::new();
+        for p in &profiles {
+            for m in &p.models {
+                if !models
+                    .iter()
+                    .any(|existing: &ModelCapability| existing.id == m.id)
+                {
+                    models.push(m.clone());
+                }
+            }
+        }
+        for m in base_models {
+            if !models
+                .iter()
+                .any(|existing: &ModelCapability| existing.id == m.id)
+            {
+                models.push(m);
+            }
+        }
+        let mut supports = BTreeMap::new();
+        for (k, v) in [
+            ("streaming", true),
+            ("terminal_streaming", true),
+            ("tools", true),
+            ("approvals", false),
+            ("native_permission_flags", true),
+            ("subagents", id == "codex" || id == "claude-code"),
+            ("images", false),
+            ("terminal", true),
+            ("worktrees", true),
+            ("agent_run", true),
+            ("native_auth", true),
+            ("profiles", profiles.len() > 1),
+        ] {
+            supports.insert(k.into(), v);
+        }
+        let capability = HarnessCapability {
+            id: id.into(),
+            name: name.into(),
+            kind: "local-code-agent".into(),
+            available: true,
+            experimental: id != "codex",
+            verification: Some(json!({
+                "adapter": if id == "codex" { "fixture-run-verified" } else { "cli-help-and-parser-verified" },
+                "authenticated_run_verified": false,
+            })),
+            profiles,
+            models,
+            permission_modes: Self::permission_modes(id),
+            supports,
+            rate_limits: BTreeMap::from([(
+                "source".into(),
+                "harness-json-events-if-reported".into(),
+            )]),
+            execution: Some(BTreeMap::from([
+                ("adapter".into(), format!("{id}-json-stream")),
+                ("prompt_transport".into(), "argv".into()),
+            ])),
+            catalog: Some(json!({
+                "source": "local-config-and-orca-reference",
+                "reference": ORCA_REFERENCE,
+                "configured_models": self.configured_models(id),
+            })),
+        };
+        Some((capability, exe))
+    }
+
+    /// One agent's capability and program, even when local discovery is off: the setup account
+    /// check must reach the agent the person just installed inside its own home folder.
+    pub fn harness_capability(&self, harness_id: &str) -> Option<(HarnessCapability, String)> {
+        let (name, cmd) = match harness_id {
+            "codex" => ("Codex", "codex"),
+            "claude-code" => ("Claude Code", "claude"),
+            "opencode" => ("OpenCode", "opencode"),
+            "cursor" => ("Cursor", "cursor-agent"),
+            _ => return None,
+        };
+        self.discover_one(harness_id, name, cmd)
+    }
+
     pub fn discover(&self) -> (Vec<HarnessCapability>, BTreeMap<String, String>) {
         if !self.discover_local {
             return (Vec::new(), BTreeMap::new());
@@ -971,73 +1058,8 @@ impl HarnessRegistry {
             ("opencode", "OpenCode", "opencode"),
             ("cursor", "Cursor", "cursor-agent"),
         ] {
-            if let Some(exe) = self.find_executable(id, cmd) {
-                let base_models = self.local_catalog(id);
-                if base_models.is_empty() {
-                    continue;
-                }
-                let profiles = self.discover_profiles(id, &base_models);
-                let mut models = Vec::new();
-                for p in &profiles {
-                    for m in &p.models {
-                        if !models
-                            .iter()
-                            .any(|existing: &ModelCapability| existing.id == m.id)
-                        {
-                            models.push(m.clone());
-                        }
-                    }
-                }
-                for m in base_models {
-                    if !models
-                        .iter()
-                        .any(|existing: &ModelCapability| existing.id == m.id)
-                    {
-                        models.push(m);
-                    }
-                }
-                let mut supports = BTreeMap::new();
-                for (k, v) in [
-                    ("streaming", true),
-                    ("terminal_streaming", true),
-                    ("tools", true),
-                    ("approvals", false),
-                    ("native_permission_flags", true),
-                    ("subagents", id == "codex" || id == "claude-code"),
-                    ("images", false),
-                    ("terminal", true),
-                    ("worktrees", true),
-                    ("agent_run", true),
-                    ("native_auth", true),
-                    ("profiles", profiles.len() > 1),
-                ] {
-                    supports.insert(k.into(), v);
-                }
-                harnesses.push(HarnessCapability {
-                    id: id.into(),
-                    name: name.into(),
-                    kind: "local-code-agent".into(),
-                    available: true,
-                    experimental: id != "codex",
-                    verification: Some(json!({
-                        "adapter": if id == "codex" { "fixture-run-verified" } else { "cli-help-and-parser-verified" },
-                        "authenticated_run_verified": false,
-                    })),
-                    profiles,
-                    models,
-                    permission_modes: Self::permission_modes(id),
-                    supports,
-                    rate_limits: BTreeMap::from([("source".into(), "harness-json-events-if-reported".into())]),
-                    execution: Some(BTreeMap::from([
-                        ("adapter".into(), format!("{id}-json-stream")),
-                        ("prompt_transport".into(), "argv".into()),
-                    ])),
-                    catalog: Some(json!({
-                        "source": "local-config-and-orca-reference",
-                        "reference": ORCA_REFERENCE,
-                        "configured_models": self.configured_models(id),
-                    })),
-                });
+            if let Some((capability, exe)) = self.discover_one(id, name, cmd) {
+                harnesses.push(capability);
                 binaries.insert(id.into(), exe);
             }
         }
@@ -1241,11 +1263,73 @@ impl HarnessRegistry {
             .get(harness_id)
             .ok_or_else(|| "selected local harness is not installed".to_string())?
             .clone();
-        let active_profile = resolved
-            .selection
-            .profile_id
-            .as_deref()
-            .filter(|p| !p.is_empty() && *p != "default" && profile_id_re().is_match(p));
+        self.run_argv(
+            exe,
+            harness_id,
+            model_id,
+            effort_id,
+            permission_mode,
+            resolved.selection.profile_id.as_deref(),
+            &harness_prompt,
+        )
+    }
+
+    /// Builds the run arguments for a harness the caller already found, so the setup account
+    /// check can reach an agent even when local discovery is off.
+    pub fn build_run_argv_with_exe(
+        &self,
+        capability: &HarnessCapability,
+        exe: &str,
+        model_id: &str,
+        effort_id: &str,
+        permission_mode: &str,
+        prompt: &str,
+    ) -> Result<HarnessInvocation, String> {
+        validate_run_prompt(prompt)?;
+        let harness_prompt = compose_harness_prompt(prompt)?;
+        let providers = BTreeMap::new();
+        let resolved = openbrowser_broker_core::capabilities::resolve_selection_with_profile(
+            std::slice::from_ref(capability),
+            &providers,
+            &capability.id,
+            None,
+            model_id,
+            effort_id,
+            permission_mode,
+        )?;
+        if !resolved
+            .harness
+            .supports
+            .get("agent_run")
+            .copied()
+            .unwrap_or(false)
+        {
+            return Err("selected harness does not support agent runs".into());
+        }
+        self.run_argv(
+            exe.to_string(),
+            &capability.id,
+            model_id,
+            effort_id,
+            permission_mode,
+            resolved.selection.profile_id.as_deref(),
+            &harness_prompt,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_argv(
+        &self,
+        exe: String,
+        harness_id: &str,
+        model_id: &str,
+        effort_id: &str,
+        permission_mode: &str,
+        profile_id: Option<&str>,
+        harness_prompt: &str,
+    ) -> Result<HarnessInvocation, String> {
+        let active_profile =
+            profile_id.filter(|p| !p.is_empty() && *p != "default" && profile_id_re().is_match(p));
         let argv: Vec<String> = match harness_id {
             "codex" => {
                 let mut v = vec![exe, "exec".into()];
@@ -1275,7 +1359,7 @@ impl HarnessRegistry {
                     "full-access" => v.push("--dangerously-bypass-approvals-and-sandbox".into()),
                     _ => {}
                 }
-                v.extend(["--".into(), harness_prompt.clone()]);
+                v.extend(["--".to_string(), harness_prompt.to_string()]);
                 v
             }
             "claude-code" => {
@@ -1315,7 +1399,7 @@ impl HarnessRegistry {
                     "full-access" => v.push("--dangerously-skip-permissions".into()),
                     _ => {}
                 }
-                v.extend(["--".into(), harness_prompt.clone()]);
+                v.extend(["--".to_string(), harness_prompt.to_string()]);
                 v
             }
             "opencode" => {
@@ -1329,7 +1413,7 @@ impl HarnessRegistry {
                 if permission_mode == "full-access" {
                     v.push("--auto".into());
                 }
-                v.extend(["--".into(), harness_prompt.clone()]);
+                v.extend(["--".to_string(), harness_prompt.to_string()]);
                 v
             }
             "cursor" => {
@@ -1348,7 +1432,7 @@ impl HarnessRegistry {
                     "full-access" => v.push("--yolo".into()),
                     _ => {}
                 }
-                v.extend(["--".into(), harness_prompt.clone()]);
+                v.extend(["--".to_string(), harness_prompt.to_string()]);
                 v
             }
             _ => return Err("selected harness has no run adapter".into()),

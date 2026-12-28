@@ -1,3 +1,4 @@
+mod accounts;
 mod auth;
 mod automations;
 mod connectors;

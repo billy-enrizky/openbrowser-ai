@@ -14,7 +14,11 @@ use tungstenite::Message;
 
 /// A broker that looks for agents only inside its own home folder, so the computer's own
 /// agents never change a test.
-async fn start_setup_broker(home: &Path, extra_env: &[(&str, &str)]) -> SpawnedBroker {
+async fn start_setup_broker_with_args(
+    home: &Path,
+    extra_env: &[(&str, &str)],
+    extra_args: &[&str],
+) -> SpawnedBroker {
     let dir = TempDir::new().unwrap();
     let data = dir.path().join("data");
     let port = free_port();
@@ -32,7 +36,7 @@ async fn start_setup_broker(home: &Path, extra_env: &[(&str, &str)]) -> SpawnedB
         None,
         None,
         extra_env,
-        &["--no-local-harness-discovery"],
+        extra_args,
     );
     let (host_id, _) = wait_for_ready(&mut child, &ready).await;
     SpawnedBroker {
@@ -49,6 +53,16 @@ async fn start_setup_broker(home: &Path, extra_env: &[(&str, &str)]) -> SpawnedB
         data,
         _dir: dir,
     }
+}
+
+async fn start_setup_broker(home: &Path, extra_env: &[(&str, &str)]) -> SpawnedBroker {
+    start_setup_broker_with_args(home, extra_env, &["--no-local-harness-discovery"]).await
+}
+
+/// A broker that can start runs of the stand-in agents, for the tests that check what a run
+/// receives and what it leaves behind.
+async fn start_run_broker(home: &Path, extra_env: &[(&str, &str)]) -> SpawnedBroker {
+    start_setup_broker_with_args(home, extra_env, &[]).await
 }
 
 /// Copies the stand-in agent into the home under the name a real agent installs with.
@@ -880,4 +894,453 @@ async fn nothing_the_program_prints_is_kept() {
             path.display()
         );
     }
+}
+
+fn account_results(reply: &Value) -> &Vec<Value> {
+    reply["payload"]["results"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no results in {reply}"))
+}
+
+async fn save_account(
+    ws: &mut Ws,
+    agent_ids: &[&str],
+    kind: &str,
+    fields: Value,
+    model: Option<&str>,
+) -> Value {
+    rpc(
+        ws,
+        "agent.account.save",
+        json!({"agent_ids": agent_ids, "kind": kind, "fields": fields, "model": model}),
+    )
+    .await
+}
+
+async fn create_thread(ws: &mut Ws) -> Value {
+    let reply = rpc(ws, "thread.create", json!({"title": "Account"})).await;
+    assert_eq!(reply["type"], "thread.create.ok", "{reply}");
+    reply["payload"]["thread_id"].clone()
+}
+
+async fn start_run(ws: &mut Ws, thread_id: &Value, prompt: &str) -> Value {
+    let caps = rpc(ws, "capabilities.get", json!({})).await;
+    let harnesses = caps["payload"]["harnesses"].as_array().unwrap();
+    let codex = harnesses.iter().find(|item| item["id"] == "codex").unwrap();
+    let model = &codex["models"][0];
+    let reply = rpc(
+        ws,
+        "run.start",
+        json!({
+            "thread_id": thread_id,
+            "prompt": prompt,
+            "harness_id": "codex",
+            "model_id": model["id"],
+            "effort_id": model["efforts"][0]["id"],
+            "permission_mode": "supervised",
+        }),
+    )
+    .await;
+    assert_eq!(reply["type"], "run.start.ok", "{reply}");
+    reply["payload"]["run_id"].clone()
+}
+
+async fn wait_run_end(ws: &mut Ws, run_id: &Value) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let reply = rpc(ws, "run.get", json!({"run_id": run_id})).await;
+        let run = reply["payload"]["run"].clone();
+        let status = run["status"].as_str().unwrap_or("");
+        if matches!(status, "completed" | "failed" | "stopped") {
+            return run;
+        }
+        assert!(Instant::now() < deadline, "run did not end: {run}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn all_events(ws: &mut Ws) -> Vec<Value> {
+    let reply = rpc(ws, "events.since", json!({"since": 0, "limit": 1000})).await;
+    assert_eq!(reply["type"], "events.since.ok", "{reply}");
+    reply["payload"]["events"].as_array().unwrap().clone()
+}
+
+#[tokio::test]
+async fn a_saved_account_replaces_variables_of_the_shell() {
+    let home = TempDir::new().unwrap();
+    install_fake_agent(home.path(), "codex");
+    let env_file = home.path().join("agent-env.json");
+    let env_file_str = env_file.to_string_lossy().into_owned();
+    fs::write(
+        home.path().join(".zshenv"),
+        format!(
+            "export CODEX_API_KEY=\"old-shell-key\"\nexport OPENBROWSER_ACCOUNT_KEY=\"old-account-key\"\nexport KEEP_ME=\"yes\"\nexport OPENBROWSER_STAND_IN_ENV_FILE=\"{env_file_str}\"\n"
+        ),
+    )
+    .unwrap();
+    let broker = start_run_broker(
+        home.path(),
+        &[("OPENBROWSER_STAND_IN_ENV_FILE", env_file_str.as_str())],
+    )
+    .await;
+    let mut ws = pair(&broker).await;
+    let reply = save_account(
+        &mut ws,
+        &["codex"],
+        "api_key",
+        json!({"key": "new-account-key"}),
+        None,
+    )
+    .await;
+    assert_eq!(account_results(&reply)[0]["ok"], true, "{reply}");
+    let _ = fs::remove_file(&env_file);
+
+    let thread = create_thread(&mut ws).await;
+    let run_id = start_run(&mut ws, &thread, "Hi").await;
+    let run = wait_run_end(&mut ws, &run_id).await;
+    assert_eq!(run["status"], "completed", "{run}");
+    let received: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(&fs::read_to_string(&env_file).unwrap()).unwrap();
+    assert_eq!(
+        received.get("CODEX_API_KEY").map(String::as_str),
+        Some("new-account-key")
+    );
+    assert!(
+        !received.contains_key("OPENBROWSER_ACCOUNT_KEY"),
+        "{received:?}"
+    );
+    assert_eq!(received.get("KEEP_ME").map(String::as_str), Some("yes"));
+}
+
+#[tokio::test]
+async fn the_codex_profile_holds_no_key_and_leaves_config_toml_untouched() {
+    let home = TempDir::new().unwrap();
+    install_fake_agent(home.path(), "codex");
+    let codex_dir = home.path().join(".codex");
+    fs::create_dir_all(&codex_dir).unwrap();
+    let config = codex_dir.join("config.toml");
+    let own_config = "model = \"person-own-model\"\nmodel_provider = \"openai\"\n";
+    fs::write(&config, own_config).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&codex_dir, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let key = "made-up-azure-key-value-1";
+    let broker = start_setup_broker(home.path(), &[]).await;
+    let mut ws = pair(&broker).await;
+    let reply = save_account(
+        &mut ws,
+        &["codex"],
+        "azure",
+        json!({"key": key, "resource": "res-1"}),
+        Some("gpt-4.1"),
+    )
+    .await;
+    assert_eq!(account_results(&reply)[0]["ok"], true, "{reply}");
+    assert_eq!(fs::read_to_string(&config).unwrap(), own_config);
+    let profile = fs::read_to_string(codex_dir.join("openbrowser.config.toml")).unwrap();
+    assert!(
+        profile.contains("model_provider = \"openbrowser\""),
+        "{profile}"
+    );
+    assert!(
+        profile.contains("base_url = \"https://res-1.openai.azure.com/openai\""),
+        "{profile}"
+    );
+    assert!(profile.contains("model = \"gpt-4.1\""), "{profile}");
+    assert!(
+        profile.contains("env_key = \"OPENBROWSER_ACCOUNT_KEY\""),
+        "{profile}"
+    );
+    assert!(!profile.contains(key), "{profile}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&codex_dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode, 0o755,
+            "the person's own .codex folder must keep its permissions"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_vertex_key_file_exists_only_while_a_run_uses_it() {
+    let home = TempDir::new().unwrap();
+    install_fake_agent(home.path(), "codex");
+    install_fake_agent(home.path(), "gcloud");
+    let broker = start_run_broker(home.path(), &[("OPENBROWSER_STAND_IN_HOLD_MS", "1200")]).await;
+    let mut ws = pair(&broker).await;
+    let key_content = "{\"type\":\"service_account\",\"project_id\":\"proj-1\"}";
+    let reply = save_account(
+        &mut ws,
+        &["codex"],
+        "vertex",
+        json!({"project": "proj-1", "region": "us-east5", "key_file": key_content}),
+        Some("vertex-model"),
+    )
+    .await;
+    assert_eq!(account_results(&reply)[0]["ok"], true, "{reply}");
+    let runtime = broker.data_dir().join("accounts").join("runtime");
+    let has_runtime_file = |dir: &Path| -> bool {
+        fs::read_dir(dir)
+            .map(|entries| entries.flatten().any(|entry| entry.path().is_file()))
+            .unwrap_or(false)
+    };
+    assert!(
+        !has_runtime_file(&runtime),
+        "the key file must not stay after the check"
+    );
+
+    let thread = create_thread(&mut ws).await;
+    let run_id = start_run(&mut ws, &thread, "Hi").await;
+    let profile = fs::read_to_string(home.path().join(".codex/openbrowser.config.toml")).unwrap();
+    let credential_line = profile
+        .lines()
+        .find(|line| line.starts_with("credential_file = "))
+        .expect("credential_file in profile");
+    let path_text = credential_line
+        .trim_start_matches("credential_file = ")
+        .trim()
+        .trim_matches('"');
+    let credential = PathBuf::from(path_text);
+    assert!(
+        credential.exists(),
+        "the key file must exist while the run uses it: {}",
+        credential.display()
+    );
+    assert_eq!(fs::read_to_string(&credential).unwrap(), key_content);
+    assert!(
+        has_runtime_file(&runtime),
+        "a runtime key file should be present during the run"
+    );
+
+    let run = wait_run_end(&mut ws, &run_id).await;
+    assert_eq!(run["status"], "completed", "{run}");
+    wait_until(10, "the runtime key file is gone", async || {
+        (!credential.exists()).then_some(())
+    })
+    .await;
+    assert!(
+        !has_runtime_file(&runtime),
+        "the key file must not stay after the run"
+    );
+}
+
+#[tokio::test]
+async fn a_wrong_key_a_wrong_region_and_a_missing_model_get_their_own_sentence() {
+    let home = TempDir::new().unwrap();
+    install_fake_agent(home.path(), "codex");
+    let fail_file = home.path().join("account-fail.txt");
+    let fail_file_str = fail_file.to_string_lossy().into_owned();
+    let broker = start_setup_broker(
+        home.path(),
+        &[(
+            "OPENBROWSER_STAND_IN_ACCOUNT_FAIL_FILE",
+            fail_file_str.as_str(),
+        )],
+    )
+    .await;
+    let mut ws = pair(&broker).await;
+
+    let mut sentences = Vec::new();
+    for (fail, expected) in [
+        ("key", "The key was not accepted. Check it and try again."),
+        (
+            "region",
+            "The region was not accepted. Check it and try again.",
+        ),
+        (
+            "model",
+            "The model is not available. Check the model name and try again.",
+        ),
+    ] {
+        fs::write(&fail_file, fail).unwrap();
+        let reply = save_account(
+            &mut ws,
+            &["codex"],
+            "api_key",
+            json!({"key": "some-key-value"}),
+            Some("some-model"),
+        )
+        .await;
+        let result = &account_results(&reply)[0];
+        assert_eq!(result["ok"], false, "{reply}");
+        assert_eq!(result["error"], expected, "{reply}");
+        sentences.push(expected.to_string());
+    }
+    assert_ne!(sentences[0], sentences[1]);
+    assert_ne!(sentences[1], sentences[2]);
+    assert_ne!(sentences[0], sentences[2]);
+    let accounts = broker.data_dir().join("accounts.json");
+    assert!(
+        !accounts.exists() || !fs::read_to_string(&accounts).unwrap().contains("codex"),
+        "a failed check must not save the account"
+    );
+
+    fs::remove_file(&fail_file).unwrap();
+    let reply = save_account(
+        &mut ws,
+        &["codex"],
+        "api_key",
+        json!({"key": "some-key-value"}),
+        Some("some-model"),
+    )
+    .await;
+    assert_eq!(account_results(&reply)[0]["ok"], true, "{reply}");
+}
+
+#[tokio::test]
+async fn one_form_serves_several_agents_and_reports_each() {
+    let home = TempDir::new().unwrap();
+    for agent_id in ["codex", "claude-code", "cursor", "opencode"] {
+        install_fake_agent(home.path(), command_for(agent_id));
+    }
+    let broker = start_setup_broker(home.path(), &[]).await;
+    let mut ws = pair(&broker).await;
+    let key = "made-up-shared-key-value";
+    let (reply, early) = rpc_with_events(
+        &mut ws,
+        "agent.account.save",
+        json!({
+            "agent_ids": ["codex", "claude-code", "cursor", "opencode"],
+            "kind": "api_key",
+            "fields": {"key": key},
+        }),
+    )
+    .await;
+    let results = account_results(&reply);
+    assert_eq!(results.len(), 4, "{reply}");
+    for result in results {
+        assert_eq!(result["ok"], true, "{reply}");
+    }
+    let saved: Vec<&str> = results
+        .iter()
+        .filter_map(|item| item["agent_id"].as_str())
+        .collect();
+    assert_eq!(saved, ["codex", "claude-code", "cursor", "opencode"]);
+    assert!(!serde_json::to_string(&early).unwrap().contains(key));
+    let saved_events = early
+        .iter()
+        .filter(|event| event["event"] == "agent.account.saved")
+        .count();
+    assert_eq!(saved_events, 4, "one saved event per agent: {early:?}");
+    let status = rpc(&mut ws, "setup.status", json!({})).await;
+    for agent_id in ["codex", "claude-code", "cursor", "opencode"] {
+        assert_eq!(
+            agent(&status["payload"], agent_id)["ready"],
+            true,
+            "{status}"
+        );
+        assert_eq!(
+            agent(&status["payload"], agent_id)["method"],
+            "account",
+            "{status}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_key_never_appears_in_a_reply_an_event_or_a_log() {
+    let home = TempDir::new().unwrap();
+    install_fake_agent(home.path(), "codex");
+    let mark = "made-up-account-key-9c4f7a2e";
+    let mut broker = start_setup_broker(home.path(), &[]).await;
+    let stderr = broker.child.stderr.take().expect("broker stderr");
+    let log = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let log_writer = log.clone();
+    let log_reader = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut text = String::new();
+        let mut stderr = stderr;
+        let _ = stderr.read_to_string(&mut text);
+        *log_writer.lock().unwrap() = text;
+    });
+    let mut ws = pair(&broker).await;
+    let (reply, early) = rpc_with_events(
+        &mut ws,
+        "agent.account.save",
+        json!({"agent_ids": ["codex"], "kind": "api_key", "fields": {"key": mark}}),
+    )
+    .await;
+    assert_eq!(account_results(&reply)[0]["ok"], true, "{reply}");
+    assert!(
+        !reply.to_string().contains(mark),
+        "reply kept the key: {reply}"
+    );
+    assert!(
+        !serde_json::to_string(&early).unwrap().contains(mark),
+        "event kept the key"
+    );
+    let events = all_events(&mut ws).await;
+    assert!(
+        !serde_json::to_string(&events).unwrap().contains(mark),
+        "events kept the key"
+    );
+    let accounts = fs::read_to_string(broker.data_dir().join("accounts.json")).unwrap();
+    assert!(
+        !accounts.contains(mark),
+        "accounts.json kept the key: {accounts}"
+    );
+    broker.stop();
+    log_reader.join().expect("broker log reader");
+    let broker_log = log.lock().unwrap().clone();
+    assert!(
+        !broker_log.contains(mark),
+        "broker log kept the key: {broker_log}"
+    );
+}
+
+#[tokio::test]
+async fn removing_an_account_removes_every_trace() {
+    let home = TempDir::new().unwrap();
+    install_fake_agent(home.path(), "codex");
+    let mut broker = start_setup_broker(home.path(), &[]).await;
+    let mut ws = pair(&broker).await;
+    let reply = save_account(
+        &mut ws,
+        &["codex"],
+        "azure",
+        json!({"key": "made-up-azure-key-2b7d", "resource": "res-1"}),
+        Some("gpt-4.1"),
+    )
+    .await;
+    assert_eq!(account_results(&reply)[0]["ok"], true, "{reply}");
+    let profile = home.path().join(".codex/openbrowser.config.toml");
+    assert!(
+        profile.exists(),
+        "the codex profile should exist after saving"
+    );
+    let secret = broker.data_dir().join("secrets/agent-account_codex.json");
+    assert!(secret.exists(), "the secret should be in the secret store");
+
+    let reply = rpc(&mut ws, "agent.account.clear", json!({"agent_id": "codex"})).await;
+    assert_eq!(reply["type"], "agent.account.clear.ok", "{reply}");
+    assert_eq!(reply["payload"]["cleared"], true, "{reply}");
+    assert!(!profile.exists(), "the codex profile must be removed");
+    assert!(!secret.exists(), "the secret must be removed");
+    let accounts = fs::read_to_string(broker.data_dir().join("accounts.json")).unwrap();
+    assert!(
+        !accounts.contains("codex"),
+        "accounts.json must not name the agent: {accounts}"
+    );
+    let events = all_events(&mut ws).await;
+    let cleared = events
+        .iter()
+        .find(|event| event["event"] == "agent.account.cleared")
+        .expect("agent.account.cleared event");
+    assert_eq!(cleared["payload"]["agent_id"], "codex", "{cleared}");
+
+    let again = rpc(&mut ws, "agent.account.clear", json!({"agent_id": "codex"})).await;
+    assert_eq!(again["payload"]["cleared"], false, "{again}");
+
+    restart_setup_broker(&mut broker).await;
+    let mut ws = pair(&broker).await;
+    let status = rpc(&mut ws, "setup.status", json!({})).await;
+    assert_eq!(
+        agent(&status["payload"], "codex")["ready"],
+        false,
+        "{status}"
+    );
 }

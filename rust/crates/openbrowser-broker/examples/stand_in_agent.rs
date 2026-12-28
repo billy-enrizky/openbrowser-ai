@@ -10,6 +10,13 @@
 //!                       `@sleep <ms>`, `@touch <file>`, `@wait <file>`, `@stderr <text>` and
 //!                       `@exit <code>`. Files are in the folder of the script.
 //! `--child`             is the child
+//!
+//! Environment switches used by the setup tests:
+//! `OPENBROWSER_STAND_IN_ENV_FILE` writes every variable this process received as JSON.
+//! `OPENBROWSER_STAND_IN_ARGS_FILE` writes the arguments as JSON.
+//! `OPENBROWSER_STAND_IN_HOLD_MS` keeps the process alive for that many milliseconds.
+//! `OPENBROWSER_STAND_IN_ACCOUNT_FAIL` or its `_FILE` names `key`, `region` or `model`; the
+//! stand-in prints a matching error and exits 1, like an agent refusing the account.
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -31,6 +38,39 @@ fn main() {
     }
     if let Some(code) = answer_sign_in(own) {
         std::process::exit(code);
+    }
+    if let Ok(path) = std::env::var("OPENBROWSER_STAND_IN_ENV_FILE") {
+        if !path.trim().is_empty() {
+            let received: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+            let _ = fs::write(path.trim(), serde_json::to_string(&received).unwrap());
+        }
+    }
+    if let Ok(path) = std::env::var("OPENBROWSER_STAND_IN_ARGS_FILE") {
+        if !path.trim().is_empty() {
+            let _ = fs::write(path.trim(), serde_json::to_string(&args).unwrap());
+        }
+    }
+    let account_failure = std::env::var("OPENBROWSER_STAND_IN_ACCOUNT_FAIL_FILE")
+        .ok()
+        .filter(|path| !path.trim().is_empty())
+        .and_then(|path| fs::read_to_string(path.trim()).ok())
+        .or_else(|| std::env::var("OPENBROWSER_STAND_IN_ACCOUNT_FAIL").ok())
+        .map(|value| value.trim().to_string())
+        .unwrap_or_default();
+    match account_failure.as_str() {
+        "key" => {
+            eprintln!("HTTP 401 Unauthorized: invalid api key");
+            std::process::exit(1);
+        }
+        "region" => {
+            eprintln!("Invalid region: the endpoint rejected this location");
+            std::process::exit(1);
+        }
+        "model" => {
+            eprintln!("Model not found: this account has no access to the model");
+            std::process::exit(1);
+        }
+        _ => {}
     }
 
     let pid_file = value("--pid-file");
@@ -71,6 +111,11 @@ fn main() {
             .unwrap();
         while fs::read_to_string(path).unwrap().lines().count() < 2 {
             std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    if let Ok(ms) = std::env::var("OPENBROWSER_STAND_IN_HOLD_MS") {
+        if let Ok(ms) = ms.trim().parse::<u64>() {
+            std::thread::sleep(Duration::from_millis(ms));
         }
     }
     println!(

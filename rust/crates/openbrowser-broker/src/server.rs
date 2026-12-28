@@ -1,3 +1,4 @@
+use crate::accounts::{self, Account};
 use crate::auth::{self, AuthManager};
 use crate::connectors::{self, ConfigureRequest, ConnectorStore, KeyCheck};
 use crate::harnesses::HarnessRegistry;
@@ -26,8 +27,8 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use futures_util::StreamExt;
 use openbrowser_broker_core::capabilities::{
-    atomic_switch_harness, atomic_switch_harness_with_profile, intersect_permission_mode,
-    resolve_selection, Selection,
+    atomic_switch_harness, atomic_switch_harness_with_profile, default_selection_for_harness,
+    intersect_permission_mode, resolve_selection, Selection,
 };
 use openbrowser_broker_core::output::Format;
 use openbrowser_broker_core::protocol::{
@@ -144,6 +145,7 @@ pub struct BrokerState {
     pub outbox: OutboxStore,
     pub sessions: SessionStore,
     pub secrets: Box<dyn SecretStore>,
+    pub accounts: BTreeMap<String, Account>,
     pub shell_env: ShellEnvSnapshot,
     pub is_real_home: bool,
     pub auto_prepare: bool,
@@ -204,6 +206,8 @@ impl BrokerState {
         let tab_audits = TabActionAuditLedger::rebuild(&events);
         let sessions = SessionStore::open(config.data_dir.join("sessions.json"))?;
         let secrets = default_secret_store(&config.data_dir)?;
+        let accounts = accounts::load_accounts(&config.data_dir);
+        accounts::reconcile_runtime(&config.data_dir);
         let is_real_home = dirs::home_dir()
             .map(|h| h == config.harness_home)
             .unwrap_or(false);
@@ -226,6 +230,16 @@ impl BrokerState {
         registry.set_env_keys(shell_env.env.keys().cloned().collect());
 
         // Preload stored secrets into redactor before any event append.
+        for agent in crate::setup::AGENTS {
+            if let Ok(Some(value)) = secrets.get(&accounts::secret_account(agent.id)) {
+                redactor.add_secret(&value);
+                if let Ok(fields) = serde_json::from_str::<BTreeMap<String, String>>(&value) {
+                    for secret in fields.values() {
+                        redactor.add_secret(secret);
+                    }
+                }
+            }
+        }
         for provider in ["google", "openai", "anthropic"] {
             for acc in [
                 format!("api-key:{provider}"),
@@ -399,6 +413,7 @@ impl BrokerState {
             outbox,
             sessions,
             secrets,
+            accounts,
             shell_env,
             is_real_home,
             auto_prepare,
@@ -2137,7 +2152,10 @@ fn validate_run_provenance(raw: Option<&Value>) -> Result<Value, (String, String
         clean.insert(key.clone(), value.clone());
     }
     let kind = clean.get("kind").and_then(Value::as_str).unwrap_or("");
-    if !matches!(kind, "user" | "automation" | "page" | "attachment") {
+    if !matches!(
+        kind,
+        "user" | "automation" | "page" | "attachment" | "account-test"
+    ) {
         return Err(("invalid_request".into(), "invalid run provenance".into()));
     }
     if matches!(kind, "page" | "attachment") {
@@ -3212,7 +3230,17 @@ fn spawn_thread_run(
         };
 
         // Validate and resolve before mutating run or queue state.
-        let (invocation, sel, profile_env_key, cwd, run_id, terminal_id) = {
+        let (
+            mut invocation,
+            sel,
+            profile_env_key,
+            cwd,
+            run_id,
+            terminal_id,
+            saved_account,
+            account_home,
+            account_data_dir,
+        ) = {
             let s = state.lock().await;
             if !s.threads.threads.contains_key(&tid) {
                 return Err(("invalid_request".into(), "unknown thread".into()));
@@ -3281,7 +3309,17 @@ fn spawn_thread_run(
                 )
                 .map_err(map_err)?;
             let cwd = run_folder(&s, &tid, spec.cwd.clone())?;
-            (invocation, sel, profile_env_key, cwd, new_id(), new_id())
+            (
+                invocation,
+                sel,
+                profile_env_key,
+                cwd,
+                new_id(),
+                new_id(),
+                s.accounts.get(&harness_id).cloned(),
+                s.registry.home.clone(),
+                s.config.data_dir.clone(),
+            )
         };
 
         let sel_harness = sel.harness_id.clone();
@@ -3289,6 +3327,54 @@ fn spawn_thread_run(
         let sel_model = sel.model_id.clone();
         let sel_effort = sel.effort_id.clone();
         let sel_permission = sel.permission_mode.clone();
+
+        let mut account_for_run: Option<Account> = None;
+        let mut runtime_key_file: Option<accounts::RuntimeKeyFile> = None;
+        if let Some(stored) = saved_account.as_ref() {
+            let secret_json = {
+                let s = state.lock().await;
+                s.secrets
+                    .get(&accounts::secret_account(&sel_harness))
+                    .map_err(map_err)?
+                    .ok_or_else(|| {
+                        (
+                            "invalid_request".to_string(),
+                            "The saved account could not be read. Enter it again.".to_string(),
+                        )
+                    })?
+            };
+            let mut complete = accounts::merge_secrets(stored, &secret_json).map_err(map_err)?;
+            if complete.kind == crate::setup::AccountKind::Vertex {
+                if let Some(key_content) = complete.fields.get("key_file").cloned() {
+                    let runtime = accounts::materialize_key_file(
+                        &account_data_dir,
+                        &sel_harness,
+                        &key_content,
+                    )
+                    .map_err(map_err)?;
+                    complete.fields.insert(
+                        "credential_file".into(),
+                        runtime.path().to_string_lossy().into_owned(),
+                    );
+                    runtime_key_file = Some(runtime);
+                }
+            }
+            let profile_name =
+                if sel_harness == "codex" && complete.kind != crate::setup::AccountKind::ApiKey {
+                    accounts::write_codex_profile(
+                        &account_home,
+                        &complete,
+                        accounts::CODEX_PROFILE_NAME,
+                    )
+                    .map_err(map_err)?;
+                    Some(accounts::CODEX_PROFILE_NAME)
+                } else {
+                    None
+                };
+            accounts::apply_to_invocation(&mut invocation, &sel_harness, &complete, profile_name);
+            account_for_run = Some(complete);
+        }
+
         let req = {
             let mut tm = terminals.lock().await;
             let mut r = tm
@@ -3451,7 +3537,25 @@ fn spawn_thread_run(
             let s = state.lock().await;
             (s.redactor.clone(), s.shell_env.clone())
         };
+        let account_env = account_for_run
+            .as_ref()
+            .map(|account| {
+                accounts::environment(
+                    &sel_harness,
+                    account,
+                    runtime_key_file
+                        .as_ref()
+                        .map(accounts::RuntimeKeyFile::path),
+                )
+            })
+            .unwrap_or_default();
         let mut extra_env = shell_env.user_vars.clone();
+        if account_for_run.is_some() {
+            for name in accounts::cleared(&sel_harness) {
+                extra_env.remove(*name);
+            }
+            extra_env.extend(account_env);
+        }
         if let Some(ref ek) = profile_env_key {
             if !extra_env.contains_key(ek) {
                 if let Some(val) = shell_env.env.get(ek) {
@@ -3546,265 +3650,275 @@ fn spawn_thread_run(
         let harness_e = sel_harness.clone();
         let orch_e = worker_orchestrator.clone();
         let wid_e = worker_id.clone();
-        let on_exit: OnExit = Arc::new(move |rec| {
-            let st2 = st_e.clone();
-            let tm2 = tm_e.clone();
-            let r2 = rid_e.clone();
-            let t2 = tid_e.clone();
-            let pending_x = pending_chunks.clone();
-            let parser_x = parser_x.clone();
-            let stderr_x = stderr_e.clone();
-            let harness_x = harness_e.clone();
-            let orch_x = orch_e.clone();
-            let wid_x = wid_e.clone();
-            tokio::spawn(async move {
-                let orch_e = orch_x;
-                let wid_e = wid_x;
-                while pending_x.load(Ordering::SeqCst) > 0 {
-                    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-                }
-                let flush_events = match parser_x.lock() {
-                    Ok(mut guard) => guard.flush(),
-                    Err(_) => Vec::new(),
-                };
-                let next = {
-                    let mut s = st2.lock().await;
-                    let flush_out = apply_parser_events(&mut s.domain.runs, &r2, &flush_events);
-                    for (event_type, payload) in flush_out {
-                        let _ = s.emit_event(&event_type, payload);
+        let key_cleanup = Arc::new(std::sync::Mutex::new(runtime_key_file.take()));
+        let on_exit: OnExit = {
+            let cleanup = key_cleanup.clone();
+            Arc::new(move |rec| {
+                let st2 = st_e.clone();
+                let tm2 = tm_e.clone();
+                let r2 = rid_e.clone();
+                let t2 = tid_e.clone();
+                let pending_x = pending_chunks.clone();
+                let parser_x = parser_x.clone();
+                let stderr_x = stderr_e.clone();
+                let harness_x = harness_e.clone();
+                let orch_x = orch_e.clone();
+                let wid_x = wid_e.clone();
+                let cleanup_x = cleanup.clone();
+                tokio::spawn(async move {
+                    if let Ok(mut guard) = cleanup_x.lock() {
+                        drop(guard.take());
                     }
-                    let prior = s.domain.runs.get(&r2).cloned().unwrap_or_else(|| json!({}));
-                    let was_stopping =
-                        prior.get("status").and_then(Value::as_str) == Some("stopping");
-                    let was_stopped =
-                        prior.get("status").and_then(Value::as_str) == Some("stopped");
-                    let timed_out = rec.timed_out
-                        || prior
-                            .get("timed_out")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                    let stop_path = was_stopping || was_stopped || rec.stopped || timed_out;
-                    let side_run = prior.get("surface").and_then(Value::as_str) == Some("side");
-                    let next = if side_run {
-                        None
-                    } else if let Some(q) = s.threads.queues.get_mut(&t2) {
-                        if stop_path {
-                            let _ = q.stop_active_run(&r2);
+                    let orch_e = orch_x;
+                    let wid_e = wid_x;
+                    while pending_x.load(Ordering::SeqCst) > 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                    }
+                    let flush_events = match parser_x.lock() {
+                        Ok(mut guard) => guard.flush(),
+                        Err(_) => Vec::new(),
+                    };
+                    let next = {
+                        let mut s = st2.lock().await;
+                        let flush_out = apply_parser_events(&mut s.domain.runs, &r2, &flush_events);
+                        for (event_type, payload) in flush_out {
+                            let _ = s.emit_event(&event_type, payload);
+                        }
+                        let prior = s.domain.runs.get(&r2).cloned().unwrap_or_else(|| json!({}));
+                        let was_stopping =
+                            prior.get("status").and_then(Value::as_str) == Some("stopping");
+                        let was_stopped =
+                            prior.get("status").and_then(Value::as_str) == Some("stopped");
+                        let timed_out = rec.timed_out
+                            || prior
+                                .get("timed_out")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                        let stop_path = was_stopping || was_stopped || rec.stopped || timed_out;
+                        let side_run = prior.get("surface").and_then(Value::as_str) == Some("side");
+                        let next = if side_run {
                             None
-                        } else {
-                            q.complete_active()
-                        }
-                    } else {
-                        None
-                    };
-                    if prior["run_id"].is_string() && !run_record_active(&prior) {
-                        let _ = s.emit_event("terminal.exited", json!(rec));
-                        return;
-                    }
-                    // Agents can report an error and still end with exit code 0.
-                    let mut status = if stop_path {
-                        "stopped"
-                    } else if rec.exit_code == Some(0) && prior["error"].is_null() {
-                        "completed"
-                    } else {
-                        "failed"
-                    };
-                    let mut final_rec = finalize_run_record(&prior, Some(&rec), status);
-                    if status == "failed" {
-                        let existing_err = prior.get("error").and_then(Value::as_str).unwrap_or("");
-                        if existing_err.trim().is_empty() {
-                            if let Ok(mut kept) = stderr_x.lock() {
-                                let text = kept.finish(&harness_x);
-                                let trimmed = text.trim();
-                                if !trimmed.is_empty() {
-                                    let summary: String = trimmed.chars().take(1_000).collect();
-                                    final_rec["error"] = json!(summary);
-                                }
-                            }
-                        }
-                    }
-                    let assistant_text = prior
-                        .get("assistant_text")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let has_message = prior
-                        .get("assistant_message_id")
-                        .and_then(Value::as_str)
-                        .is_some();
-                    if !has_message && !assistant_text.trim().is_empty() {
-                        let redactor = s.redactor.clone();
-                        let metadata = json!({
-                            "run_id": r2,
-                            "harness_id": prior.get("harness_id").cloned().unwrap_or(Value::Null),
-                            "model_id": prior.get("model_id").cloned().unwrap_or(Value::Null),
-                            "effort_id": prior.get("effort_id").cloned().unwrap_or(Value::Null),
-                            "permission_mode": prior.get("permission_mode").cloned().unwrap_or(Value::Null),
-                            "status": status,
-                            "partial": status == "stopped",
-                        });
-                        match s.threads.append_message(
-                            &t2,
-                            "assistant",
-                            if side_run { "side" } else { "chat" },
-                            &assistant_text,
-                            metadata,
-                            &redactor,
-                        ) {
-                            Ok(msg) => {
-                                if let Some(obj) = final_rec.as_object_mut() {
-                                    obj.insert(
-                                        "assistant_message_id".into(),
-                                        json!(msg.message_id),
-                                    );
-                                }
-                                let _ = s.emit_event(
-                                    "thread.message",
-                                    json!({"thread_id": t2, "message": msg}),
-                                );
-                            }
-                            Err(reason) => {
-                                if status == "completed" {
-                                    status = "failed";
-                                }
-                                final_rec["status"] = json!(status);
-                                final_rec["error"] =
-                                    json!(format!("the answer could not be saved: {reason}"));
-                            }
-                        }
-                    }
-                    if !side_run {
-                        if let Some(thread) = s.threads.threads.get_mut(&t2) {
-                            thread.status = if status == "stopped" {
-                                "settled".into()
+                        } else if let Some(q) = s.threads.queues.get_mut(&t2) {
+                            if stop_path {
+                                let _ = q.stop_active_run(&r2);
+                                None
                             } else {
-                                "active".into()
-                            };
-                            thread.updated_at_ms = now_ms();
-                        }
-                    }
-                    s.domain.runs.insert(r2.clone(), final_rec.clone());
-                    let _ = s.threads.save();
-                    let _ = s.domain.save_run(&r2);
-                    let mut worker_event: Option<Value> = None;
-                    let mut orchestrator_event: Option<Value> = None;
-                    let mut worker_error: Option<String> = None;
-                    if let (Some(oid), Some(_wid)) = (orch_e.as_deref(), wid_e.as_deref()) {
-                        let outcome_error = if status == "failed" {
-                            prior
-                                .get("error")
-                                .and_then(Value::as_str)
-                                .map(str::to_string)
-                                .or_else(|| Some(worker_exit_message(rec.exit_code)))
+                                q.complete_active()
+                            }
                         } else {
                             None
                         };
-                        let sync_now = now_ms();
-                        if let Some(orch) = s.domain.orchestrators.get_mut(oid) {
-                            match orch.apply_run_outcome(
-                                &r2,
-                                status,
-                                outcome_error.as_deref(),
-                                rec.exit_code,
-                                Some(rec.process_tree_gone),
-                                sync_now,
-                            ) {
-                                Ok(Some(sync)) => {
-                                    worker_event = Some(
-                                        serde_json::to_value(&sync.worker).unwrap_or(Value::Null),
-                                    );
-                                    if sync.orchestrator_transition.is_some() {
-                                        orchestrator_event = Some(
-                                            serde_json::to_value(&*orch).unwrap_or(Value::Null),
-                                        );
+                        if prior["run_id"].is_string() && !run_record_active(&prior) {
+                            let _ = s.emit_event("terminal.exited", json!(rec));
+                            return;
+                        }
+                        // Agents can report an error and still end with exit code 0.
+                        let mut status = if stop_path {
+                            "stopped"
+                        } else if rec.exit_code == Some(0) && prior["error"].is_null() {
+                            "completed"
+                        } else {
+                            "failed"
+                        };
+                        let mut final_rec = finalize_run_record(&prior, Some(&rec), status);
+                        if status == "failed" {
+                            let existing_err =
+                                prior.get("error").and_then(Value::as_str).unwrap_or("");
+                            if existing_err.trim().is_empty() {
+                                if let Ok(mut kept) = stderr_x.lock() {
+                                    let text = kept.finish(&harness_x);
+                                    let trimmed = text.trim();
+                                    if !trimmed.is_empty() {
+                                        let summary: String = trimmed.chars().take(1_000).collect();
+                                        final_rec["error"] = json!(summary);
                                     }
                                 }
-                                Ok(None) => {}
-                                Err(err) => worker_error = Some(err),
                             }
                         }
-                        if worker_event.is_some() {
-                            let _ = s.domain.save_orchestrators();
+                        let assistant_text = prior
+                            .get("assistant_text")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let has_message = prior
+                            .get("assistant_message_id")
+                            .and_then(Value::as_str)
+                            .is_some();
+                        if !has_message && !assistant_text.trim().is_empty() {
+                            let redactor = s.redactor.clone();
+                            let metadata = json!({
+                                "run_id": r2,
+                                "harness_id": prior.get("harness_id").cloned().unwrap_or(Value::Null),
+                                "model_id": prior.get("model_id").cloned().unwrap_or(Value::Null),
+                                "effort_id": prior.get("effort_id").cloned().unwrap_or(Value::Null),
+                                "permission_mode": prior.get("permission_mode").cloned().unwrap_or(Value::Null),
+                                "status": status,
+                                "partial": status == "stopped",
+                            });
+                            match s.threads.append_message(
+                                &t2,
+                                "assistant",
+                                if side_run { "side" } else { "chat" },
+                                &assistant_text,
+                                metadata,
+                                &redactor,
+                            ) {
+                                Ok(msg) => {
+                                    if let Some(obj) = final_rec.as_object_mut() {
+                                        obj.insert(
+                                            "assistant_message_id".into(),
+                                            json!(msg.message_id),
+                                        );
+                                    }
+                                    let _ = s.emit_event(
+                                        "thread.message",
+                                        json!({"thread_id": t2, "message": msg}),
+                                    );
+                                }
+                                Err(reason) => {
+                                    if status == "completed" {
+                                        status = "failed";
+                                    }
+                                    final_rec["status"] = json!(status);
+                                    final_rec["error"] =
+                                        json!(format!("the answer could not be saved: {reason}"));
+                                }
+                            }
                         }
-                    }
-                    if let Some(message) = worker_error {
-                        let _ = s.emit_event(
+                        if !side_run {
+                            if let Some(thread) = s.threads.threads.get_mut(&t2) {
+                                thread.status = if status == "stopped" {
+                                    "settled".into()
+                                } else {
+                                    "active".into()
+                                };
+                                thread.updated_at_ms = now_ms();
+                            }
+                        }
+                        s.domain.runs.insert(r2.clone(), final_rec.clone());
+                        let _ = s.threads.save();
+                        let _ = s.domain.save_run(&r2);
+                        let mut worker_event: Option<Value> = None;
+                        let mut orchestrator_event: Option<Value> = None;
+                        let mut worker_error: Option<String> = None;
+                        if let (Some(oid), Some(_wid)) = (orch_e.as_deref(), wid_e.as_deref()) {
+                            let outcome_error = if status == "failed" {
+                                prior
+                                    .get("error")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string)
+                                    .or_else(|| Some(worker_exit_message(rec.exit_code)))
+                            } else {
+                                None
+                            };
+                            let sync_now = now_ms();
+                            if let Some(orch) = s.domain.orchestrators.get_mut(oid) {
+                                match orch.apply_run_outcome(
+                                    &r2,
+                                    status,
+                                    outcome_error.as_deref(),
+                                    rec.exit_code,
+                                    Some(rec.process_tree_gone),
+                                    sync_now,
+                                ) {
+                                    Ok(Some(sync)) => {
+                                        worker_event = Some(
+                                            serde_json::to_value(&sync.worker)
+                                                .unwrap_or(Value::Null),
+                                        );
+                                        if sync.orchestrator_transition.is_some() {
+                                            orchestrator_event = Some(
+                                                serde_json::to_value(&*orch).unwrap_or(Value::Null),
+                                            );
+                                        }
+                                    }
+                                    Ok(None) => {}
+                                    Err(err) => worker_error = Some(err),
+                                }
+                            }
+                            if worker_event.is_some() {
+                                let _ = s.domain.save_orchestrators();
+                            }
+                        }
+                        if let Some(message) = worker_error {
+                            let _ = s.emit_event(
                             "worker.error",
                             json!({"orchestrator_id": orch_e, "worker_id": wid_e, "message": message}),
                         );
-                    }
-                    let _ = s.emit_event(
-                        "terminal.exited",
-                        serde_json::to_value(&rec).unwrap_or(Value::Null),
-                    );
-                    if !was_stopped {
-                        let event = if status == "stopped" {
-                            "run.stopped"
-                        } else if status == "completed" {
-                            "run.completed"
-                        } else {
-                            "run.failed"
-                        };
-                        let _ = s.emit_event(event, final_rec);
-                    }
-                    if let Some(worker) = worker_event {
-                        let _ = s.emit_event("worker.updated", worker);
-                    }
-                    if let Some(orch) = orchestrator_event {
-                        let _ = s.emit_event("orchestrator.updated", orch);
-                    }
-                    next
-                };
-                if let Some(item) = next {
-                    let (harness_id, profile_id, model_id, effort_id) = {
-                        let s = st2.lock().await;
-                        match s.threads.threads.get(&t2) {
-                            Some(thread) => (
-                                thread.harness_id.clone(),
-                                thread.profile_id.clone(),
-                                thread.model_id.clone(),
-                                thread.effort_id.clone(),
-                            ),
-                            None => (None, None, None, None),
                         }
-                    };
-                    let spawned = spawn_thread_run(
-                        st2.clone(),
-                        tm2,
-                        RunStartSpec {
-                            thread_id: t2.clone(),
-                            prompt: item.prompt.clone(),
-                            harness_id,
-                            profile_id,
-                            model_id,
-                            effort_id,
-                            permission_mode: Some(item.permission_mode.clone()),
-                            cwd: None,
-                            timeout_seconds: 0.0,
-                            client_id: None,
-                            queued_queue_id: Some(item.queue_id.clone()),
-                            orchestrator_id: None,
-                            worker_id: None,
-                            surface: None,
-                            provenance: None,
-                        },
-                    )
-                    .await;
-                    if let Err((_, message)) = spawned {
-                        let mut s = st2.lock().await;
-                        if let Some(q) = s.threads.queues.get_mut(&t2) {
-                            q.drain_failed(&item.queue_id);
-                        }
-                        let _ = s.threads.save();
                         let _ = s.emit_event(
-                            "thread.queue.failed",
-                            json!({"thread_id": t2, "message": message}),
+                            "terminal.exited",
+                            serde_json::to_value(&rec).unwrap_or(Value::Null),
                         );
+                        if !was_stopped {
+                            let event = if status == "stopped" {
+                                "run.stopped"
+                            } else if status == "completed" {
+                                "run.completed"
+                            } else {
+                                "run.failed"
+                            };
+                            let _ = s.emit_event(event, final_rec);
+                        }
+                        if let Some(worker) = worker_event {
+                            let _ = s.emit_event("worker.updated", worker);
+                        }
+                        if let Some(orch) = orchestrator_event {
+                            let _ = s.emit_event("orchestrator.updated", orch);
+                        }
+                        next
+                    };
+                    if let Some(item) = next {
+                        let (harness_id, profile_id, model_id, effort_id) = {
+                            let s = st2.lock().await;
+                            match s.threads.threads.get(&t2) {
+                                Some(thread) => (
+                                    thread.harness_id.clone(),
+                                    thread.profile_id.clone(),
+                                    thread.model_id.clone(),
+                                    thread.effort_id.clone(),
+                                ),
+                                None => (None, None, None, None),
+                            }
+                        };
+                        let spawned = spawn_thread_run(
+                            st2.clone(),
+                            tm2,
+                            RunStartSpec {
+                                thread_id: t2.clone(),
+                                prompt: item.prompt.clone(),
+                                harness_id,
+                                profile_id,
+                                model_id,
+                                effort_id,
+                                permission_mode: Some(item.permission_mode.clone()),
+                                cwd: None,
+                                timeout_seconds: 0.0,
+                                client_id: None,
+                                queued_queue_id: Some(item.queue_id.clone()),
+                                orchestrator_id: None,
+                                worker_id: None,
+                                surface: None,
+                                provenance: None,
+                            },
+                        )
+                        .await;
+                        if let Err((_, message)) = spawned {
+                            let mut s = st2.lock().await;
+                            if let Some(q) = s.threads.queues.get_mut(&t2) {
+                                q.drain_failed(&item.queue_id);
+                            }
+                            let _ = s.threads.save();
+                            let _ = s.emit_event(
+                                "thread.queue.failed",
+                                json!({"thread_id": t2, "message": message}),
+                            );
+                        }
                     }
-                }
-            });
-            Box::pin(std::future::ready(Ok(())))
-        });
+                });
+                Box::pin(std::future::ready(Ok(())))
+            })
+        };
 
         let launch = Launch {
             terminal_id: terminal_id.clone(),
@@ -4945,6 +5059,96 @@ const WORKS_WITHOUT_JOURNAL: &[&str] = &[
     "search.query",
 ];
 
+/// Runs one very small agent request with the account the person just typed in. The account
+/// is only kept when the agent, the account and the model all work together.
+async fn check_saved_account(
+    state: &Arc<Mutex<BrokerState>>,
+    agent_id: &str,
+    kind: crate::setup::AccountKind,
+    complete: &Account,
+) -> Result<(), String> {
+    let name = accounts::agent_display_name(agent_id).unwrap_or(agent_id);
+    let (registry, shell_env, home, data_dir) = {
+        let s = state.lock().await;
+        (
+            s.registry.clone(),
+            s.shell_env.clone(),
+            s.registry.home.clone(),
+            s.config.data_dir.clone(),
+        )
+    };
+    let Some(def) = crate::setup::AGENTS
+        .iter()
+        .find(|agent| agent.id == agent_id)
+    else {
+        return Err("unknown agent".into());
+    };
+    if registry.find_executable(agent_id, def.command).is_none() {
+        return Err(format!(
+            "{name} is not installed yet. Install it and try again."
+        ));
+    }
+    let Some((harness, exe)) = registry.harness_capability(agent_id) else {
+        return Err(format!("{name} cannot start a run."));
+    };
+    let sel = default_selection_for_harness(&harness)
+        .map_err(|_| format!("{name} cannot start a run."))?;
+    let mut invocation = registry
+        .build_run_argv_with_exe(
+            &harness,
+            &exe,
+            &sel.model_id,
+            &sel.effort_id,
+            &sel.permission_mode,
+            "Reply with OK.",
+        )
+        .map_err(|_| format!("{name} cannot start a run."))?;
+
+    let mut complete = complete.clone();
+    let mut runtime_key_file: Option<accounts::RuntimeKeyFile> = None;
+    if kind == crate::setup::AccountKind::Vertex {
+        if let Some(key_content) = complete.fields.get("key_file").cloned() {
+            let runtime = accounts::materialize_key_file(&data_dir, agent_id, &key_content)?;
+            complete.fields.insert(
+                "credential_file".into(),
+                runtime.path().to_string_lossy().into_owned(),
+            );
+            runtime_key_file = Some(runtime);
+        }
+    }
+    let profile_name = if agent_id == "codex" && kind != crate::setup::AccountKind::ApiKey {
+        accounts::write_codex_profile(&home, &complete, accounts::CODEX_PROFILE_NAME)?;
+        Some(accounts::CODEX_PROFILE_NAME)
+    } else {
+        None
+    };
+    accounts::apply_to_invocation(&mut invocation, agent_id, &complete, profile_name);
+
+    let mut env = crate::setup::command_env(&shell_env, &registry);
+    for cleared in accounts::cleared(agent_id) {
+        env.remove(*cleared);
+    }
+    env.extend(accounts::environment(
+        agent_id,
+        &complete,
+        runtime_key_file
+            .as_ref()
+            .map(accounts::RuntimeKeyFile::path),
+    ));
+    let outcome = accounts::check_account(
+        agent_id,
+        &invocation,
+        &env,
+        &home,
+        accounts::account_test_limit(),
+    )
+    .await;
+    match accounts::failure_sentence(kind, &outcome, name) {
+        Some(sentence) => Err(sentence),
+        None => Ok(()),
+    }
+}
+
 async fn dispatch_rpc(
     state: Arc<Mutex<BrokerState>>,
     terminals: Arc<Mutex<TerminalManager>>,
@@ -4999,7 +5203,10 @@ async fn dispatch_rpc(
                 let s = state.lock().await;
                 let saved_accounts: BTreeSet<String> = crate::setup::AGENTS
                     .iter()
-                    .filter(|agent| s.secrets.has(&format!("agent-account:{}", agent.id)))
+                    .filter(|agent| {
+                        s.accounts.contains_key(agent.id)
+                            && s.secrets.has(&accounts::secret_account(agent.id))
+                    })
                     .map(|agent| agent.id.to_string())
                     .collect();
                 let has_finished_run = s.domain.runs.values().any(|run| {
@@ -5144,6 +5351,239 @@ async fn dispatch_rpc(
                 None => false,
             };
             Ok(json!({"agent_id": agent_id, "cancelled": cancelled}))
+        }
+
+        "agent.account.save" => {
+            let agent_ids: Vec<String> = match payload.get("agent_ids") {
+                Some(Value::Array(items)) => {
+                    let mut ids = Vec::with_capacity(items.len());
+                    for item in items {
+                        let Some(id) = item.as_str() else {
+                            return Err((
+                                "invalid_request".into(),
+                                "agent_ids must be a list of names".into(),
+                            ));
+                        };
+                        ids.push(id.to_string());
+                    }
+                    ids
+                }
+                _ => {
+                    return Err((
+                        "invalid_request".into(),
+                        "agent_ids must be a list of names".into(),
+                    ))
+                }
+            };
+            if agent_ids.is_empty() {
+                return Err(("invalid_request".into(), "choose an agent".into()));
+            }
+            if let Some(unknown) = agent_ids.iter().find(|id| !accounts::is_known_agent(id)) {
+                return Err((
+                    "invalid_request".into(),
+                    format!("unknown agent: {unknown}"),
+                ));
+            }
+            let kind: crate::setup::AccountKind = match payload.get("kind").and_then(Value::as_str)
+            {
+                Some("api_key") => crate::setup::AccountKind::ApiKey,
+                Some("bedrock") => crate::setup::AccountKind::Bedrock,
+                Some("vertex") => crate::setup::AccountKind::Vertex,
+                Some("azure") => crate::setup::AccountKind::Azure,
+                Some("litellm") => crate::setup::AccountKind::Litellm,
+                _ => return Err(("invalid_request".into(), "unknown account kind".into())),
+            };
+            let raw_fields: BTreeMap<String, String> = match payload.get("fields") {
+                None | Some(Value::Null) => BTreeMap::new(),
+                Some(Value::Object(map)) => {
+                    let mut fields = BTreeMap::new();
+                    for (name, value) in map {
+                        let Some(text) = value.as_str() else {
+                            return Err((
+                                "invalid_request".into(),
+                                "account fields must be text".into(),
+                            ));
+                        };
+                        fields.insert(name.clone(), text.to_string());
+                    }
+                    fields
+                }
+                _ => {
+                    return Err((
+                        "invalid_request".into(),
+                        "account fields must be an object".into(),
+                    ))
+                }
+            };
+            let mut model: Option<String> = match payload.get("model") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(text)) => Some(text.trim().to_string()),
+                _ => return Err(("invalid_request".into(), "the model must be text".into())),
+            };
+
+            let failed_all = |sentence: &str, models: &Option<Vec<String>>| {
+                let mut results: Vec<Value> = agent_ids
+                    .iter()
+                    .map(|agent_id| json!({"agent_id": agent_id, "ok": false, "error": sentence}))
+                    .collect();
+                if let Some(list) = models {
+                    for item in &mut results {
+                        item["models"] = json!(list);
+                    }
+                }
+                json!({"results": results})
+            };
+
+            let mut prepared = match accounts::prepare_account(kind, &raw_fields, model.as_deref())
+            {
+                Ok(prepared) => prepared,
+                Err(sentence) => return Ok(failed_all(&sentence, &None)),
+            };
+            let mut models: Option<Vec<String>> = None;
+            if kind == crate::setup::AccountKind::Litellm {
+                let address = prepared
+                    .complete
+                    .fields
+                    .get("address")
+                    .cloned()
+                    .unwrap_or_default();
+                let key = prepared
+                    .complete
+                    .fields
+                    .get("key")
+                    .cloned()
+                    .unwrap_or_default();
+                match accounts::litellm_models(&address, &key).await {
+                    Ok(list) => {
+                        if model.as_deref().is_none_or(str::is_empty) {
+                            if let Some(first) = list.first() {
+                                model = Some(first.clone());
+                                prepared = match accounts::prepare_account(
+                                    kind,
+                                    &raw_fields,
+                                    model.as_deref(),
+                                ) {
+                                    Ok(prepared) => prepared,
+                                    Err(sentence) => return Ok(failed_all(&sentence, &Some(list))),
+                                };
+                            }
+                        }
+                        models = Some(list);
+                    }
+                    Err(sentence) => return Ok(failed_all(&sentence, &None)),
+                }
+            }
+
+            let gcloud = {
+                let s = state.lock().await;
+                s.registry.find_executable("gcloud", "gcloud").is_some()
+            };
+            let secret_json = match accounts::serialize_secrets(&prepared) {
+                Ok(text) => text,
+                Err(_) => {
+                    return Ok(failed_all(
+                        "The account could not be saved. Try again.",
+                        &models,
+                    ))
+                }
+            };
+            let mut results: Vec<Value> = Vec::new();
+            for agent_id in &agent_ids {
+                let name = accounts::agent_display_name(agent_id).unwrap_or(agent_id);
+                let mut entry = json!({"agent_id": agent_id, "ok": false});
+                if let Some(list) = &models {
+                    entry["models"] = json!(list);
+                }
+                if !accounts::supports(agent_id, kind, gcloud) {
+                    entry["error"] = json!(format!("{name} does not use this kind of account."));
+                    results.push(entry);
+                    continue;
+                }
+                if let Err(sentence) =
+                    check_saved_account(&state, agent_id, kind, &prepared.complete).await
+                {
+                    entry["error"] = json!(sentence);
+                    results.push(entry);
+                    continue;
+                }
+                let saved = {
+                    let mut s = state.lock().await;
+                    let secret_key = accounts::secret_account(agent_id);
+                    let data_dir = s.config.data_dir.clone();
+                    let home = s.registry.home.clone();
+                    match s.secrets.set(&secret_key, &secret_json) {
+                        Ok(()) => {
+                            let previous =
+                                s.accounts.insert(agent_id.clone(), prepared.stored.clone());
+                            if accounts::save_accounts(&data_dir, &s.accounts).is_err() {
+                                match previous {
+                                    Some(old) => {
+                                        s.accounts.insert(agent_id.clone(), old);
+                                    }
+                                    None => {
+                                        s.accounts.remove(agent_id);
+                                    }
+                                }
+                                let _ = s.secrets.delete(&secret_key);
+                                None
+                            } else {
+                                for value in accounts::secret_values(&prepared) {
+                                    s.redactor.add_secret(&value);
+                                }
+                                if agent_id == "codex" && kind != crate::setup::AccountKind::ApiKey
+                                {
+                                    let _ = accounts::write_codex_profile(
+                                        &home,
+                                        &prepared.stored,
+                                        accounts::CODEX_PROFILE_NAME,
+                                    );
+                                }
+                                let _ = s.emit_event(
+                                    "agent.account.saved",
+                                    json!({
+                                        "agent_id": agent_id,
+                                        "kind": kind,
+                                        "model": prepared.stored.model,
+                                    }),
+                                );
+                                Some(())
+                            }
+                        }
+                        Err(_) => None,
+                    }
+                };
+                match saved {
+                    Some(()) => {
+                        entry["ok"] = json!(true);
+                    }
+                    None => {
+                        entry["error"] = json!("The account could not be saved. Try again.");
+                    }
+                }
+                results.push(entry);
+            }
+            Ok(json!({"results": results}))
+        }
+
+        "agent.account.clear" => {
+            let agent_id = payload["agent_id"].as_str().unwrap_or("").to_string();
+            if !accounts::is_known_agent(&agent_id) {
+                return Err(("invalid_request".into(), "unknown agent".into()));
+            }
+            let mut s = state.lock().await;
+            let data_dir = s.config.data_dir.clone();
+            let home = s.registry.home.clone();
+            let removed = s.accounts.remove(&agent_id).is_some();
+            if removed {
+                accounts::save_accounts(&data_dir, &s.accounts).map_err(map_err)?;
+            }
+            let _ = s.secrets.delete(&accounts::secret_account(&agent_id));
+            if agent_id == "codex" {
+                accounts::remove_codex_profile(&home, accounts::CODEX_PROFILE_NAME);
+            }
+            accounts::remove_runtime_for_agent(&data_dir, &agent_id);
+            let _ = s.emit_event("agent.account.cleared", json!({"agent_id": agent_id}));
+            Ok(json!({"agent_id": agent_id, "cleared": removed}))
         }
 
         "env.get" => {
