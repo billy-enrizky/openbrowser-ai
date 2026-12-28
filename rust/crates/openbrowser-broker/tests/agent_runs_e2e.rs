@@ -515,6 +515,7 @@ async fn a_run_works_in_the_chosen_folder_then_the_worktree_then_the_project() {
     };
     let (explicit, worktree, project) = (folder("explicit"), folder("worktree"), folder("project"));
     let missing = home.path().join("missing").to_string_lossy().into_owned();
+    let empty = String::new();
     for (cwd, tree, root, expected) in [
         (
             Some(&explicit),
@@ -527,6 +528,8 @@ async fn a_run_works_in_the_chosen_folder_then_the_worktree_then_the_project() {
         (None, Some(&missing), Some(&project), None),
         (None, None, Some(&missing), None),
         (None, Some(&missing), Some(&missing), None),
+        // New thread from the page sends an empty worktree; it means the project folder.
+        (None, Some(&empty), Some(&project), Some(&project)),
     ] {
         let thread = json!({"title": "Folder", "worktree": tree, "project": root});
         let thread = ok(&mut ws, "thread.create", thread).await["thread_id"].clone();

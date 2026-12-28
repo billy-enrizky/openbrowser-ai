@@ -2218,9 +2218,13 @@ fn run_folder(
         };
     }
     let thread = s.threads.threads.get(thread_id);
-    if let Some(folder) = thread.and_then(|thread| thread.worktree.clone()) {
-        return if exists(&folder) {
-            Ok(folder)
+    if let Some(folder) = thread
+        .and_then(|thread| thread.worktree.as_deref())
+        .map(str::trim)
+        .filter(|folder| !folder.is_empty())
+    {
+        return if exists(folder) {
+            Ok(folder.to_string())
         } else {
             Err(map_err(FOLDER_MISSING.into()))
         };
