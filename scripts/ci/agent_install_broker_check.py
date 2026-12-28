@@ -43,7 +43,12 @@ def free_port() -> int:
 
 def broker_binary(value: str | None) -> Path:
     if value:
-        return Path(value)
+        path = Path(value)
+        if sys.platform == "win32" and not path.exists():
+            with_exe = path.with_name(path.name + ".exe")
+            if with_exe.exists():
+                return with_exe
+        return path
     name = "openbrowser-broker.exe" if sys.platform == "win32" else "openbrowser-broker"
     return Path("rust") / "target" / "debug" / name
 
