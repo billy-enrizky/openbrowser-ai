@@ -2666,7 +2666,8 @@ impl ProjectManager {
     }
 
     /// EX30: Guarded Git write action (stage / commit / push / pr_create) on an owned worktree.
-    /// Kept for direct callers; the broker plans, runs and finishes the write around its lock.
+    /// Test helper that runs plan, write and finish in one call.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn execute_git_write(
         &mut self,
