@@ -98,7 +98,7 @@ Harness permission flags govern each CLI's built-in tools. Same-user hooks, MCP 
 
 ## 5. Permissions
 
-Required permissions are `tabs`, `storage`, `sidePanel`, `debugger`, and `nativeMessaging`. Optional permissions are `identity` and `tabGroups`. No host permissions are declared and page-text extraction is not implemented. Chrome does not allow `debugger` as an optional permission, so attachment remains gated by explicit per-tab HTTP(S) scope inclusion, HTTP(S)-only grants, global single-tab exclusivity, the visible indicator, 30-second expiry, and automatic detach. See `extension/permission-justifications.md` for the full rationale.
+Required permissions are `tabs`, `storage`, `sidePanel`, `debugger`, and `nativeMessaging`. Optional permissions are `identity`, `tabGroups`, `downloads`, and `downloads.open`. No host permissions are declared and page-text extraction is not implemented. Chrome does not allow `debugger` as an optional permission, so attachment remains gated by explicit per-tab HTTP(S) scope inclusion, HTTP(S)-only grants, global single-tab exclusivity, the visible indicator, 30-second expiry, and automatic detach. See `extension/permission-justifications.md` for the full rationale.
 
 ## 6. Privacy
 

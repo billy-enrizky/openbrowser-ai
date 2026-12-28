@@ -30,6 +30,8 @@ Version: 0.2.0
 | --- | --- | --- |
 | `identity` | Run OAuth 2.0 Authorization Code with PKCE through `chrome.identity.launchWebAuthFlow`. | Requested only when the user chooses OAuth sign-in. |
 | `tabGroups` | Group agent-created tabs when the browser supports it. | Requested only when grouping is used. |
+| `downloads` | Download the OpenBrowser installer on Windows and Linux during setup. | Requested only on the first click of Download OpenBrowser. A refused request shows a normal download link instead. |
+| `downloads.open` | Open the downloaded OpenBrowser installer after the person clicks Open. | Requested together with `downloads`; the installer only runs when the person opens it. |
 
 ## 3. Host permissions
 
@@ -44,9 +46,8 @@ No host permissions are declared or requested in this build. The extension does 
 ## 5. Content Security Policy
 
 `manifest.json` declares `script-src 'self' 'wasm-unsafe-eval'; object-src 'none';` solely to instantiate the locally bundled Rust WebAssembly policy module (`assets/openbrowser_core.wasm`). JavaScript `'unsafe-eval'`, `'unsafe-inline'`, and remote executable scripts are disallowed.
-- `downloads`: the extension does not manage downloads.
 - `clipboardRead`: clipboard content is never read.
-- `clipboardWrite`: clipboard content is never written.
+- `clipboardWrite`: not requested; the Mac setup Copy button calls `navigator.clipboard.writeText` inside the click, so the browser's own transient activation covers the one copied install line. Nothing else is written to the clipboard.
 - `management`: other extensions are not inspected or modified.
 - `privacy`: browser privacy settings are not changed.
 

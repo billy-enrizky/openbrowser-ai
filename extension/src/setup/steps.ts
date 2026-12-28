@@ -40,3 +40,14 @@ export function currentStep(input: {
   if (next === "project") return "project";
   return "example";
 }
+
+export function showsStarBanner(input: {
+  dismissed: boolean;
+  step: SetupStep;
+  later: boolean;
+  firstAnswer: boolean;
+}): boolean {
+  if (input.dismissed) return false;
+  if (input.step !== "done" && !input.later) return false;
+  return input.firstAnswer;
+}

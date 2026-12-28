@@ -15,10 +15,12 @@ import type { ViewId } from "./ActivityRail";
 import { McpSettingsPane } from "./McpSettingsPane";
 import { HostsSettings } from "./HostsSettings";
 import { ProviderAccountsPane, UsageSettingsPane } from "./SettingsPanes";
+import { RuntimeConnectionCard } from "./Views";
 import type { InspectorTab } from "./RightInspector";
 
 export type SettingsSectionId =
   | "general"
+  | "connection"
   | "appearance"
   | "chat"
   | "diffs"
@@ -45,6 +47,7 @@ interface SectionDef {
 
 const SECTIONS: SectionDef[] = [
   { id: "general", group: "Workspace", label: "General" },
+  { id: "connection", group: "Workspace", label: "Connection" },
   { id: "appearance", group: "Workspace", label: "Appearance" },
   { id: "chat", group: "Workspace", label: "Chat" },
   { id: "diffs", group: "Workspace", label: "Diffs and pull requests" },
@@ -588,6 +591,12 @@ export function SettingsModal({
           </header>
 
           <div style={{ padding: 16, overflowY: "auto", flex: 1, display: "flex", flexDirection: "column", gap: 12 }}>
+            {section === "connection" && (
+              <div data-testid="settings-connection-pane">
+                <RuntimeConnectionCard broker={broker} />
+              </div>
+            )}
+
             {section === "appearance" && (
               <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                 <div style={{ fontSize: 13, fontWeight: 600 }}>Color scheme</div>
@@ -1139,7 +1148,7 @@ export function SettingsModal({
               </div>
             )}
 
-            {!["appearance", "chat", "voice", "people", "usage", "mcp", "devices", "remote_connect", "keybindings", "snapshots", "diffs", "source_control", "browser", "projects", "providers", "threads", "scheduled"].includes(section) && (
+            {!["connection", "appearance", "chat", "voice", "people", "usage", "mcp", "devices", "remote_connect", "keybindings", "snapshots", "diffs", "source_control", "browser", "projects", "providers", "threads", "scheduled"].includes(section) && (
               <div style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 13 }}>
                 <div>
                   Control plane engine: <strong>{settingsData?.host?.engine ?? "openbrowser-broker"}</strong>

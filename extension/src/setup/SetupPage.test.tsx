@@ -1,0 +1,367 @@
+// @vitest-environment jsdom
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SetupAgent } from "../lib/workspace-types";
+import { ActivityRail } from "../shell/ActivityRail";
+import { SetupPage, SetupReminder } from "./SetupPage";
+import { INSTALL_SH_COMMAND, DOWNLOAD_URLS } from "./install-command";
+import { showsStarBanner, type SetupStep } from "./steps";
+import type { UseSetupResult } from "./useSetup";
+
+const STEPS: SetupStep[] = ["start", "install", "agents", "sign_in", "project", "example"];
+
+function makeAgent(overrides: Partial<SetupAgent> & { id: string; name: string }): SetupAgent {
+  return {
+    installed: true,
+    version: "1.0.0",
+    ready: false,
+    method: null,
+    accounts: ["api_key", "bedrock", "vertex", "azure", "litellm"],
+    install: "",
+    sign_in: "",
+    ...overrides,
+  };
+}
+
+function makeSetup(overrides: Partial<UseSetupResult> = {}): UseSetupResult {
+  return {
+    step: "start",
+    agents: [],
+    status: null,
+    error: null,
+    later: false,
+    loading: false,
+    progress: {},
+    signInState: null,
+    start: vi.fn(async () => {}),
+    install: vi.fn(async () => {}),
+    signIn: vi.fn(async () => {}),
+    cancelSignIn: vi.fn(async () => {}),
+    saveAccount: vi.fn(async () => []),
+    createProject: vi.fn(async () => null),
+    chooseFolder: vi.fn(async () => null),
+    finishLater: vi.fn(async () => {}),
+    resume: vi.fn(async () => {}),
+    finish: vi.fn(async () => {}),
+    refresh: vi.fn(async () => null),
+    probe: vi.fn(async () => {}),
+    markTourSeen: vi.fn(async () => {}),
+    ...overrides,
+  };
+}
+
+let container: HTMLDivElement;
+let root: Root;
+
+async function render(node: ReactNode) {
+  await act(async () => {
+    root.render(node);
+  });
+}
+
+function heading() {
+  return container.querySelector("h1")?.textContent?.trim() ?? "";
+}
+
+function buttons() {
+  return [...container.querySelectorAll("button")];
+}
+
+function buttonNamed(name: string) {
+  return buttons().find((button) => button.textContent?.trim() === name);
+}
+
+function setInputValue(el: HTMLInputElement | HTMLSelectElement, value: string) {
+  const proto = el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+  setter?.call(el, value);
+  el.dispatchEvent(new Event(el instanceof HTMLSelectElement ? "change" : "input", { bubbles: true }));
+}
+
+beforeEach(() => {
+  (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+
+afterEach(async () => {
+  await act(async () => {
+    root.unmount();
+  });
+  container.remove();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("SetupPage", () => {
+  it("the_sidebar_shows_all_14_icons_in_every_step", async () => {
+    const railHost = document.createElement("div");
+    const railRoot = createRoot(railHost);
+    await act(async () => {
+      railRoot.render(<ActivityRail active="threads" onChange={() => undefined} />);
+    });
+    const expected = [...railHost.querySelectorAll("[data-view]")].map((el) => [
+      el.getAttribute("data-view"),
+      el.getAttribute("aria-label"),
+    ]);
+    await act(async () => {
+      railRoot.unmount();
+    });
+    expect(expected).toHaveLength(14);
+
+    for (const step of STEPS) {
+      await render(<SetupPage setup={makeSetup({ step })} onNavigate={() => undefined} platform="mac" />);
+      const icons = [...container.querySelectorAll(".activity-rail [data-view]")].map((el) => [
+        el.getAttribute("data-view"),
+        el.getAttribute("aria-label"),
+      ]);
+      expect(icons).toEqual(expected);
+    }
+  });
+
+  it("an_icon_calls_on_navigate_with_its_view", async () => {
+    const onNavigate = vi.fn();
+    await render(<SetupPage setup={makeSetup({ step: "start" })} onNavigate={onNavigate} platform="mac" />);
+    await act(async () => {
+      (container.querySelector('[data-view="projects"]') as HTMLButtonElement).click();
+    });
+    expect(onNavigate).toHaveBeenCalledWith("projects");
+  });
+
+  it("shows the draft heading and main button on every step", async () => {
+    await render(<SetupPage setup={makeSetup({ step: "start" })} onNavigate={() => undefined} platform="mac" />);
+    expect(heading()).toBe("Let AI agents work in your browser and on your projects");
+    expect(buttonNamed("Get started")).toBeTruthy();
+
+    await render(<SetupPage setup={makeSetup({ step: "install" })} onNavigate={() => undefined} platform="mac" />);
+    expect(heading()).toBe("Install OpenBrowser on this computer");
+    expect(buttonNamed("Copy")).toBeTruthy();
+
+    await render(<SetupPage setup={makeSetup({ step: "install" })} onNavigate={() => undefined} platform="windows" />);
+    expect(heading()).toBe("Install OpenBrowser on this computer");
+    expect(buttonNamed("Download OpenBrowser")).toBeTruthy();
+
+    const agents = [
+      makeAgent({ id: "codex", name: "Codex", installed: true }),
+      makeAgent({ id: "claude-code", name: "Claude Code", installed: false }),
+    ];
+    await render(<SetupPage setup={makeSetup({ step: "agents", agents })} onNavigate={() => undefined} platform="mac" />);
+    expect(heading()).toBe("Which agents do you want to use?");
+    expect(buttonNamed("Install Claude Code")).toBeTruthy();
+
+    await render(
+      <SetupPage setup={makeSetup({ step: "sign_in", agents })} onNavigate={() => undefined} platform="mac" />,
+    );
+    expect(heading()).toBe("Sign in to your agents");
+    expect(buttonNamed("Continue")).toBeTruthy();
+
+    await render(<SetupPage setup={makeSetup({ step: "project" })} onNavigate={() => undefined} platform="mac" />);
+    expect(heading()).toBe("Where should your agents work?");
+    expect(buttonNamed("Create a new project")).toBeTruthy();
+
+    await render(<SetupPage setup={makeSetup({ step: "example", agents })} onNavigate={() => undefined} platform="mac" />);
+    expect(heading()).toBe("One message, several agents");
+    expect(buttonNamed("Start my first chat")).toBeTruthy();
+  });
+
+  it("no_step_shows_an_address_or_a_code_and_only_the_mac_shows_one_line", async () => {
+    const agents = [makeAgent({ id: "codex", name: "Codex" })];
+    for (const step of STEPS) {
+      for (const platform of ["mac", "windows", "linux"] as const) {
+        await render(
+          <SetupPage setup={makeSetup({ step, agents })} onNavigate={() => undefined} platform={platform} />,
+        );
+        const text = container.textContent ?? "";
+        expect(text).not.toMatch(/ws:\/\//i);
+        expect(text).not.toMatch(/127\.0\.0\.1/);
+        expect(text).not.toMatch(/pairing/i);
+        expect(text).not.toMatch(/runtime url/i);
+        const codes = [...container.querySelectorAll("code")];
+        if (step === "install" && platform === "mac") {
+          expect(codes).toHaveLength(1);
+          expect(codes[0].textContent).toBe(INSTALL_SH_COMMAND);
+        } else {
+          expect(codes).toHaveLength(0);
+        }
+      }
+    }
+  });
+
+  it("the_mac_step_copies_the_line", async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    await render(<SetupPage setup={makeSetup({ step: "install" })} onNavigate={() => undefined} platform="mac" />);
+    await act(async () => {
+      (container.querySelector("[data-testid=setup-copy-line]") as HTMLButtonElement).click();
+    });
+    expect(writeText).toHaveBeenCalledWith(INSTALL_SH_COMMAND);
+    expect(container.querySelector("[data-testid=setup-copy-line]")?.textContent?.trim()).toBe("Copied");
+    expect(container.textContent).toContain("Waiting for OpenBrowser");
+  });
+
+  it("windows_and_linux_download_then_open_after_a_second_click", async () => {
+    for (const platform of ["windows", "linux"] as const) {
+      const onChanged = { addListener: vi.fn(), removeListener: vi.fn() };
+      (globalThis as unknown as { chrome: unknown }).chrome = {
+        permissions: { request: vi.fn(async () => true) },
+        downloads: {
+          download: vi.fn(async () => 42),
+          search: vi.fn(async () => [{ id: 42, state: "complete" }]),
+          open: vi.fn(async () => undefined),
+          onChanged,
+        },
+      };
+      await render(
+        <SetupPage
+          key={platform}
+          setup={makeSetup({ step: "install" })}
+          onNavigate={() => undefined}
+          platform={platform}
+        />,
+      );
+      expect(container.textContent).not.toContain("curl ");
+
+      await act(async () => {
+        (container.querySelector("[data-testid=setup-download]") as HTMLButtonElement).click();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const chrome = (globalThis as unknown as { chrome: any }).chrome;
+      expect(chrome.permissions.request).toHaveBeenCalledWith({ permissions: ["downloads", "downloads.open"] });
+      expect(chrome.downloads.download).toHaveBeenCalledWith(
+        expect.objectContaining({ url: DOWNLOAD_URLS[platform] }),
+      );
+      expect(heading()).toBe("Open OpenBrowser");
+
+      await act(async () => {
+        (container.querySelector("[data-testid=setup-open-download]") as HTMLButtonElement).click();
+        await Promise.resolve();
+      });
+      expect(chrome.downloads.open).toHaveBeenCalledWith(42);
+      expect(heading()).toBe("Confirm the installation");
+      expect(container.textContent).toContain("This page continues when OpenBrowser is ready.");
+    }
+  });
+
+  it("windows_linux_permission_refusal_shows_the_normal_download_link", async () => {
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      permissions: { request: vi.fn(async () => false) },
+    };
+    await render(<SetupPage setup={makeSetup({ step: "install" })} onNavigate={() => undefined} platform="windows" />);
+    await act(async () => {
+      (container.querySelector("[data-testid=setup-download]") as HTMLButtonElement).click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const link = container.querySelector("[data-testid=setup-download-link]") as HTMLAnchorElement | null;
+    expect(link).not.toBeNull();
+    expect(link?.getAttribute("href")).toBe(DOWNLOAD_URLS.windows);
+    expect(link?.hasAttribute("download")).toBe(true);
+    expect(link?.textContent?.trim()).toBe("Download OpenBrowser");
+  });
+
+  it("the_form_is_reused_for_other_agents_by_default", async () => {
+    const saveAccount = vi.fn(async () => [
+      { agent_id: "codex", ok: true },
+      { agent_id: "claude-code", ok: true },
+    ]);
+    const setup = makeSetup({
+      step: "sign_in",
+      agents: [
+        makeAgent({ id: "codex", name: "Codex" }),
+        makeAgent({ id: "claude-code", name: "Claude Code" }),
+      ],
+      saveAccount,
+    });
+    await render(<SetupPage setup={setup} onNavigate={() => undefined} platform="mac" />);
+    await act(async () => {
+      (container.querySelector("[data-testid=setup-use-account-codex]") as HTMLButtonElement).click();
+    });
+    const kind = container.querySelector("[data-testid=setup-account-kind]") as HTMLSelectElement;
+    await act(async () => {
+      setInputValue(kind, "bedrock");
+    });
+    const also = container.querySelector("[data-testid=setup-account-also-claude-code]") as HTMLInputElement | null;
+    expect(also).not.toBeNull();
+    expect(also?.checked).toBe(true);
+    const key = container.querySelector("[data-testid=setup-account-key]") as HTMLInputElement;
+    await act(async () => {
+      setInputValue(key, "bedrock-key");
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid=setup-account-form-codex]") as HTMLFormElement).dispatchEvent(
+        new Event("submit", { bubbles: true, cancelable: true }),
+      );
+      await Promise.resolve();
+    });
+    expect(saveAccount).toHaveBeenCalledWith({
+      agent_ids: ["codex", "claude-code"],
+      kind: "bedrock",
+      fields: { region: "us-east-1", key: "bedrock-key" },
+    });
+  });
+
+  it("the_star_banner_waits_for_the_first_answer", () => {
+    expect(showsStarBanner({ dismissed: false, step: "start", later: false, firstAnswer: true })).toBe(false);
+    expect(showsStarBanner({ dismissed: false, step: "done", later: false, firstAnswer: false })).toBe(false);
+    expect(showsStarBanner({ dismissed: false, step: "done", later: false, firstAnswer: true })).toBe(true);
+    expect(showsStarBanner({ dismissed: false, step: "agents", later: true, firstAnswer: true })).toBe(true);
+    expect(showsStarBanner({ dismissed: true, step: "done", later: false, firstAnswer: true })).toBe(false);
+  });
+
+  it("has a clear keyboard order and screen reader names", async () => {
+    await render(<SetupPage setup={makeSetup({ step: "start" })} onNavigate={() => undefined} platform="mac" />);
+    const focusables = [...container.querySelectorAll("button:not([disabled]), a[href], input, select, textarea")];
+    expect(focusables.slice(0, 14).every((el) => el.closest(".activity-rail") !== null)).toBe(true);
+    expect(focusables[14]?.textContent?.trim()).toBe("Get started");
+    expect(container.querySelector('[role="img"]')?.getAttribute("aria-label")).toBe("Step 1 of 5");
+
+    await render(
+      <SetupPage
+        setup={makeSetup({
+          step: "agents",
+          agents: [makeAgent({ id: "codex", name: "Codex" })],
+          progress: { codex: { state: "downloading", error: null } },
+        })}
+        onNavigate={() => undefined}
+        platform="mac"
+      />,
+    );
+    expect(container.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("0");
+    expect(heading()).toBe("Installing Codex");
+  });
+
+  it("finish_later_shows_one_card_with_one_button", async () => {
+    const onResume = vi.fn();
+    await render(<SetupReminder onResume={onResume} />);
+    const card = container.querySelector("[data-testid=setup-todo]") as HTMLElement;
+    expect(card.textContent).toContain("Setup is not finished");
+    expect(card.textContent).toContain("Agents can work after the last steps.");
+    const cardButtons = card.querySelectorAll("button");
+    expect(cardButtons).toHaveLength(1);
+    expect(cardButtons[0].textContent?.trim()).toBe("Finish setup");
+    await act(async () => {
+      (cardButtons[0] as HTMLButtonElement).click();
+    });
+    expect(onResume).toHaveBeenCalledTimes(1);
+  });
+
+  it("finish_later_button_sets_later_on_steps_2_to_4", async () => {
+    const setup = makeSetup({ step: "agents", agents: [makeAgent({ id: "codex", name: "Codex" })] });
+    await render(<SetupPage setup={setup} onNavigate={() => undefined} platform="mac" />);
+    const later = container.querySelector("[data-testid=setup-finish-later]") as HTMLButtonElement;
+    expect(later).not.toBeNull();
+    await act(async () => {
+      later.click();
+    });
+    expect(setup.finishLater).toHaveBeenCalledTimes(1);
+
+    await render(<SetupPage setup={makeSetup({ step: "start" })} onNavigate={() => undefined} platform="mac" />);
+    expect(container.querySelector("[data-testid=setup-finish-later]")).toBeNull();
+  });
+});

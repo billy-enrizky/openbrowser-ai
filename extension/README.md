@@ -111,7 +111,7 @@ Links and session files with credential-like names are skipped. Titles and messa
 
 ## 5. Permissions
 
-The extension requests the narrowest permissions that work. Required permissions are `tabs`, `storage`, `sidePanel`, `debugger`, and `nativeMessaging`. Optional permissions are `identity` and `tabGroups`. No host permissions are declared, and page-text extraction is not implemented. Chrome does not allow `debugger` as an optional permission, so attachment remains gated by explicit per-tab HTTP(S) scope inclusion, a visible indicator, 30-second expiry, and automatic detach.
+The extension requests the narrowest permissions that work. Required permissions are `tabs`, `storage`, `sidePanel`, `debugger`, and `nativeMessaging`. Optional permissions are `identity`, `tabGroups`, `downloads`, and `downloads.open`. No host permissions are declared, and page-text extraction is not implemented. Chrome does not allow `debugger` as an optional permission, so attachment remains gated by explicit per-tab HTTP(S) scope inclusion, a visible indicator, 30-second expiry, and automatic detach.
 
 See [permission-justifications.md](permission-justifications.md) for the per-permission rationale and [privacy.html](privacy.html) for the privacy policy.
 

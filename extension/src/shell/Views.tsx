@@ -379,6 +379,7 @@ export function ThreadsView({
   onOpenWorkers,
   onOpenBrowser,
   onRunChange,
+  onNeedsSetup,
   orchestratedWorkers = 0,
 }: {
   broker: BrokerClient;
@@ -388,6 +389,7 @@ export function ThreadsView({
   onOpenWorkers: () => void;
   onOpenBrowser?: () => void;
   onRunChange?: (run: AgentRun) => void;
+  onNeedsSetup?: () => boolean;
   orchestratedWorkers?: number;
 }) {
   const store = useWorkspaceStore();
@@ -996,6 +998,7 @@ export function ThreadsView({
   };
 
   const submit = async () => {
+    if (onNeedsSetup?.()) return;
     if (!thread || !draft.trim() || sending || activeRun || queuePausedWithPending) return;
     closeMentionPicker();
     const prompt = takeDraft();
@@ -1637,11 +1640,13 @@ export function ProjectsView({
   broker,
   onOpenProject,
   onSelectProject,
+  onNeedsSetup,
   revision = 0,
 }: {
   broker: BrokerClient;
   onOpenProject: (project: Project, tab: "files" | "diff" | "pull-request", worktree?: Worktree | null) => void;
   onSelectProject?: (project: Project, worktree?: Worktree | null) => void;
+  onNeedsSetup?: () => boolean;
   revision?: number;
 }) {
   const [projects, setProjects] = useState<Project[]>([]);
@@ -1720,6 +1725,7 @@ export function ProjectsView({
 
   const pickLocalFolder = async () => {
     if (broker.status !== "connected") {
+      if (onNeedsSetup?.()) return;
       setChooseError("Connect the runtime first to open the file manager.");
       return;
     }
@@ -1760,6 +1766,7 @@ export function ProjectsView({
     const trimmed = projectInput.trim();
     if (!trimmed) return;
     if (broker.status !== "connected") {
+      if (onNeedsSetup?.()) return;
       setChooseError("Connect the runtime first.");
       return;
     }
@@ -1853,7 +1860,6 @@ export function ProjectsView({
   return (
     <div className="view-stack" data-testid="choose-project-view">
       <header className="view-header"><h1>Choose a project</h1><Button variant="secondary" onClick={load}>Refresh</Button></header>
-      {broker.status !== "connected" ? <RuntimeConnectionCard broker={broker} /> : null}
       <Card>
         <div className="choose-project-card" data-testid="choose-project-card">
           <CardHeader title="Open or create a project" />

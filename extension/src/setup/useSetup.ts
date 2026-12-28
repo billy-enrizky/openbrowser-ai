@@ -26,7 +26,7 @@ export interface SetupSignInState {
   error: string | null;
 }
 
-const SETUP_UNAVAILABLE = "OpenBrowser could not start.";
+export const SETUP_UNAVAILABLE = "OpenBrowser could not start.";
 
 function normalizeNext(value: unknown): SetupNext {
   if (value === "agents" || value === "sign_in" || value === "project") return value;
@@ -123,6 +123,7 @@ export interface UseSetupResult {
   resume: () => Promise<void>;
   finish: () => Promise<void>;
   refresh: () => Promise<SetupStatus | null>;
+  probe: () => Promise<void>;
   markTourSeen: () => Promise<void>;
 }
 
@@ -194,16 +195,13 @@ export function useSetup(broker: BrokerClient): UseSetupResult {
       setMemory(stored);
       const isConnected = broker.status === "connected";
       setConnected(isConnected);
-      setStep(
-        currentStep({
-          connected: isConnected,
-          missing: !isConnected,
-          next: null,
-          stored,
-        }),
-      );
+      if (isConnected) {
+        await refreshStatus();
+        if (cancelled) return;
+      } else {
+        setStep(currentStep({ connected: false, missing: true, next: null, stored }));
+      }
       setLoading(false);
-      if (isConnected) await refreshStatus();
     })();
     return () => {
       cancelled = true;
@@ -218,30 +216,30 @@ export function useSetup(broker: BrokerClient): UseSetupResult {
     });
   }, [broker, refreshStatus]);
 
+  const probe = useCallback(async () => {
+    if (probing.current) return;
+    probing.current = true;
+    try {
+      const result = await broker.autoConnect();
+      if (!mounted.current) return;
+      if (result.connected) {
+        setConnected(true);
+        setError(null);
+        await refreshStatus();
+      } else if (result.code === RUNTIME_NOT_INSTALLED) {
+        setError((current) => (current === SETUP_UNAVAILABLE ? null : current));
+      } else {
+        setError(SETUP_UNAVAILABLE);
+      }
+    } catch {
+      if (mounted.current) setError(SETUP_UNAVAILABLE);
+    } finally {
+      probing.current = false;
+    }
+  }, [broker, refreshStatus]);
+
   useEffect(() => {
     let timer: ReturnType<typeof setInterval> | null = null;
-
-    const probe = async () => {
-      if (probing.current) return;
-      probing.current = true;
-      try {
-        const result = await broker.autoConnect();
-        if (!mounted.current) return;
-        if (result.connected) {
-          setConnected(true);
-          setError(null);
-          await refreshStatus();
-        } else if (result.code === RUNTIME_NOT_INSTALLED) {
-          setError((current) => (current === SETUP_UNAVAILABLE ? null : current));
-        } else {
-          setError(SETUP_UNAVAILABLE);
-        }
-      } catch {
-        if (mounted.current) setError(SETUP_UNAVAILABLE);
-      } finally {
-        probing.current = false;
-      }
-    };
 
     const startTimer = () => {
       if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
@@ -268,7 +266,7 @@ export function useSetup(broker: BrokerClient): UseSetupResult {
       stopTimer();
       if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [broker, connected, refreshStatus, step]);
+  }, [connected, probe, step]);
 
   useEffect(() => {
     return broker.onEvent(async (event) => {
@@ -488,6 +486,7 @@ export function useSetup(broker: BrokerClient): UseSetupResult {
     resume,
     finish,
     refresh: refreshStatus,
+    probe,
     markTourSeen,
   };
 }
