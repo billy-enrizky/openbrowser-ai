@@ -90,6 +90,123 @@ async fn next_reply(ws: &mut Ws, id: &str) -> Value {
     }
 }
 
+fn command_for(agent_id: &str) -> &'static str {
+    match agent_id {
+        "codex" => "codex",
+        "claude-code" => "claude",
+        "cursor" => "cursor-agent",
+        "opencode" => "opencode",
+        other => panic!("no command for {other}"),
+    }
+}
+
+fn sh_quote(path: &Path) -> String {
+    path.to_string_lossy().replace('\'', "'\\''")
+}
+
+fn ps_quote(path: &Path) -> String {
+    path.to_string_lossy().replace('\'', "''")
+}
+
+/// Writes the made-up installer of an agent into the folder a broker with a made-up home
+/// accepts and the person's own broker never reads.
+fn write_installer_script(home: &Path, agent_id: &str, body: &str) {
+    let dir = home.join(".openbrowser/test-installers");
+    fs::create_dir_all(&dir).unwrap();
+    if cfg!(windows) {
+        fs::write(
+            dir.join(format!("{agent_id}.ps1")),
+            format!("$ErrorActionPreference = 'Stop'\n{body}\n"),
+        )
+        .unwrap();
+    } else {
+        fs::write(
+            dir.join(format!("{agent_id}.sh")),
+            format!("#!/usr/bin/env bash\nset -e\n{body}\n"),
+        )
+        .unwrap();
+    }
+}
+
+/// The body of a made-up installer that puts the stand-in agent where the broker looks.
+fn stand_in_install_body(agent_id: &str) -> String {
+    let command = command_for(agent_id);
+    let source = stand_in_agent().to_string_lossy().into_owned();
+    if cfg!(windows) {
+        format!(
+            "New-Item -ItemType Directory -Force -Path (Join-Path $HOME '.local\\bin') | Out-Null\nCopy-Item -LiteralPath '{}' -Destination (Join-Path $HOME '.local\\bin\\{command}.exe') -Force",
+            ps_quote(Path::new(&source))
+        )
+    } else {
+        format!(
+            "mkdir -p \"$HOME/.local/bin\"\ncp '{}' \"$HOME/.local/bin/{command}\"\nchmod +x \"$HOME/.local/bin/{command}\"",
+            sh_quote(Path::new(&source))
+        )
+    }
+}
+
+fn append_ran(path: &Path) -> String {
+    if cfg!(windows) {
+        format!("Add-Content -LiteralPath '{}' -Value 'ran'", ps_quote(path))
+    } else {
+        format!("echo ran >> '{}'", sh_quote(path))
+    }
+}
+
+fn sleep_seconds(seconds: u32) -> String {
+    if cfg!(windows) {
+        format!("Start-Sleep -Seconds {seconds}")
+    } else {
+        format!("sleep {seconds}")
+    }
+}
+
+/// Waits for one progress event of an install. Events that arrive before the reply are read
+/// and dropped by `rpc`, so callers wait for the final state and never for "downloading".
+async fn wait_for_install_progress(ws: &mut Ws, agent_id: &str, state: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "timed out waiting for {agent_id} to reach {state}"
+        );
+        let next = tokio::time::timeout(remaining, ws.next())
+            .await
+            .expect("progress timeout")
+            .expect("stream closed")
+            .expect("ws frame");
+        if let Message::Text(text) = next {
+            let value: Value = serde_json::from_str(&text).unwrap();
+            if value["type"] == "event"
+                && value["event"] == "agent.install.progress"
+                && value["payload"]["agent_id"] == agent_id
+                && value["payload"]["state"] == state
+            {
+                return value;
+            }
+        }
+    }
+}
+
+async fn restart_setup_broker(broker: &mut SpawnedBroker) {
+    broker.stop();
+    broker.child = spawn_broker_child_with_args(
+        &broker.home,
+        &broker.data_dir(),
+        broker.port,
+        &broker.secret_file,
+        &broker.ready_file,
+        None,
+        None,
+        None,
+        &[],
+        &["--no-local-harness-discovery"],
+    );
+    let (host_id, _) = wait_for_ready(&mut broker.child, &broker.ready_file).await;
+    broker.host_id = host_id;
+}
+
 #[tokio::test]
 async fn status_names_all_four_agents_when_nothing_is_installed() {
     let home = TempDir::new().unwrap();
@@ -241,4 +358,189 @@ fn a_paired_remote_device_cannot_ask_for_the_setup() {
             "{method}: {denied}"
         );
     }
+}
+
+#[tokio::test]
+async fn installing_makes_the_agent_available_without_a_restart() {
+    let home = TempDir::new().unwrap();
+    write_installer_script(home.path(), "codex", &stand_in_install_body("codex"));
+    let broker = start_setup_broker(home.path(), &[]).await;
+    let mut ws = pair(&broker).await;
+
+    let before = rpc(&mut ws, "setup.status", json!({})).await;
+    assert_eq!(before["type"], "setup.status.ok", "{before}");
+    assert_eq!(agent(&before["payload"], "codex")["installed"], false);
+    assert_eq!(before["payload"]["next"], "agents");
+
+    let reply = rpc(&mut ws, "agent.install", json!({"agent_id": "codex"})).await;
+    assert_eq!(reply["type"], "agent.install.ok", "{reply}");
+    assert_eq!(reply["payload"]["agent_id"], "codex");
+    assert_eq!(reply["payload"]["started"], true, "{reply}");
+
+    let done = wait_for_install_progress(&mut ws, "codex", "done").await;
+    assert!(done["payload"]["error"].is_null(), "{done}");
+
+    let after = rpc(&mut ws, "setup.status", json!({})).await;
+    let codex = agent(&after["payload"], "codex");
+    assert_eq!(codex["installed"], true, "{codex}");
+    assert_eq!(codex["version"], "codex-cli 0.180.0", "{codex}");
+    assert_eq!(after["payload"]["next"], "sign_in");
+}
+
+#[tokio::test]
+async fn a_failed_installer_says_so_and_can_be_tried_again() {
+    let home = TempDir::new().unwrap();
+    let counter = home.path().join("install-count.txt");
+    write_installer_script(
+        home.path(),
+        "codex",
+        &format!("{}\nexit 1", append_ran(&counter)),
+    );
+    let broker = start_setup_broker(home.path(), &[]).await;
+    let mut ws = pair(&broker).await;
+
+    let reply = rpc(&mut ws, "agent.install", json!({"agent_id": "codex"})).await;
+    assert_eq!(reply["payload"]["started"], true, "{reply}");
+    let failed = wait_for_install_progress(&mut ws, "codex", "failed").await;
+    assert_eq!(
+        failed["payload"]["error"], "Codex could not be installed. Try again.",
+        "{failed}"
+    );
+
+    let after_failure = rpc(&mut ws, "setup.status", json!({})).await;
+    assert_eq!(
+        agent(&after_failure["payload"], "codex")["installed"],
+        false
+    );
+
+    write_installer_script(
+        home.path(),
+        "codex",
+        &format!(
+            "{}\n{}",
+            append_ran(&counter),
+            stand_in_install_body("codex")
+        ),
+    );
+    let retry = rpc(&mut ws, "agent.install", json!({"agent_id": "codex"})).await;
+    assert_eq!(retry["payload"]["started"], true, "{retry}");
+    let done = wait_for_install_progress(&mut ws, "codex", "done").await;
+    assert!(done["payload"]["error"].is_null(), "{done}");
+
+    let after = rpc(&mut ws, "setup.status", json!({})).await;
+    assert_eq!(agent(&after["payload"], "codex")["installed"], true);
+    assert_eq!(fs::read_to_string(&counter).unwrap().lines().count(), 2);
+}
+
+#[tokio::test]
+async fn two_clicks_start_one_installer() {
+    let home = TempDir::new().unwrap();
+    let counter = home.path().join("install-count.txt");
+    write_installer_script(
+        home.path(),
+        "codex",
+        &format!(
+            "{}\n{}\n{}",
+            append_ran(&counter),
+            sleep_seconds(1),
+            stand_in_install_body("codex")
+        ),
+    );
+    let broker = start_setup_broker(home.path(), &[]).await;
+    let mut ws = pair(&broker).await;
+
+    let first = rpc(&mut ws, "agent.install", json!({"agent_id": "codex"})).await;
+    assert_eq!(first["payload"]["started"], true, "{first}");
+    let second = rpc(&mut ws, "agent.install", json!({"agent_id": "codex"})).await;
+    assert_eq!(second["payload"]["started"], false, "{second}");
+
+    wait_for_install_progress(&mut ws, "codex", "done").await;
+    assert_eq!(fs::read_to_string(&counter).unwrap().lines().count(), 1);
+    let status = rpc(&mut ws, "setup.status", json!({})).await;
+    assert_eq!(agent(&status["payload"], "codex")["installed"], true);
+}
+
+#[tokio::test]
+async fn an_unknown_agent_is_refused() {
+    let home = TempDir::new().unwrap();
+    let broker = start_setup_broker(home.path(), &[]).await;
+    let mut ws = pair(&broker).await;
+    let reply = rpc(
+        &mut ws,
+        "agent.install",
+        json!({"agent_id": "not-an-agent"}),
+    )
+    .await;
+    assert_eq!(reply["type"], "agent.install.error", "{reply}");
+    assert_eq!(reply["code"], "invalid_request", "{reply}");
+    assert_eq!(reply["error"], "unknown agent", "{reply}");
+}
+
+#[tokio::test]
+async fn an_address_in_the_request_is_ignored() {
+    let home = TempDir::new().unwrap();
+    write_installer_script(home.path(), "codex", &stand_in_install_body("codex"));
+    let broker = start_setup_broker(home.path(), &[]).await;
+    let mut ws = pair(&broker).await;
+    let reply = rpc(
+        &mut ws,
+        "agent.install",
+        json!({
+            "agent_id": "codex",
+            "url": "http://127.0.0.1:9/evil.sh",
+            "address": "http://127.0.0.1:9/evil.sh",
+            "command": "echo should not run",
+        }),
+    )
+    .await;
+    assert_eq!(reply["payload"]["started"], true, "{reply}");
+    wait_for_install_progress(&mut ws, "codex", "done").await;
+    let status = rpc(&mut ws, "setup.status", json!({})).await;
+    assert_eq!(agent(&status["payload"], "codex")["installed"], true);
+}
+
+#[tokio::test]
+async fn a_restart_in_the_middle_leaves_no_running_installer_and_offers_it_again() {
+    let home = TempDir::new().unwrap();
+    let pidfile = home.path().join("installer.pid");
+    let body = if cfg!(windows) {
+        format!(
+            "$PID | Set-Content -LiteralPath '{}'\nStart-Sleep -Seconds 120",
+            ps_quote(&pidfile)
+        )
+    } else {
+        format!("echo $$ > '{}'\nsleep 120", sh_quote(&pidfile))
+    };
+    write_installer_script(home.path(), "codex", &body);
+    let mut broker = start_setup_broker(home.path(), &[]).await;
+    let mut ws = pair(&broker).await;
+
+    let reply = rpc(&mut ws, "agent.install", json!({"agent_id": "codex"})).await;
+    assert_eq!(reply["payload"]["started"], true, "{reply}");
+    let pid: u32 = wait_until(20, "the installer writes its pid", || async {
+        fs::read_to_string(&pidfile)
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+    })
+    .await;
+    assert!(process_running(pid));
+    drop(ws);
+
+    restart_setup_broker(&mut broker).await;
+    wait_until(20, "the restarted broker ends the installer", || async {
+        (!process_running(pid)).then_some(())
+    })
+    .await;
+
+    let mut ws = pair(&broker).await;
+    let status = rpc(&mut ws, "setup.status", json!({})).await;
+    assert_eq!(agent(&status["payload"], "codex")["installed"], false);
+    assert_eq!(status["payload"]["next"], "agents");
+
+    write_installer_script(home.path(), "codex", &stand_in_install_body("codex"));
+    let retry = rpc(&mut ws, "agent.install", json!({"agent_id": "codex"})).await;
+    assert_eq!(retry["payload"]["started"], true, "{retry}");
+    wait_for_install_progress(&mut ws, "codex", "done").await;
+    let after = rpc(&mut ws, "setup.status", json!({})).await;
+    assert_eq!(agent(&after["payload"], "codex")["installed"], true);
 }

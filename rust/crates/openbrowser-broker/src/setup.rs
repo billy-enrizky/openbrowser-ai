@@ -2,12 +2,19 @@
 //! which step of the setup comes next.
 
 use crate::harnesses::{opencode_providers, HarnessRegistry};
+use crate::platform::{self, RecordedTree};
+use crate::store::{ensure_private_dir, now_ms, write_atomic_0600};
+use openbrowser_broker_core::redaction::Redactor;
 use openbrowser_broker_core::shell_env::ShellEnvSnapshot;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::process::Command;
 
 /// How long one `--version` or status command may take.
 pub const PROBE_LIMIT: Duration = Duration::from_secs(8);
@@ -232,7 +239,7 @@ async fn probe_agent(
     state
 }
 
-fn command_env(
+pub fn command_env(
     shell_env: &ShellEnvSnapshot,
     registry: &HarnessRegistry,
 ) -> BTreeMap<String, String> {
@@ -368,6 +375,481 @@ fn opencode_settings_ready(registry: &HarnessRegistry) -> bool {
     })
 }
 
+/// One install may take this long.
+pub const INSTALL_LIMIT: Duration = Duration::from_secs(600);
+/// The most an installer script may weigh.
+pub const SCRIPT_LIMIT_BYTES: u64 = 2 * 1024 * 1024;
+/// The most the OpenCode Windows zip may weigh.
+pub const ZIP_LIMIT_BYTES: u64 = 300 * 1024 * 1024;
+const MAX_REDIRECTS: usize = 5;
+const MAX_INSTALLER_LOG_BYTES: usize = 64 * 1024;
+
+/// A test places made-up installers in this folder inside a made-up home. A broker started
+/// with the person's own home folder never looks at it.
+pub fn test_installers_dir(home: &Path) -> PathBuf {
+    home.join(".openbrowser").join("test-installers")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallerKind {
+    Script,
+    Zip,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstallerSource {
+    TestFile(PathBuf),
+    Address(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallerPlan {
+    pub kind: InstallerKind,
+    pub source: InstallerSource,
+}
+
+/// The installer for an agent: the maker's fixed address, or a test file that only a broker
+/// with a made-up home folder accepts.
+pub fn installer_plan(agent_id: &str, home: &Path, is_real_home: bool) -> InstallerPlan {
+    let kind = if agent_id == "opencode" && cfg!(windows) {
+        InstallerKind::Zip
+    } else {
+        InstallerKind::Script
+    };
+    if !is_real_home {
+        let dir = test_installers_dir(home);
+        let file = match kind {
+            InstallerKind::Script => {
+                let name = if cfg!(windows) {
+                    format!("{agent_id}.ps1")
+                } else {
+                    format!("{agent_id}.sh")
+                };
+                dir.join(name)
+            }
+            InstallerKind::Zip => dir.join("opencode.zip"),
+        };
+        if file.is_file() {
+            return InstallerPlan {
+                kind,
+                source: InstallerSource::TestFile(file),
+            };
+        }
+    }
+    InstallerPlan {
+        kind,
+        source: InstallerSource::Address(install_url(agent_id).to_string()),
+    }
+}
+
+/// The only hosts an agent's installer may come from, also after a redirect.
+pub fn allowed_hosts(agent_id: &str) -> &'static [&'static str] {
+    match agent_id {
+        "codex" => &["chatgpt.com", "releases.openai.com"],
+        "claude-code" => &["claude.ai", "downloads.claude.ai"],
+        "cursor" => &["cursor.com"],
+        "opencode" => &["opencode.ai"],
+        _ => &[],
+    }
+}
+
+pub fn agent_name(agent_id: &str) -> Option<&'static str> {
+    AGENTS
+        .iter()
+        .find(|agent| agent.id == agent_id)
+        .map(|agent| agent.name)
+}
+
+pub struct InstallContext {
+    pub home: PathBuf,
+    pub data_dir: PathBuf,
+    pub is_real_home: bool,
+    pub env: BTreeMap<String, String>,
+    pub redactor: Redactor,
+}
+
+pub struct InstallProgress {
+    pub state: &'static str,
+    pub error: Option<String>,
+}
+
+pub type ProgressSink = Arc<dyn Fn(InstallProgress) + Send + Sync>;
+
+fn could_not_download(name: &str) -> String {
+    format!("OpenBrowser could not download {name}. Check your internet connection and try again.")
+}
+
+fn could_not_install(name: &str) -> String {
+    format!("{name} could not be installed. Try again.")
+}
+
+/// Downloads and runs an agent's installer. Progress says downloading, installing and done or
+/// failed. The installer's own output is redacted and goes to the broker log.
+pub async fn install(
+    agent_id: &str,
+    ctx: InstallContext,
+    progress: ProgressSink,
+) -> Result<(), String> {
+    let Some(name) = agent_name(agent_id) else {
+        return Err("unknown agent".into());
+    };
+    let plan = installer_plan(agent_id, &ctx.home, ctx.is_real_home);
+    let dir = ctx
+        .data_dir
+        .join("installs")
+        .join(format!("{agent_id}-{}", uuid::Uuid::new_v4()));
+    ensure_private_dir(&dir)?;
+    progress(InstallProgress {
+        state: "downloading",
+        error: None,
+    });
+    let obtained = tokio::time::timeout(INSTALL_LIMIT, acquire(&plan, agent_id, &dir)).await;
+    let file = match obtained {
+        Ok(Ok(path)) => path,
+        _ => {
+            let _ = fs::remove_dir_all(&dir);
+            let message = could_not_download(name);
+            progress(InstallProgress {
+                state: "failed",
+                error: Some(message.clone()),
+            });
+            return Err(message);
+        }
+    };
+    progress(InstallProgress {
+        state: "installing",
+        error: None,
+    });
+    let result = match plan.kind {
+        InstallerKind::Script => run_script(agent_id, &file, &ctx).await,
+        InstallerKind::Zip => run_zip(&file, &ctx).await,
+    };
+    let _ = fs::remove_file(
+        ctx.data_dir
+            .join("installs")
+            .join(format!("{agent_id}.json")),
+    );
+    let _ = fs::remove_dir_all(&dir);
+    match result {
+        Ok(()) => {
+            progress(InstallProgress {
+                state: "done",
+                error: None,
+            });
+            Ok(())
+        }
+        Err(_) => {
+            let message = could_not_install(name);
+            progress(InstallProgress {
+                state: "failed",
+                error: Some(message.clone()),
+            });
+            Err(message)
+        }
+    }
+}
+
+async fn acquire(plan: &InstallerPlan, agent_id: &str, dir: &Path) -> Result<PathBuf, String> {
+    match &plan.source {
+        InstallerSource::TestFile(path) => {
+            let size = fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+            let limit = match plan.kind {
+                InstallerKind::Script => SCRIPT_LIMIT_BYTES,
+                InstallerKind::Zip => ZIP_LIMIT_BYTES,
+            };
+            if size > limit {
+                return Err("installer is too large".into());
+            }
+            Ok(path.clone())
+        }
+        InstallerSource::Address(url) => {
+            let name = match plan.kind {
+                InstallerKind::Script => {
+                    if cfg!(windows) {
+                        "installer.ps1"
+                    } else {
+                        "installer.sh"
+                    }
+                }
+                InstallerKind::Zip => "installer.zip",
+            };
+            let dest = dir.join(name);
+            let limit = match plan.kind {
+                InstallerKind::Script => SCRIPT_LIMIT_BYTES,
+                InstallerKind::Zip => ZIP_LIMIT_BYTES,
+            };
+            download(url, allowed_hosts(agent_id), limit, &dest).await?;
+            Ok(dest)
+        }
+    }
+}
+
+async fn download(url: &str, hosts: &[&str], limit: u64, dest: &Path) -> Result<(), String> {
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(30))
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+        .build()
+        .map_err(|error| error.to_string())?;
+    let mut current = reqwest::Url::parse(url).map_err(|error| error.to_string())?;
+    for _ in 0..=MAX_REDIRECTS {
+        if current.scheme() != "https" {
+            return Err("installer address is not https".into());
+        }
+        let host = current.host_str().unwrap_or("").to_ascii_lowercase();
+        if !hosts.contains(&host.as_str()) {
+            return Err("installer address is not on the maker's host".into());
+        }
+        let response = client
+            .get(current.clone())
+            .send()
+            .await
+            .map_err(|error| error.to_string())?;
+        if response.status().is_redirection() {
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .ok_or("redirect without a location")?;
+            current = current.join(location).map_err(|error| error.to_string())?;
+            continue;
+        }
+        if !response.status().is_success() {
+            return Err(format!("the maker's server answered {}", response.status()));
+        }
+        if let Some(length) = response.content_length() {
+            if length > limit {
+                return Err("installer is too large".into());
+            }
+        }
+        let mut file = tokio::fs::File::create(dest)
+            .await
+            .map_err(|error| error.to_string())?;
+        let mut written: u64 = 0;
+        let mut response = response;
+        while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+            written += chunk.len() as u64;
+            if written > limit {
+                return Err("installer is too large".into());
+            }
+            tokio::io::AsyncWriteExt::write_all(&mut file, &chunk)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        tokio::io::AsyncWriteExt::flush(&mut file)
+            .await
+            .map_err(|error| error.to_string())?;
+        return Ok(());
+    }
+    Err("too many redirects".into())
+}
+
+fn resolve_program(name: &str, env: &BTreeMap<String, String>) -> String {
+    let path = env.get("PATH").cloned().unwrap_or_default();
+    platform::find_program(name, &platform::path_dirs(&path))
+        .map(|found| found.to_string_lossy().into_owned())
+        .unwrap_or_else(|| name.to_string())
+}
+
+#[cfg(windows)]
+fn powershell_program() -> String {
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        let candidate = PathBuf::from(root)
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        if candidate.is_file() {
+            return candidate.to_string_lossy().into_owned();
+        }
+    }
+    resolve_program("powershell.exe", &BTreeMap::new())
+}
+
+fn installer_command(script: &Path, env: &BTreeMap<String, String>) -> Command {
+    #[cfg(windows)]
+    {
+        let _ = env;
+        let mut command = Command::new(powershell_program());
+        command.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ]);
+        command.arg(script);
+        command
+    }
+    #[cfg(not(windows))]
+    {
+        let mut command = Command::new(resolve_program("bash", env));
+        command.arg(script);
+        command
+    }
+}
+
+async fn run_script(agent_id: &str, script: &Path, ctx: &InstallContext) -> Result<(), String> {
+    let command = installer_command(script, &ctx.env);
+    run_recorded(agent_id, command, ctx, &[]).await
+}
+
+#[cfg(windows)]
+async fn run_zip(zip: &Path, ctx: &InstallContext) -> Result<(), String> {
+    let dest = ctx.home.join(".opencode").join("bin");
+    fs::create_dir_all(&dest).map_err(|error| error.to_string())?;
+    let script = "Expand-Archive -LiteralPath $env:OPENBROWSER_INSTALL_ZIP -DestinationPath $env:OPENBROWSER_INSTALL_DEST -Force";
+    let mut command = Command::new(powershell_program());
+    command.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        script,
+    ]);
+    let extra = [
+        (
+            "OPENBROWSER_INSTALL_ZIP",
+            zip.to_string_lossy().into_owned(),
+        ),
+        (
+            "OPENBROWSER_INSTALL_DEST",
+            dest.to_string_lossy().into_owned(),
+        ),
+    ];
+    run_recorded("opencode", command, ctx, &extra).await?;
+    if dest.join("opencode.exe").is_file() {
+        Ok(())
+    } else {
+        Err("the archive did not contain opencode".into())
+    }
+}
+
+#[cfg(not(windows))]
+async fn run_zip(_zip: &Path, _ctx: &InstallContext) -> Result<(), String> {
+    Err("the OpenCode zip is only used on Windows".into())
+}
+
+/// Runs an installer under the broker's process tree, records the tree before waiting so a
+/// restarted broker can end it, and keeps only a capped, redacted tail of its output for the log.
+async fn run_recorded(
+    agent_id: &str,
+    mut command: Command,
+    ctx: &InstallContext,
+    extra_env: &[(&str, String)],
+) -> Result<(), String> {
+    command
+        .env_clear()
+        .envs(&ctx.env)
+        .envs(extra_env.iter().cloned())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut spawned = platform::spawn_tree(command).map_err(|error| error.to_string())?;
+    let tree = spawned.tree.clone();
+    let installs_dir = ctx.data_dir.join("installs");
+    ensure_private_dir(&installs_dir)?;
+    let record = installs_dir.join(format!("{agent_id}.json"));
+    let recorded = RecordedTree {
+        pgid: tree.pgid(),
+        started_at_ms: now_ms(),
+        leader_started_at_ms: tree.leader_started_at_ms(),
+        escaped: tree.escaped(),
+    };
+    write_atomic_0600(
+        &record,
+        serde_json::to_string(&recorded).unwrap_or_default(),
+    )?;
+    let stdout = spawned.stdout.take();
+    let stderr = spawned.stderr.take();
+    let out_task = tokio::spawn(read_capped(stdout));
+    let err_task = tokio::spawn(read_capped(stderr));
+    let waited = tokio::time::timeout(INSTALL_LIMIT, spawned.wait()).await;
+    if waited.is_err() {
+        tree.stop();
+    }
+    let ok = matches!(waited, Ok(Ok(status)) if status.success());
+    let out = tokio::time::timeout(Duration::from_secs(5), out_task)
+        .await
+        .ok()
+        .and_then(|result| result.ok())
+        .unwrap_or_default();
+    let err = tokio::time::timeout(Duration::from_secs(5), err_task)
+        .await
+        .ok()
+        .and_then(|result| result.ok())
+        .unwrap_or_default();
+    log_installer_output(agent_id, &ctx.redactor, &out, &err);
+    if ok {
+        Ok(())
+    } else {
+        Err("the installer did not finish".into())
+    }
+}
+
+async fn read_capped<R>(stream: Option<R>) -> String
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    use tokio::io::AsyncReadExt;
+    let Some(mut stream) = stream else {
+        return String::new();
+    };
+    let mut kept: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match stream.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(read) => {
+                if kept.len() < MAX_INSTALLER_LOG_BYTES {
+                    let room = MAX_INSTALLER_LOG_BYTES - kept.len();
+                    kept.extend_from_slice(&chunk[..read.min(room)]);
+                }
+            }
+        }
+    }
+    String::from_utf8_lossy(&kept).into_owned()
+}
+
+fn log_installer_output(agent_id: &str, redactor: &Redactor, out: &str, err: &str) {
+    for text in [out, err] {
+        let cleaned = redactor.redact_text(text);
+        if !cleaned.trim().is_empty() {
+            eprintln!("agent install {agent_id}: {}", cleaned.trim());
+        }
+    }
+}
+
+/// Ends installers that an earlier broker left running and removes stale temporary folders.
+pub fn reconcile_installs(data_dir: &Path) -> Vec<String> {
+    let dir = data_dir.join("installs");
+    let mut stopped = Vec::new();
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return stopped;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let _ = fs::remove_dir_all(&path);
+            continue;
+        }
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        if let Ok(text) = fs::read_to_string(&path) {
+            if let Ok(tree) = serde_json::from_str::<RecordedTree>(&text) {
+                let _ = platform::stop_recorded(&tree);
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    stopped.push(stem.to_string());
+                }
+            }
+        }
+        let _ = fs::remove_file(&path);
+    }
+    stopped
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -440,6 +922,63 @@ mod tests {
             serde_json::to_value(AccountKind::Litellm).unwrap(),
             json!("litellm")
         );
+    }
+
+    #[test]
+    fn the_test_folder_is_ignored_for_the_real_home() {
+        let home = tempfile::TempDir::new().unwrap();
+        let dir = test_installers_dir(home.path());
+        fs::create_dir_all(&dir).unwrap();
+        let name = if cfg!(windows) {
+            "codex.ps1"
+        } else {
+            "codex.sh"
+        };
+        fs::write(dir.join(name), "echo made-up installer").unwrap();
+        let real = installer_plan("codex", home.path(), true);
+        assert!(matches!(real.source, InstallerSource::Address(_)));
+        let test = installer_plan("codex", home.path(), false);
+        assert!(matches!(test.source, InstallerSource::TestFile(_)));
+    }
+
+    #[tokio::test]
+    async fn an_http_installer_address_is_refused() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let dest = dir.path().join("installer.sh");
+        let error = download(
+            "http://127.0.0.1:9/installer.sh",
+            allowed_hosts("codex"),
+            SCRIPT_LIMIT_BYTES,
+            &dest,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("not https"), "{error}");
+        assert!(!dest.exists());
+    }
+
+    #[tokio::test]
+    async fn an_installer_address_of_another_maker_is_refused() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let dest = dir.path().join("installer.sh");
+        let error = download(
+            "https://example.com/installer.sh",
+            allowed_hosts("codex"),
+            SCRIPT_LIMIT_BYTES,
+            &dest,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("maker's host"), "{error}");
+        assert!(!dest.exists());
+    }
+
+    #[test]
+    fn every_agent_has_its_own_hosts_and_installer() {
+        for agent in &AGENTS {
+            assert!(!install_url(agent.id).is_empty(), "{}", agent.id);
+            assert!(!allowed_hosts(agent.id).is_empty(), "{}", agent.id);
+        }
     }
 
     #[test]

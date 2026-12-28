@@ -165,6 +165,8 @@ pub struct BrokerState {
     auth_failures: HashMap<String, Vec<i64>>,
     prepare_in_flight: bool,
     last_auto_prepare_ms: Option<i64>,
+    /// Agents whose installer is running right now, so a second click starts nothing.
+    pub installs: BTreeSet<String>,
 }
 
 impl BrokerState {
@@ -174,6 +176,13 @@ impl BrokerState {
         }
         ensure_private_dir(&config.data_dir)?;
         let lock = BrokerLock::acquire(&config.data_dir)?;
+        let stopped_installs = crate::setup::reconcile_installs(&config.data_dir);
+        if !stopped_installs.is_empty() {
+            eprintln!(
+                "ended installers left by an earlier broker: {}",
+                stopped_installs.join(", ")
+            );
+        }
         let host_id = load_or_create_host_id(&config.data_dir.join("host.json"))?;
 
         let mut redactor = Redactor::new();
@@ -409,6 +418,7 @@ impl BrokerState {
             auth_failures: HashMap::new(),
             prepare_in_flight: false,
             last_auto_prepare_ms: None,
+            installs: BTreeSet::new(),
         };
 
         Ok((Arc::new(Mutex::new(state)), Arc::new(Mutex::new(terminals))))
@@ -5017,6 +5027,54 @@ async fn dispatch_rpc(
                 git,
             })
             .await)
+        }
+
+        "agent.install" => {
+            let agent_id = payload["agent_id"].as_str().unwrap_or("").to_string();
+            if crate::setup::agent_name(&agent_id).is_none() {
+                return Err(("invalid_request".into(), "unknown agent".into()));
+            }
+            let ctx = {
+                let mut s = state.lock().await;
+                if !s.installs.insert(agent_id.clone()) {
+                    return Ok(json!({"agent_id": agent_id, "started": false}));
+                }
+                crate::setup::InstallContext {
+                    home: s.registry.home.clone(),
+                    data_dir: s.config.data_dir.clone(),
+                    is_real_home: s.is_real_home,
+                    env: crate::setup::command_env(&s.shell_env, &s.registry),
+                    redactor: s.redactor.clone(),
+                }
+            };
+            let (tx, mut rx) = mpsc::unbounded_channel::<crate::setup::InstallProgress>();
+            let st_emit = state.clone();
+            let id_emit = agent_id.clone();
+            let emitter = tokio::spawn(async move {
+                while let Some(progress) = rx.recv().await {
+                    let mut s = st_emit.lock().await;
+                    let _ = s.emit_event(
+                        "agent.install.progress",
+                        json!({
+                            "agent_id": id_emit,
+                            "state": progress.state,
+                            "error": progress.error,
+                        }),
+                    );
+                }
+            });
+            let sink: crate::setup::ProgressSink = Arc::new(move |progress| {
+                let _ = tx.send(progress);
+            });
+            let st = state.clone();
+            let id = agent_id.clone();
+            tokio::spawn(async move {
+                let _ = crate::setup::install(&id, ctx, sink).await;
+                let _ = emitter.await;
+                let mut s = st.lock().await;
+                s.installs.remove(&id);
+            });
+            Ok(json!({"agent_id": agent_id, "started": true}))
         }
 
         "env.get" => {
