@@ -61,8 +61,9 @@ pub const SAFE_RUN_ENV_KEYS: &[&str] = &[
     "USERNAME",
 ];
 
-/// Windows programs fail to start without most of these. The last two lead PowerShell to its
-/// saved list of commands; without it, PowerShell reads every module before each command.
+/// Basic account, locale and temp variables every command needs. Windows programs fail to
+/// start without most of these. The last two lead PowerShell to its saved list of commands;
+/// without it, PowerShell reads every module before each command.
 #[cfg(windows)]
 const ALWAYS_PASSED: &[&str] = &[
     "SYSTEMROOT",
@@ -73,9 +74,17 @@ const ALWAYS_PASSED: &[&str] = &[
     "TMP",
     "LOCALAPPDATA",
     "PSMODULEANALYSISCACHEPATH",
+    "USERPROFILE",
+    "APPDATA",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
 ];
 #[cfg(not(windows))]
-const ALWAYS_PASSED: &[&str] = &[];
+const ALWAYS_PASSED: &[&str] = &[
+    "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TMPDIR",
+];
 
 /// How long output may stay open after the program itself has ended.
 const OUTPUT_GRACE: Duration = Duration::from_millis(500);

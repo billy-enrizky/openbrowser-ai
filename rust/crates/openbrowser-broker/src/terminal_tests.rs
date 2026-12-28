@@ -220,6 +220,69 @@ fn a_program_is_a_name_or_a_full_path() {
     }
 }
 
+#[test]
+fn a_command_knows_the_home_folder() {
+    let dir = TempDir::new().unwrap();
+    let mut manager = manager(&dir);
+    let req = request(&mut manager, &["x"], &[]).unwrap();
+    let keys: Vec<&str> = if cfg!(windows) {
+        vec![
+            "USERPROFILE",
+            "APPDATA",
+            "HOMEDRIVE",
+            "HOMEPATH",
+            "PROGRAMDATA",
+            "PROGRAMFILES",
+        ]
+    } else {
+        vec![
+            "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TMPDIR",
+        ]
+    };
+    let env = keys
+        .iter()
+        .map(|key| (key.to_string(), format!("value-{key}")))
+        .collect();
+    let launch = Launch {
+        terminal_id: "t1".into(),
+        request: req,
+        redactor: Redactor::new(),
+        shell_env: Some(ShellEnvSnapshot {
+            platform: if cfg!(windows) { "windows" } else { "unix" }.into(),
+            shell: "sh".into(),
+            home: dir.path().to_path_buf(),
+            env,
+            user_vars: BTreeMap::new(),
+            sources: BTreeMap::new(),
+            sources_loaded: Vec::new(),
+            probed_shell: false,
+        }),
+        extra_env: BTreeMap::new(),
+        stdin: None,
+        format: Format::Text,
+    };
+    let built = command(&launch);
+    let passed: BTreeMap<String, String> = built
+        .as_std()
+        .get_envs()
+        .filter_map(|(key, value)| {
+            value.map(|value| {
+                (
+                    key.to_string_lossy().into_owned(),
+                    value.to_string_lossy().into_owned(),
+                )
+            })
+        })
+        .collect();
+    for key in keys {
+        assert_eq!(
+            passed.get(key).map(String::as_str),
+            Some(format!("value-{key}").as_str()),
+            "{key} was not passed: {passed:?}"
+        );
+    }
+}
+
 /// These start real programs through a shell. `contract_e2e.rs` covers the same on Windows.
 #[cfg(unix)]
 mod programs {

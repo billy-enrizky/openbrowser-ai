@@ -971,7 +971,7 @@ export function App({ surface, embedded = false, broker: externalBroker, manageC
                   <code>{TERMINAL_COMMAND}</code>
                   <dl>
                     <div><dt>Working directory</dt><dd>{store.host?.default_cwd ?? "Connect to resolve"}</dd></div>
-                    <div><dt>Environment</dt><dd>PATH, TERM=xterm-256color, NO_COLOR=1. No provider secrets.</dd></div>
+                    <div><dt>Environment</dt><dd>PATH, the account's basic OS variables (HOME on macOS and Linux; USERPROFILE and APPDATA on Windows), TERM=xterm-256color, NO_COLOR=1. No provider secrets.</dd></div>
                     <div><dt>Provenance</dt><dd>User request</dd></div>
                     <div><dt>Mode</dt><dd>{store.selection?.permission_mode ?? "not selected"}</dd></div>
                   </dl>
