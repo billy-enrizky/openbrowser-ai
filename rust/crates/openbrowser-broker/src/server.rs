@@ -2179,11 +2179,21 @@ fn run_folder(
     thread_id: &str,
     requested: Option<String>,
 ) -> Result<String, (String, String)> {
-    let exists = |path: &String| Path::new(path).is_dir();
+    let exists = |path: &str| Path::new(path).is_dir();
+    if let Some(folder) = requested {
+        return if exists(&folder) {
+            Ok(folder)
+        } else {
+            Err(map_err(FOLDER_MISSING.into()))
+        };
+    }
     let thread = s.threads.threads.get(thread_id);
-    let worktree = thread.and_then(|thread| thread.worktree.clone());
-    if let Some(folder) = requested.filter(exists).or(worktree.filter(exists)) {
-        return Ok(folder);
+    if let Some(folder) = thread.and_then(|thread| thread.worktree.clone()) {
+        return if exists(&folder) {
+            Ok(folder)
+        } else {
+            Err(map_err(FOLDER_MISSING.into()))
+        };
     }
     let named = thread.and_then(|thread| thread.project.as_deref());
     let Some(named) = named.map(str::trim).filter(|named| !named.is_empty()) else {
@@ -6003,16 +6013,40 @@ async fn dispatch_rpc(
         }
         "project.read" => {
             let s = state.lock().await;
-            s.projects
+            let mut res = s
+                .projects
                 .read_file(
                     project_ref(&payload),
                     worktree_ref(&payload),
                     payload["path"].as_str().unwrap_or(""),
                 )
-                .map_err(map_err)
+                .map_err(map_err)?;
+            let hidden = res
+                .get("content")
+                .and_then(Value::as_str)
+                .is_some_and(|content| s.redactor.redact_text(content) != content);
+            res["hidden_keys"] = Value::Bool(hidden);
+            Ok(res)
         }
         "project.write" => {
             let mut s = state.lock().await;
+            let path = payload["path"].as_str().unwrap_or("");
+            if let Ok(opened) =
+                s.projects
+                    .read_file(project_ref(&payload), worktree_ref(&payload), path)
+            {
+                let hidden = opened
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .is_some_and(|content| s.redactor.redact_text(content) != content);
+                if hidden {
+                    return Err((
+                        "hidden_keys".into(),
+                        "OpenBrowser hides a key in this file. Change it in another program."
+                            .into(),
+                    ));
+                }
+            }
             let res = s
                 .projects
                 .write_file(

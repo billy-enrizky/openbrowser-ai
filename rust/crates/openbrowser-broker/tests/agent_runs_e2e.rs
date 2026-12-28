@@ -522,7 +522,8 @@ async fn a_run_works_in_the_chosen_folder_then_the_worktree_then_the_project() {
             Some(&explicit),
         ),
         (None, Some(&worktree), Some(&project), Some(&worktree)),
-        (None, Some(&missing), Some(&project), Some(&project)),
+        // The work of this thread is in its own copy. The project itself stays as it is.
+        (None, Some(&missing), Some(&project), None),
         (None, None, Some(&missing), None),
         (None, Some(&missing), Some(&missing), None),
     ] {

@@ -1221,3 +1221,49 @@ async fn only_the_user_can_read_what_the_broker_keeps() {
         assert_eq!(mode(&file) & 0o077, 0, "{}", file.display());
     }
 }
+
+#[tokio::test]
+async fn a_hidden_key_is_never_saved_over_and_a_folder_keeps_its_name() {
+    let home = TempDir::new().unwrap();
+    let folder = home.path().join("desk-booking-application");
+    fs::create_dir(&folder).unwrap();
+    let folder = dunce::canonicalize(folder).unwrap();
+    let with_key = "key = sk-abcdefghijklmnop1234\nname = a\n";
+    fs::write(folder.join("settings.txt"), with_key).unwrap();
+    fs::write(folder.join("notes.txt"), "task-scheduler-service\n").unwrap();
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let request = json!({"source_kind": "local_folder", "target": folder, "confirmed": true});
+    let added = rpc(&mut ws, "project.add_source.commit", request).await;
+    let project = &added["payload"]["project"];
+    assert_eq!(project["path"], json!(folder), "{added}");
+    let request = json!({"title": "Work", "project": folder});
+    let thread = rpc(&mut ws, "thread.create", request).await;
+    assert_eq!(
+        thread["payload"]["thread"]["project"],
+        json!(folder),
+        "{thread}"
+    );
+
+    for (name, hidden) in [("settings.txt", true), ("notes.txt", false)] {
+        let place = json!({"project_id": project["id"], "path": name});
+        let before = fs::read_to_string(folder.join(name)).unwrap();
+        let opened = rpc(&mut ws, "project.read", place.clone()).await["payload"].clone();
+        assert_eq!(opened["hidden_keys"], hidden, "{opened}");
+        let shown = opened["content"].as_str().unwrap();
+        assert_eq!(shown == before, !hidden, "{opened}");
+
+        let mut save = place;
+        save["content"] = json!(format!("{shown}more\n"));
+        save["base_sha256"] = opened["sha256"].clone();
+        save["approved"] = json!(true);
+        let saved = rpc(&mut ws, "project.write", save).await;
+        let after = fs::read_to_string(folder.join(name)).unwrap();
+        if hidden {
+            assert_eq!(saved["code"], "hidden_keys", "{saved}");
+            assert_eq!(after, before);
+        } else {
+            assert_eq!(after, format!("{before}more\n"), "{saved}");
+        }
+    }
+}

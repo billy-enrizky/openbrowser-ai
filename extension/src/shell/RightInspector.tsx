@@ -1503,7 +1503,7 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
   };
 
   const openSaveApproval = () => {
-    if (!project || !file || !dirty || saving || conflict) return;
+    if (!project || !file || file.hidden_keys || !dirty || saving || conflict) return;
     setSaveError("");
     setApprovalOpen(true);
   };
@@ -1514,7 +1514,7 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
   };
 
   const approveFileSave = async () => {
-    if (!project || !file || !dirty || saving || conflict) return;
+    if (!project || !file || file.hidden_keys || !dirty || saving || conflict) return;
     setSaving(true);
     setSaveError("");
     try {
@@ -1567,6 +1567,7 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
       });
       setFile(latest);
       setEditContent(String(latest?.content ?? ""));
+      if (latest?.hidden_keys) resetEditorState();
       setConflict("");
       setApprovalOpen(false);
       setSaveError("");
@@ -1625,11 +1626,13 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
   const crumbs = segments.map((name, index) => ({ name, path: segments.slice(0, index + 1).join("/") }));
   const needle = filter.trim().toLowerCase();
   const visible = needle ? entries.filter((entry) => entry.name.toLowerCase().includes(needle)) : entries;
-  const footerNote = conflict
-    ? "Reload from disk before saving again."
-    : editing
-      ? "Editing. Saves require explicit approval."
-      : "Read-only preview. Writes require an approved typed intent.";
+  const footerNote = file?.hidden_keys
+    ? "This file holds a key. OpenBrowser hides it, so the file cannot be changed here."
+    : conflict
+      ? "Reload from disk before saving again."
+      : editing
+        ? "Editing. Saves require explicit approval."
+        : "Read-only preview. Writes require an approved typed intent.";
 
   return (
     <div className="explorer" data-testid="file-explorer">
@@ -1718,7 +1721,7 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
               </span>
             ) : null}
             <span className="machine-text" data-testid="file-editor-bytes">{file.binary ? "Binary" : formatBytes(file.bytes)}</span>
-            {!file.binary ? (
+            {!file.binary && !file.hidden_keys ? (
               <Button
                 size="sm"
                 variant="secondary"
@@ -1740,7 +1743,7 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
               </Button>
             ) : null}
           </div>
-          {editing && !file.binary ? (
+          {editing && !file.binary && !file.hidden_keys ? (
             <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: 8 }}>
               <textarea
                 ref={textareaRef}
@@ -1822,7 +1825,7 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
           ) : (
             <pre data-testid="file-editor-preview">{file.binary ? "Binary preview is not available. Run a typed command to inspect it." : file.content}</pre>
           )}
-          <p className="explorer-note" data-testid="file-editor-footer">{footerNote}</p>
+          <p className="explorer-note" data-testid={file.hidden_keys ? "file-editor-hidden-keys" : "file-editor-footer"}>{footerNote}</p>
         </div>
       ) : (
         <>
