@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SetupAgent } from "../lib/workspace-types";
 import { ActivityRail } from "../shell/ActivityRail";
 import { SetupPage, SetupReminder } from "./SetupPage";
-import { INSTALL_SH_COMMAND, DOWNLOAD_URLS } from "./install-command";
+import { INSTALL_SH_COMMAND, WINDOWS_DOWNLOAD_URL } from "./install-command";
 import { showsStarBanner, type SetupStep } from "./steps";
 import type { UseSetupResult } from "./useSetup";
 
@@ -140,6 +140,10 @@ describe("SetupPage", () => {
     expect(heading()).toBe("Install OpenBrowser on this computer");
     expect(buttonNamed("Copy")).toBeTruthy();
 
+    await render(<SetupPage setup={makeSetup({ step: "install" })} onNavigate={() => undefined} platform="linux" />);
+    expect(heading()).toBe("Install OpenBrowser on this computer");
+    expect(buttonNamed("Copy")).toBeTruthy();
+
     await render(<SetupPage setup={makeSetup({ step: "install" })} onNavigate={() => undefined} platform="windows" />);
     expect(heading()).toBe("Install OpenBrowser on this computer");
     expect(buttonNamed("Download OpenBrowser")).toBeTruthy();
@@ -167,7 +171,7 @@ describe("SetupPage", () => {
     expect(buttonNamed("Start my first chat")).toBeTruthy();
   });
 
-  it("no_step_shows_an_address_or_a_code_and_only_the_mac_shows_one_line", async () => {
+  it("no_step_shows_an_address_or_a_code_and_only_mac_and_linux_show_one_line", async () => {
     const agents = [makeAgent({ id: "codex", name: "Codex" })];
     for (const step of STEPS) {
       for (const platform of ["mac", "windows", "linux"] as const) {
@@ -180,7 +184,7 @@ describe("SetupPage", () => {
         expect(text).not.toMatch(/pairing/i);
         expect(text).not.toMatch(/runtime url/i);
         const codes = [...container.querySelectorAll("code")];
-        if (step === "install" && platform === "mac") {
+        if (step === "install" && platform !== "windows") {
           expect(codes).toHaveLength(1);
           expect(codes[0].textContent).toBe(INSTALL_SH_COMMAND);
         } else {
@@ -190,30 +194,10 @@ describe("SetupPage", () => {
     }
   });
 
-  it("the_mac_step_copies_the_line", async () => {
+  it("the_mac_and_linux_steps_copy_the_line", async () => {
     const writeText = vi.fn(async () => undefined);
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
-    await render(<SetupPage setup={makeSetup({ step: "install" })} onNavigate={() => undefined} platform="mac" />);
-    await act(async () => {
-      (container.querySelector("[data-testid=setup-copy-line]") as HTMLButtonElement).click();
-    });
-    expect(writeText).toHaveBeenCalledWith(INSTALL_SH_COMMAND);
-    expect(container.querySelector("[data-testid=setup-copy-line]")?.textContent?.trim()).toBe("Copied");
-    expect(container.textContent).toContain("Waiting for OpenBrowser");
-  });
-
-  it("windows_and_linux_download_then_open_after_a_second_click", async () => {
-    for (const platform of ["windows", "linux"] as const) {
-      const onChanged = { addListener: vi.fn(), removeListener: vi.fn() };
-      (globalThis as unknown as { chrome: unknown }).chrome = {
-        permissions: { request: vi.fn(async () => true) },
-        downloads: {
-          download: vi.fn(async () => 42),
-          search: vi.fn(async () => [{ id: 42, state: "complete" }]),
-          open: vi.fn(async () => undefined),
-          onChanged,
-        },
-      };
+    for (const platform of ["mac", "linux"] as const) {
       await render(
         <SetupPage
           key={platform}
@@ -222,34 +206,86 @@ describe("SetupPage", () => {
           platform={platform}
         />,
       );
-      expect(container.textContent).not.toContain("curl ");
-
       await act(async () => {
-        (container.querySelector("[data-testid=setup-download]") as HTMLButtonElement).click();
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
+        (container.querySelector("[data-testid=setup-copy-line]") as HTMLButtonElement).click();
       });
-
-      const chrome = (globalThis as unknown as { chrome: any }).chrome;
-      expect(chrome.permissions.request).toHaveBeenCalledWith({ permissions: ["downloads", "downloads.open"] });
-      expect(chrome.downloads.download).toHaveBeenCalledWith(
-        expect.objectContaining({ url: DOWNLOAD_URLS[platform] }),
-      );
-      expect(heading()).toBe("Open OpenBrowser");
-
-      await act(async () => {
-        (container.querySelector("[data-testid=setup-open-download]") as HTMLButtonElement).click();
-        await Promise.resolve();
-      });
-      expect(chrome.downloads.open).toHaveBeenCalledWith(42);
-      expect(heading()).toBe("Confirm the installation");
-      expect(container.textContent).toContain("This page continues when OpenBrowser is ready.");
+      expect(writeText).toHaveBeenCalledWith(INSTALL_SH_COMMAND);
+      expect(container.querySelector("[data-testid=setup-copy-line]")?.textContent?.trim()).toBe("Copied");
+      expect(container.textContent).toContain("Waiting for OpenBrowser");
     }
   });
 
-  it("windows_linux_permission_refusal_shows_the_normal_download_link", async () => {
+  it("the_install_step_outlines_its_steps", async () => {
+    const expected: Record<string, string[]> = {
+      mac: [
+        "Click Copy.",
+        "Open Terminal: press Command and Space, type Terminal and press Return.",
+        "Paste the line and press Return.",
+      ],
+      linux: ["Click Copy.", "Open Terminal.", "Paste the line and press Return."],
+      windows: [
+        "Click Download OpenBrowser.",
+        "When the download finishes, click Open.",
+        "If Windows shows a warning, click More info, then Run anyway.",
+      ],
+    };
+    for (const platform of ["mac", "linux", "windows"] as const) {
+      await render(
+        <SetupPage
+          key={platform}
+          setup={makeSetup({ step: "install" })}
+          onNavigate={() => undefined}
+          platform={platform}
+        />,
+      );
+      const items = [...container.querySelectorAll("[data-testid=setup-install-steps] li")].map((li) =>
+        li.textContent?.trim(),
+      );
+      expect(items).toEqual(expected[platform]);
+    }
+  });
+
+  it("windows_downloads_then_opens_after_a_second_click", async () => {
+    const onChanged = { addListener: vi.fn(), removeListener: vi.fn() };
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      permissions: { request: vi.fn(async () => true) },
+      downloads: {
+        download: vi.fn(async () => 42),
+        search: vi.fn(async () => [{ id: 42, state: "complete" }]),
+        open: vi.fn(async () => undefined),
+        onChanged,
+      },
+    };
+    await render(
+      <SetupPage setup={makeSetup({ step: "install" })} onNavigate={() => undefined} platform="windows" />,
+    );
+    expect(container.textContent).not.toContain("curl ");
+
+    await act(async () => {
+      (container.querySelector("[data-testid=setup-download]") as HTMLButtonElement).click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const chrome = (globalThis as unknown as { chrome: any }).chrome;
+    expect(chrome.permissions.request).toHaveBeenCalledWith({ permissions: ["downloads", "downloads.open"] });
+    expect(chrome.downloads.download).toHaveBeenCalledWith(
+      expect.objectContaining({ url: WINDOWS_DOWNLOAD_URL }),
+    );
+    expect(heading()).toBe("Open OpenBrowser");
+
+    await act(async () => {
+      (container.querySelector("[data-testid=setup-open-download]") as HTMLButtonElement).click();
+      await Promise.resolve();
+    });
+    expect(chrome.downloads.open).toHaveBeenCalledWith(42);
+    expect(heading()).toBe("Confirm the installation");
+    expect(container.textContent).toContain("This page continues when OpenBrowser is ready.");
+  });
+
+  it("windows_permission_refusal_shows_the_normal_download_link", async () => {
     (globalThis as unknown as { chrome: unknown }).chrome = {
       permissions: { request: vi.fn(async () => false) },
     };
@@ -261,7 +297,7 @@ describe("SetupPage", () => {
     });
     const link = container.querySelector("[data-testid=setup-download-link]") as HTMLAnchorElement | null;
     expect(link).not.toBeNull();
-    expect(link?.getAttribute("href")).toBe(DOWNLOAD_URLS.windows);
+    expect(link?.getAttribute("href")).toBe(WINDOWS_DOWNLOAD_URL);
     expect(link?.hasAttribute("download")).toBe(true);
     expect(link?.textContent?.trim()).toBe("Download OpenBrowser");
   });

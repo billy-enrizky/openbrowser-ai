@@ -214,6 +214,21 @@
   overflow-wrap: anywhere;
 }
 
+.setup-steps {
+  display: grid;
+  gap: 6px;
+  margin: 14px 0 0;
+  padding-left: 22px;
+  color: var(--text);
+  font-size: 15px;
+  line-height: 1.45;
+}
+
+.setup-steps li::marker {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
 .setup-toggle {
   min-height: 44px;
   padding: 0 18px;
