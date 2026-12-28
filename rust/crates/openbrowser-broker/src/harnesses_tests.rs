@@ -424,7 +424,9 @@ fn a_broker_without_local_discovery_still_finds_an_agent_in_its_own_home() {
     let codex = home
         .0
         .path()
-        .join(format!(".local/bin/codex{}", std::env::consts::EXE_SUFFIX));
+        .join(".local")
+        .join("bin")
+        .join(format!("codex{}", std::env::consts::EXE_SUFFIX));
     assert_eq!(
         binaries.get("codex").map(String::as_str),
         Some(codex.to_string_lossy().as_ref())

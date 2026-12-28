@@ -971,8 +971,10 @@ async fn a_saved_account_replaces_variables_of_the_shell() {
     install_fake_agent(home.path(), "codex");
     let env_file = home.path().join("agent-env.json");
     let env_file_str = env_file.to_string_lossy().into_owned();
+    // The `.openbrowser/.env` shell file is read on every system, unlike `.zshenv`.
+    fs::create_dir_all(home.path().join(".openbrowser")).unwrap();
     fs::write(
-        home.path().join(".zshenv"),
+        home.path().join(".openbrowser/.env"),
         format!(
             "export CODEX_API_KEY=\"old-shell-key\"\nexport OPENBROWSER_ACCOUNT_KEY=\"old-account-key\"\nexport KEEP_ME=\"yes\"\nexport OPENBROWSER_STAND_IN_ENV_FILE=\"{env_file_str}\"\n"
         ),
@@ -1070,7 +1072,15 @@ async fn the_vertex_key_file_exists_only_while_a_run_uses_it() {
     let home = TempDir::new().unwrap();
     install_fake_agent(home.path(), "codex");
     install_fake_agent(home.path(), "gcloud");
-    let broker = start_run_broker(home.path(), &[("OPENBROWSER_STAND_IN_HOLD_MS", "3000")]).await;
+    // A run only receives the safe variables and the person's shell variables, so the
+    // stand-in agent is told to wait from the shell file rather than from the broker.
+    fs::create_dir_all(home.path().join(".openbrowser")).unwrap();
+    fs::write(
+        home.path().join(".openbrowser/.env"),
+        "OPENBROWSER_STAND_IN_HOLD_MS=3000\n",
+    )
+    .unwrap();
+    let broker = start_run_broker(home.path(), &[]).await;
     let mut ws = pair(&broker).await;
     let key_content = "{\"type\":\"service_account\",\"project_id\":\"proj-1\"}";
     let reply = save_account(
