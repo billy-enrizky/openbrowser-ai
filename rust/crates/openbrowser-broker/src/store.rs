@@ -84,7 +84,14 @@ pub fn read_versioned(path: &Path) -> Result<(u32, Option<Value>), String> {
     if !path.exists() {
         return Ok((SCHEMA_VERSION, None));
     }
-    let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let bytes = fs::read(path).map_err(|e| e.to_string())?;
+    let text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(_) => {
+            set_aside(path)?;
+            return Ok((SCHEMA_VERSION, None));
+        }
+    };
     let parsed: Value = match serde_json::from_str(&text) {
         Ok(v) => v,
         Err(_) => {

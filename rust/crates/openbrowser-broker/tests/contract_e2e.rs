@@ -1470,3 +1470,21 @@ async fn slow_clone_push_and_github_calls_do_not_block_the_broker() {
         "{cloned}"
     );
 }
+
+#[tokio::test]
+async fn a_broker_starts_when_a_state_file_is_not_text() {
+    let home = TempDir::new().unwrap();
+    let data = TempDir::new().unwrap();
+    let bytes = [0xff_u8, 0xfe];
+    fs::write(data.path().join("connectors.json"), bytes).unwrap();
+    let broker = start_broker_in(home.path(), data.path()).await;
+    let mut ws = pair(&broker).await;
+    let listed = rpc(&mut ws, "connector.list", json!({})).await;
+    assert_eq!(listed["type"], "connector.list.ok", "{listed}");
+    assert_eq!(
+        fs::read(data.path().join("connectors.json.damaged")).unwrap(),
+        bytes
+    );
+    assert!(!data.path().join("connectors.json").exists());
+}
+

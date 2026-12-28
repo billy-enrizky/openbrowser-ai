@@ -381,3 +381,19 @@ fn broker_lock_prevents_second_instance() {
     let _lock1 = BrokerLock::acquire(dir.path()).unwrap();
     assert!(BrokerLock::acquire(dir.path()).is_err());
 }
+
+#[test]
+fn a_state_file_that_is_no_text_is_set_aside() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("connectors.json");
+    let bytes = [0xff_u8, 0xfe];
+    fs::write(&path, bytes).unwrap();
+    let (version, data) = read_versioned(&path).unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    assert!(data.is_none());
+    assert!(!path.exists());
+    assert_eq!(
+        fs::read(dir.path().join("connectors.json.damaged")).unwrap(),
+        bytes
+    );
+}
