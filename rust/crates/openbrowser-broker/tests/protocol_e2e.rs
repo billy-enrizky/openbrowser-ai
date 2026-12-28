@@ -250,6 +250,20 @@ async fn an_expired_code_or_session_is_refused() {
 }
 
 #[tokio::test]
+async fn a_new_page_learns_where_the_events_continue() {
+    let home = TempDir::new().unwrap();
+    let broker = start_broker(home.path()).await;
+    let mut writer = pair(&broker).await;
+    ok(&mut writer, "thread.create", json!({"title": "Before"})).await;
+    let (mut ws, session) = pair_with(&broker, &broker.secret).await.unwrap();
+    let known = session["next_seq"].as_u64().unwrap();
+    assert!(known > 0);
+    ok(&mut writer, "thread.create", json!({"title": "After"})).await;
+    let (_, events) = rpc_with_events(&mut ws, "ping", json!({})).await;
+    assert_eq!(events[0]["seq"], known + 1);
+}
+
+#[tokio::test]
 async fn a_newer_connection_of_a_page_replaces_the_older_one_and_gets_the_events() {
     let home = TempDir::new().unwrap();
     let broker = start_broker(home.path()).await;

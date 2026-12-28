@@ -934,6 +934,7 @@ async fn handle_connection<S>(
                     "resume_token": resume_token,
                     "host_id": host_id,
                     "protocol": PROTOCOL_VERSION,
+                    "next_seq": s.events.sequence,
                 }),
             );
             let _ = tx.send(Message::Text(canonical_json(&resp).into()));
