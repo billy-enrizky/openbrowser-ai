@@ -1885,21 +1885,33 @@ struct RunStartSpec {
     provenance: Option<Value>,
 }
 
+/// No timeout means no limit, so a value that is not a number must not count as none.
+fn requested_timeout(payload: &Value) -> Result<f64, (String, String)> {
+    match payload.get("timeout_seconds") {
+        None | Some(Value::Null) => Ok(0.0),
+        Some(value) => value
+            .as_f64()
+            .ok_or_else(|| map_err("timeout_seconds must be a finite number".into())),
+    }
+}
+
+/// A reply with the fields of `record` and a copy of it under `name`. The extension reads the
+/// fields, and remote callers read the copy.
+fn named_reply(name: &str, record: &impl serde::Serialize) -> Result<Value, (String, String)> {
+    let record =
+        serde_json::to_value(record).map_err(|e| ("internal_error".into(), e.to_string()))?;
+    let mut reply = record.clone();
+    reply[name] = record;
+    Ok(reply)
+}
+
 fn thread_payload(
     rec: &crate::state_stores::ThreadRecord,
     queue: Option<&openbrowser_broker_core::queue::ThreadQueueState>,
 ) -> Result<Value, (String, String)> {
-    let rec_val =
-        serde_json::to_value(rec).map_err(|e| ("internal_error".into(), e.to_string()))?;
-    let mut out = rec_val.clone();
-    if let Some(obj) = out.as_object_mut() {
-        if let Some(q) = queue {
-            obj.insert(
-                "queue".into(),
-                serde_json::to_value(q).unwrap_or(Value::Null),
-            );
-        }
-        obj.insert("thread".into(), rec_val);
+    let mut out = named_reply("thread", rec)?;
+    if let Some(q) = queue {
+        out["queue"] = serde_json::to_value(q).unwrap_or(Value::Null);
     }
     Ok(out)
 }
@@ -4647,7 +4659,7 @@ async fn dispatch_rpc(
             };
             let mut s = state.lock().await;
             let _ = s.emit_event("approval.requested", serde_json::to_value(&req).unwrap());
-            Ok(json!({"request": req}))
+            named_reply("request", &req)
         }
         "approval.decide" => {
             let request_id = payload["request_id"].as_str().unwrap_or("");
@@ -4660,7 +4672,7 @@ async fn dispatch_rpc(
             };
             let mut s = state.lock().await;
             let _ = s.emit_event("approval.decided", serde_json::to_value(&req).unwrap());
-            Ok(json!({"request": req}))
+            named_reply("request", &req)
         }
         "terminal.start" => {
             let request_id = payload["request_id"].as_str().unwrap_or("");
@@ -4706,7 +4718,7 @@ async fn dispatch_rpc(
             .map_err(map_err)?;
             let mut s = state.lock().await;
             let _ = s.emit_event("terminal.started", serde_json::to_value(&rec).unwrap());
-            Ok(json!({"terminal": rec}))
+            named_reply("terminal", &rec)
         }
         "terminal.stop" => {
             let terminal_id = payload["terminal_id"].as_str().unwrap_or("");
@@ -4716,7 +4728,10 @@ async fn dispatch_rpc(
             };
             let mut s = state.lock().await;
             let _ = s.emit_event("terminal.stopped", serde_json::to_value(&rec).unwrap());
-            Ok(json!({"terminal": rec}))
+            let mut reply = named_reply("terminal", &rec)?;
+            reply["process_group_alive"] = json!(!rec.process_tree_gone);
+            reply["leader_alive"] = json!(!rec.process_tree_gone);
+            Ok(reply)
         }
         "approval.list" => {
             let tm = terminals.lock().await;

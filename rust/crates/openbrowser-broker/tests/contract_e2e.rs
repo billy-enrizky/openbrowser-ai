@@ -640,3 +640,39 @@ async fn home_with_spaces_and_accents_works() {
         .iter()
         .any(|thread| thread["thread_id"] == id && thread["title"] == "Año nuevo"));
 }
+
+#[tokio::test]
+async fn terminal_replies_have_the_fields_the_terminal_page_reads() {
+    let home = TempDir::new().unwrap();
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let argv = json!([stand_in_agent(), "--pid-file", home.path().join("pids.txt")]);
+    let request = rpc(
+        &mut ws,
+        "terminal.request",
+        json!({"argv": argv, "cwd": home.path(), "permission_mode": "supervised"}),
+    )
+    .await["payload"]
+        .clone();
+    assert_eq!(request["argv"], argv, "{request}");
+    let id = request["request_id"].as_str().expect("request_id");
+    let answer = json!({
+        "request_id": id,
+        "command_hash": request["command_hash"].as_str().expect("command_hash"),
+        "decision": "approved",
+    });
+    let decided = rpc(&mut ws, "approval.decide", answer).await;
+    assert_eq!(decided["payload"]["request_id"], id, "{decided}");
+
+    let started = rpc(&mut ws, "terminal.start", json!({"request_id": id})).await;
+    let terminal = started["payload"]["terminal_id"]
+        .as_str()
+        .expect("terminal_id");
+    assert!(started["payload"]["pid"].is_u64(), "{started}");
+
+    let stopped = rpc(&mut ws, "terminal.stop", json!({"terminal_id": terminal})).await;
+    let stop = &stopped["payload"];
+    assert_eq!(stop["terminal_id"], terminal, "{stopped}");
+    assert_eq!(stop["process_group_alive"], false, "{stopped}");
+    assert_eq!(stop["leader_alive"], false, "{stopped}");
+}
