@@ -239,6 +239,21 @@ describe("useSetup", () => {
     expect(view.current.step).toBe("agents");
     expect(broker.request.mock.calls.filter(([method]) => method === "setup.status").length).toBe(statusCalls);
   });
+
+  it("stays done and asks the broker nothing after the setup finished", async () => {
+    installChrome({ started: true, finished: true });
+    const broker = makeBroker("connected");
+    const view = await mountSetup(broker as unknown as BrokerClient);
+    expect(view.current.step).toBe("done");
+    expect(broker.request).not.toHaveBeenCalled();
+
+    await act(async () => {
+      broker.emitStatus("connected");
+      await flush();
+    });
+    expect(view.current.step).toBe("done");
+    expect(broker.request).not.toHaveBeenCalled();
+  });
 });
 
 function ProbeHarness({

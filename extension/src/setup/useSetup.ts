@@ -171,6 +171,10 @@ export function useSetup(broker: BrokerClient): UseSetupResult {
   }, []);
 
   const refreshStatus = useCallback(async (): Promise<SetupStatus | null> => {
+    if (memoryRef.current.finished) {
+      setStep("done");
+      return null;
+    }
     if (broker.status !== "connected") return null;
     try {
       const result = await broker.request("setup.status");
@@ -196,7 +200,8 @@ export function useSetup(broker: BrokerClient): UseSetupResult {
       const isConnected = broker.status === "connected";
       setConnected(isConnected);
       if (isConnected) {
-        await refreshStatus();
+        if (memoryRef.current.finished) setStep("done");
+        else await refreshStatus();
         if (cancelled) return;
       } else {
         setStep(currentStep({ connected: false, missing: true, next: null, stored }));

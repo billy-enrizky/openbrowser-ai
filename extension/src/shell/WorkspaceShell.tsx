@@ -275,6 +275,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
 
   const loadCapabilities = useCallback(async () => {
     try {
+      const previousCapabilities = useWorkspaceStore.getState().capabilities;
       const [capabilities, settings] = await Promise.all([
         broker.request("capabilities.get") as Promise<Capabilities>,
         broker.request("settings.get").catch(() => null),
@@ -284,8 +285,16 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
         ? settings.preferences as Record<string, unknown>
         : useWorkspaceStore.getState().preferences;
       if (settings?.preferences) useWorkspaceStore.getState().setPreferences(prefs);
-      if (!useWorkspaceStore.getState().selection && capabilities.harnesses.length) {
-        const preferredHarness = capabilities.harnesses.find((harness) => harness.id === prefs.default_harness) ?? capabilities.harnesses[0];
+      const runnable = capabilities.harnesses.filter((harness) => harness.supports.agent_run);
+      const current = useWorkspaceStore.getState().selection;
+      const currentHarness = current ? capabilities.harnesses.find((harness) => harness.id === current.harness_id) : undefined;
+      const hadRunnable = (previousCapabilities?.harnesses ?? []).some((harness) => harness.supports.agent_run);
+      const upgradeFallback = Boolean(currentHarness) && !currentHarness?.supports.agent_run && !hadRunnable && runnable.length > 0;
+      if ((!current || !currentHarness || upgradeFallback) && capabilities.harnesses.length) {
+        const defaultHarness = capabilities.harnesses.find((harness) => harness.id === prefs.default_harness);
+        const preferredHarness = upgradeFallback
+          ? (defaultHarness?.supports.agent_run ? defaultHarness : runnable[0] ?? capabilities.harnesses[0])
+          : defaultHarness ?? capabilities.harnesses[0];
         const preferredProfile = typeof prefs.default_profile === "string"
           ? activeProfileForHarness(preferredHarness, prefs.default_profile)
           : activeProfileForHarness(preferredHarness);
@@ -311,6 +320,11 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
       // A disconnect during refresh is handled by the reconnect status path.
     }
   }, [broker]);
+
+  useEffect(() => {
+    if (setup.step !== "done" || status !== "connected") return;
+    void loadCapabilities();
+  }, [loadCapabilities, setup.step, status]);
 
   const refreshOrchestrators = useCallback(async () => {
     if (broker.status !== "connected") return;
@@ -995,6 +1009,11 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
     return () => window.removeEventListener("keydown", listener);
   }, [broker.status, keybindings, navigate, openInspector, project, projectSourceOpen, reviewFirstPending, settingsModalOpen, stopActiveTerminal, createBrowserTab]);
 
+  const finishSetup = useCallback(async () => {
+    await loadCapabilities();
+    await setup.finish();
+  }, [loadCapabilities, setup.finish]);
+  const setupPage = { ...setup, finish: finishSetup };
   const setupVisible = !setup.loading && setup.step !== "done" && !setup.later && activeView === "threads";
   const showReminder = setup.later && setup.step !== "done" && activeView === "threads" && !activeThread;
   const showStar = showsStarBanner({
@@ -1030,7 +1049,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
         }}
       />
       {setupVisible ? (
-        <SetupPage setup={setup} onNavigate={navigate} />
+        <SetupPage setup={setupPage} onNavigate={navigate} />
       ) : (
         <>
           {showStar ? <StarPrompt broker={broker} onDismiss={() => void dismissStar()} /> : null}

@@ -2,9 +2,10 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BrokerEvent, BrokerStatus } from "../lib/protocol";
+import type { BrokerEvent, BrokerStatus, Capabilities, HarnessCapability } from "../lib/protocol";
 import type { SetupAgent, SetupNext } from "../lib/workspace-types";
 import { WorkspaceShell } from "../shell/WorkspaceShell";
+import { useWorkspaceStore } from "../state/store";
 
 type Handler = (params?: Record<string, unknown>) => unknown;
 
@@ -256,6 +257,59 @@ describe("WorkspaceShell setup flow", () => {
     await settle();
     expect(setupPage()?.getAttribute("data-step")).toBe("install");
     expect(container.textContent).not.toContain("Connect the runtime first");
+  });
+
+  it("setup_finishing_switches_to_the_installed_agent_harness", async () => {
+    useWorkspaceStore.setState({ capabilities: null, selection: null });
+    const store: Record<string, unknown> = {
+      "openbrowser.setup": { started: true, later: false, finished: false, tourSeen: false },
+    };
+    installChrome(store);
+    const broker = makeBroker("connected");
+    broker.handlers.set("setup.status", () => setupStatus(null, true));
+    broker.handlers.set("thread.list", () => ({ threads: [] }));
+    broker.handlers.set("project.list", () => ({ projects: [] }));
+    broker.handlers.set("settings.get", () => ({ preferences: {} }));
+    broker.handlers.set("orchestrator.list", () => ({ orchestrators: [] }));
+    broker.handlers.set("approval.list", () => ({ approvals: [] }));
+    broker.handlers.set("run.list", () => ({ runs: [] }));
+    const notesOnly: HarnessCapability = {
+      id: "openbrowser-code",
+      name: "OpenBrowser Code",
+      kind: "control-plane-adapter",
+      available: true,
+      models: [{ id: "gemini-2.5-flash", name: "Gemini 2.5 Flash", provider: "google", efforts: [{ id: "provider-default", name: "Provider default" }], image_support: false }],
+      permission_modes: [{ id: "supervised", name: "Supervised", terminal: "approval-required" }],
+      supports: { agent_run: false },
+      rate_limits: {},
+    };
+    const codex: HarnessCapability = {
+      id: "codex",
+      name: "Codex",
+      kind: "local",
+      available: true,
+      models: [{ id: "gpt-5.6-sol", name: "GPT 5.6 Sol", provider: "openai", efforts: [{ id: "minimal", name: "Minimal" }], image_support: false }],
+      permission_modes: [{ id: "supervised", name: "Supervised", terminal: "approval-required" }],
+      supports: { agent_run: true },
+      rate_limits: {},
+    };
+    let harnesses: HarnessCapability[] = [notesOnly];
+    broker.handlers.set("capabilities.get", () => ({ protocol: 1, host: null, harnesses, providers: {} }) as unknown as Capabilities);
+
+    await mountShell(broker);
+    expect(setupPage()?.getAttribute("data-step")).toBe("example");
+    expect(useWorkspaceStore.getState().selection?.harness_id).toBe("openbrowser-code");
+
+    harnesses = [codex, notesOnly];
+    await act(async () => {
+      (container.querySelector("[data-testid=setup-first-chat]") as HTMLButtonElement | null)?.click();
+    });
+    await settle();
+    await settle();
+    expect(setupPage()).toBeNull();
+    expect(useWorkspaceStore.getState().selection?.harness_id).toBe("codex");
+    const harnessSets = broker.request.mock.calls.filter(([method]) => method === "selection.set");
+    expect(harnessSets.at(-1)?.[1]).toMatchObject({ harness_id: "codex" });
   });
 
   it("finish_later_shows_one_card_with_one_button", async () => {
