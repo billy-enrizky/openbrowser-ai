@@ -401,6 +401,18 @@ mod programs {
     }
 
     #[tokio::test]
+    async fn a_command_that_floods_its_output_can_be_stopped() {
+        let run = run("while :; do echo a line of noise; done", Options::default()).await;
+        run.until_shown(&"a line of noise\n".repeat(20_000)).await;
+        let begin = Instant::now();
+        let ended = run.stop().await;
+        assert!(begin.elapsed() < Duration::from_secs(10));
+        assert_eq!((ended.stopped, ended.process_tree_gone), (true, true));
+        assert!(ended.output_truncated && ended.output.len() <= 256 * 1024);
+        assert_gone(ended.pid.unwrap()).await;
+    }
+
+    #[tokio::test]
     async fn a_command_without_a_time_limit_runs_until_it_is_stopped() {
         let options = Options {
             timeout_seconds: Some(0.0),
