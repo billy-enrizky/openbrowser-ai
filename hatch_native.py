@@ -145,10 +145,23 @@ class CustomBuildHook(BuildHookInterface):
                 raise ValueError("Native builds require an unset Rust flags environment")
             env["CARGO_TARGET_DIR"] = str(Path(scratch.name) / "target")
             env["OPENBROWSER_BUILD_VERSION"] = self.metadata.version
-            registry = Path.home() / ".cargo"
+            registry = Path(os.environ.get("CARGO_HOME") or (Path.home() / ".cargo")).expanduser().resolve()
+            # The scratch target directory is random, and the rquickjs-sys C
+            # sources embed their absolute __FILE__ paths, so the binary would
+            # differ on every build unless both Rust and C paths are remapped.
+            build_root = "/openbrowser-build"
             env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(
-                (f"--remap-path-prefix={root}=/openbrowser-source", f"--remap-path-prefix={registry}=/cargo-registry")
+                (
+                    f"--remap-path-prefix={root}=/openbrowser-source",
+                    f"--remap-path-prefix={registry}=/cargo-registry",
+                    f"--remap-path-prefix={scratch.name}={build_root}",
+                )
             )
+            prefix_map = f"-ffile-prefix-map={scratch.name}={build_root}"
+            target_key = target.replace("-", "_")
+            for key in ("CFLAGS", f"CFLAGS_{target}", f"CFLAGS_{target_key}"):
+                existing = env.get(key, "").strip()
+                env[key] = f"{existing} {prefix_map}".strip()
             subprocess.run(
                 [
                     "cargo",

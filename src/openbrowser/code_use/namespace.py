@@ -91,6 +91,15 @@ def _resolve_scrape_http() -> Callable[..., Any]:
     return impl
 
 
+def _resolve_lightweight_js_scrape() -> Callable[..., Any]:
+    override = globals().get("lightweight_js_scrape")
+    if override is not None:
+        return override
+    from openbrowser.scrape.lightweight_js import lightweight_js_scrape as impl
+
+    return impl
+
+
 def _resolve_truncate_scrape_result() -> Callable[..., Any]:
     from openbrowser.scrape.http import _truncate_scrape_result
 
@@ -2544,6 +2553,30 @@ def create_namespace(
                 return _resolve_truncate_scrape_result()(http_result, max_chars)
             if engine == "http":
                 raise RuntimeError(f"HTTP scrape failed for {url}")
+
+        # A wait_for scrape can finish in the native QuickJS DOM lane without a
+        # browser when the page needs only same-page scripts. Any refusal keeps
+        # the browser path below.
+        if (
+            engine == "auto"
+            and url
+            and wait_for
+            and format in {"text", "json", "html"}
+            and wait_until == "domcontentloaded"
+            and not extract_links
+            and not only_main_content
+            and not include_tags
+            and not exclude_tags
+        ):
+            lightweight_result = await _resolve_lightweight_js_scrape()(
+                url=url,
+                format=format,
+                selector=selector,
+                wait_for=wait_for,
+                timeout_ms=timeout_ms,
+            )
+            if lightweight_result is not None:
+                return _resolve_truncate_scrape_result()(lightweight_result, max_chars)
 
         if url:
             await browser_session.navigate_to(url, wait_until=wait_until, timeout_ms=timeout_ms)
