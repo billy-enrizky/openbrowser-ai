@@ -56,6 +56,19 @@ pub const SAFE_RUN_ENV_KEYS: &[&str] = &[
     "USERNAME",
 ];
 
+/// Windows programs, PowerShell included, fail to start without these.
+#[cfg(windows)]
+const ALWAYS_PASSED: &[&str] = &[
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "COMSPEC",
+    "PATHEXT",
+    "TEMP",
+    "TMP",
+];
+#[cfg(not(windows))]
+const ALWAYS_PASSED: &[&str] = &[];
+
 /// How long output may stay open after the program itself has ended.
 const OUTPUT_GRACE: Duration = Duration::from_millis(500);
 /// How long to wait for output once everything the program started has been ended.
@@ -353,7 +366,8 @@ impl TerminalManager {
         }
         cmd.current_dir(&req.cwd);
         cmd.env_clear();
-        for key in &req.env_keys {
+        let requested = req.env_keys.iter().map(String::as_str);
+        for key in requested.chain(ALWAYS_PASSED.iter().copied()) {
             if let Some(val) = shell_env
                 .as_ref()
                 .and_then(|s| s.get(key).map(str::to_string))

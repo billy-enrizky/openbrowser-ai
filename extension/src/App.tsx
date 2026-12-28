@@ -16,12 +16,13 @@ import { Badge, Button, Card, CardHeader, EmptyState, Field, InlineMeta, Input, 
 import { captureTab, focusTab, focusUserTab, isWorkspaceTabUrl, listDebuggerGrants, listTabsAndWindows, permissionSummary, readTab, readUserTab, type BrowserTab } from "./lib/chrome";
 import { activeProfileForHarness, BrokerClient, defaultSelectionForHarness, modelsForProfile, openSidePanelForWindow, profilesForHarness, selectionForProfile, userErrorMessage, type BrokerEvent, type Capabilities, type ModelCapability, type Selection } from "./lib/protocol";
 import { useWorkspaceStore, type LocalReceipt, type StopReceipt, type TerminalRequest } from "./state/store";
+import { shellArgv } from "./lib/shell-command";
 import { eventLabel, terminalOutputText } from "./lib/workspace-types";
 import { flushPendingTabAudits, subscribePendingTabAuditCount } from "./lib/tab-audit";
 import { closeAuditedTab, createAuditedTab, groupAuditedTabs } from "./lib/tab-actions";
 import { isWasmCoreReady, wasmAtomicHarnessSwitchSync } from "./lib/wasm-core";
 
-const TERMINAL_ARGV = ["/bin/sh", "-c", "printf openbrowser-broker-ok; sleep 30"];
+const TERMINAL_COMMAND = "echo openbrowser-broker-ok; sleep 30";
 const DATA_FLOW_NOTICE =
   "Page text stays in this browser and is not sent to a model or local harness run. Screenshots are captured locally, cross the authenticated loopback broker only for this workspace, and are not persisted in broker records or sent to models. Attachments are thread notes and are not sent to local harness runs.";
 
@@ -483,7 +484,7 @@ export function App({ surface, embedded = false, broker: externalBroker, manageC
     setBusy("terminal-request");
     try {
       const request: TerminalRequest = await broker.request("terminal.request", {
-        argv: TERMINAL_ARGV,
+        argv: shellArgv(store.host.platform, TERMINAL_COMMAND),
         cwd: store.host.default_cwd,
         env_keys: [],
         provenance: { kind: "user", surface: "vertical-slice" },
@@ -967,7 +968,7 @@ export function App({ surface, embedded = false, broker: externalBroker, manageC
               <Card>
                 <CardHeader title="Terminal approval" />
                 <div className="command-preview">
-                  <code>{TERMINAL_ARGV.join(" ")}</code>
+                  <code>{TERMINAL_COMMAND}</code>
                   <dl>
                     <div><dt>Working directory</dt><dd>{store.host?.default_cwd ?? "Connect to resolve"}</dd></div>
                     <div><dt>Environment</dt><dd>PATH, TERM=xterm-256color, NO_COLOR=1. No provider secrets.</dd></div>

@@ -29,6 +29,7 @@ import { tabMentionLabel } from "../lib/tab-mentions";
 import { resolveBrowserAddress } from "../lib/browser-address";
 import { BrokerError, userErrorMessage, utf8ByteLength, type BrokerClient } from "../lib/protocol";
 import { clampInspectorWidth, INSPECTOR_MAX, INSPECTOR_MIN, useWorkspaceStore, type LocalReceipt, type RunSnapshot, type StopReceipt, type TerminalRequest } from "../state/store";
+import { shellArgv } from "../lib/shell-command";
 import { activeSubagents, isActiveSubagent, mergeSubagent, subagentActionLabel, subagentDuration, subagentStatusLabel, subagentStepLabel, subagentStepStatusVisible } from "../lib/subagents";
 import { approvalOutcome, approvalPending, eventLabel, type ApprovalRequest, type HostSession, type Project, type RunSubagent, type Thread, type ThreadMessage, type Worktree } from "../lib/workspace-types";
 import { HostsSettings } from "./HostsSettings";
@@ -893,7 +894,7 @@ export function TerminalPanel({ broker, thread }: { broker: BrokerClient; thread
   const [terminals, setTerminals] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [limit, setLimit] = useState(5);
-  const [command, setCommand] = useState("printf openbrowser-broker-ok; sleep 30");
+  const [command, setCommand] = useState("echo openbrowser-broker-ok; sleep 30");
   const [cwd, setCwd] = useState("");
   const [timeoutSeconds, setTimeoutSeconds] = useState(60);
   const [busy, setBusy] = useState<null | "request" | "approval" | "stop" | "receipt">(null);
@@ -1028,7 +1029,7 @@ export function TerminalPanel({ broker, thread }: { broker: BrokerClient; thread
     setBusy("request");
     try {
       const request: TerminalRequest = await broker.request("terminal.request", {
-        argv: ["/bin/sh", "-c", trimmed],
+        argv: shellArgv(store.host?.platform, trimmed),
         cwd: effectiveCwd,
         env_keys: [],
         provenance: { kind: "user", surface: "terminal-inspector" },
@@ -1365,7 +1366,7 @@ export function TerminalPanel({ broker, thread }: { broker: BrokerClient; thread
           />
         </Field>
         <div className="command-preview">
-          <code>/bin/sh -c {command}</code>
+          <code>{shellArgv(store.host?.platform, command).join(" ")}</code>
           <dl>
             <div><dt>Working directory</dt><dd>{effectiveCwd || "Connect to resolve"}</dd></div>
             <div><dt>Environment</dt><dd>PATH, TERM=xterm-256color, NO_COLOR=1. No provider secrets.</dd></div>
