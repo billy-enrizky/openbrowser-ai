@@ -1432,7 +1432,7 @@ describe("RightInspector all-tab browser controls", () => {
     });
     await settle(40);
 
-    const menuAgain = await shown("[data-testid=inspector-menu-11]");
+    const menuAgain = await shown("[data-testid=inspector-menu-11]:not(:disabled)");
     await act(async () => menuAgain.click());
     const navigate = await shown("[data-testid=inspector-navigate-11]");
     await act(async () => navigate.click());
@@ -1441,7 +1441,7 @@ describe("RightInspector all-tab browser controls", () => {
     await act(async () => {
       container.querySelector<HTMLFormElement>("[data-testid=inspector-navigate-form-11]")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
-    await settle(40);
+    await shown("[data-testid=inspector-menu-11]:not(:disabled)");
 
     const actions = useWorkspaceStore.getState().browserActions;
     expect(actions.some((item) => item.action === "rename" && item.requested_by === "user" && item.tab_id === 11 && item.alias === "Runbook")).toBe(true);
