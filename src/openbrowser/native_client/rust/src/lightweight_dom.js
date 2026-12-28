@@ -344,17 +344,15 @@
     return out;
   }
 
-  function matchesCompound(element, part) {
-    if (!element || element.nodeType !== 1) return false;
-    var text = String(part).trim();
-    if (!text || text === '*') return true;
+  function compilePart(text) {
     if (/[>+~,:]/.test(text)) throw new Error('unsupported selector combinator: ' + text);
+    var part = { tag: null, ids: null, classes: null, attrs: null };
     var index = 0;
     var tagEnd = 0;
     while (tagEnd < text.length && '#.['.indexOf(text.charAt(tagEnd)) < 0) tagEnd++;
     if (tagEnd > 0) {
       var tag = text.slice(0, tagEnd).toLowerCase();
-      if (tag !== '' && tag !== '*' && element._tag !== tag) return false;
+      if (tag !== '' && tag !== '*') part.tag = tag;
     }
     index = tagEnd;
     while (index < text.length) {
@@ -363,31 +361,84 @@
         var idStart = index + 1;
         index = idStart;
         while (index < text.length && '#.['.indexOf(text.charAt(index)) < 0) index++;
-        if (element.getAttribute('id') !== text.slice(idStart, index)) return false;
+        if (part.ids === null) part.ids = [];
+        part.ids.push(text.slice(idStart, index));
       } else if (marker === '.') {
         var classStart = index + 1;
         index = classStart;
         while (index < text.length && '#.['.indexOf(text.charAt(index)) < 0) index++;
-        var wanted = text.slice(classStart, index);
-        if ((element.getAttribute('class') || '').split(/\s+/).indexOf(wanted) < 0) return false;
+        if (part.classes === null) part.classes = [];
+        part.classes.push(text.slice(classStart, index));
       } else if (marker === '[') {
         var close = text.indexOf(']', index + 1);
         if (close < 0) throw new Error('invalid attribute selector: ' + text);
         var body = text.slice(index + 1, close);
         var eq = body.indexOf('=');
+        if (part.attrs === null) part.attrs = [];
         if (eq < 0) {
-          if (!element.hasAttribute(body.trim())) return false;
+          part.attrs.push([body.trim().toLowerCase(), null]);
         } else {
-          var name = body.slice(0, eq).trim();
+          var name = body.slice(0, eq).trim().toLowerCase();
           var expected = body.slice(eq + 1).trim().replace(/^['"]|['"]$/g, '');
-          if (element.getAttribute(name) !== expected) return false;
+          part.attrs.push([name, expected]);
         }
         index = close + 1;
       } else {
         throw new Error('unsupported selector token: ' + marker);
       }
     }
+    return part;
+  }
+
+  function matchPart(element, part) {
+    if (part.tag !== null && element._tag !== part.tag) return false;
+    if (part.ids !== null) {
+      var id = element.getAttribute('id');
+      for (var i = 0; i < part.ids.length; i++) {
+        if (id !== part.ids[i]) return false;
+      }
+    }
+    if (part.classes !== null) {
+      var classTokens = (element.getAttribute('class') || '').split(/\s+/);
+      for (var c = 0; c < part.classes.length; c++) {
+        if (classTokens.indexOf(part.classes[c]) < 0) return false;
+      }
+    }
+    if (part.attrs !== null) {
+      for (var a = 0; a < part.attrs.length; a++) {
+        var name = part.attrs[a][0];
+        var expected = part.attrs[a][1];
+        if (expected === null) {
+          if (!Object.prototype.hasOwnProperty.call(element.attributes, name)) return false;
+        } else if (element.getAttribute(name) !== expected) {
+          return false;
+        }
+      }
+    }
     return true;
+  }
+
+  function matchesCompound(element, part) {
+    if (!element || element.nodeType !== 1) return false;
+    var text = String(part).trim();
+    if (!text || text === '*') return true;
+    return matchPart(element, compilePart(text));
+  }
+
+  function collectMatches(node, part, state, seen, out) {
+    var children = node.childNodes;
+    if (!children) return;
+    for (var i = 0; i < children.length; i++) {
+      var child = children[i];
+      if (child.nodeType === 1) {
+        if (state.compiled === null) state.compiled = compilePart(part);
+        if (!seen[child.__order] && matchPart(child, state.compiled)) {
+          seen[child.__order] = true;
+          out.push(child);
+        }
+      }
+      if (child.childNodes && child.childNodes.length) collectMatches(child, part, state, seen, out);
+    }
   }
 
   function queryAll(root, selector) {
@@ -395,18 +446,12 @@
     if (!text) return [];
     var parts = text.split(/\s+/);
     var current = [root];
-    for (var p = 0; p < parts.length; p++) {
+    for (var c = 0; c < parts.length; c++) {
       var next = [];
       var seen = {};
+      var state = { compiled: null };
       for (var r = 0; r < current.length; r++) {
-        var nodes = descendants(current[r]);
-        for (var i = 0; i < nodes.length; i++) {
-          var node = nodes[i];
-          if (node.nodeType === 1 && matchesCompound(node, parts[p]) && !seen[node.__order]) {
-            seen[node.__order] = true;
-            next.push(node);
-          }
-        }
+        collectMatches(current[r], parts[c], state, seen, next);
       }
       next.sort(function (left, right) { return left.__order - right.__order; });
       current = next;
