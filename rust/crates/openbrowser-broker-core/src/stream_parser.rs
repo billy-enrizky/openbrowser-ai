@@ -8,6 +8,7 @@ pub const MAX_RUN_TOOLS: usize = 200;
 pub const MAX_RUN_SUBAGENTS: usize = 64;
 pub const MAX_RUN_TOOLS_JSON_BYTES: usize = 128 * 1024;
 pub const MAX_RUN_SUBAGENTS_JSON_BYTES: usize = 32 * 1024;
+const MAX_ERROR_TEXT_BYTES: usize = 16 * 1024;
 pub const MAX_PARSER_BUFFER_CHARS: usize = 65_536;
 pub const MAX_PARSER_JSON_LINE_CHARS: usize = MAX_RUN_ASSISTANT_JSON_BYTES * 2;
 pub const MAX_PARSER_TRACKED_TOOLS: usize = 512;
@@ -257,6 +258,36 @@ pub fn is_harness_stderr_noise(harness_id: &str, line: &str) -> bool {
         return true;
     }
     is_timestamp_tracing_log(trimmed)
+}
+
+/// Collects what an agent writes to its error stream, without its log lines. It explains a failure.
+#[derive(Default)]
+pub struct ErrorText {
+    line: String,
+    kept: String,
+}
+
+impl ErrorText {
+    pub fn push(&mut self, harness_id: &str, text: &str) {
+        for piece in text.split_inclusive('\n') {
+            self.line += piece;
+            if piece.ends_with('\n') || self.line.len() > MAX_ERROR_TEXT_BYTES {
+                self.end_line(harness_id);
+            }
+        }
+    }
+
+    pub fn finish(&mut self, harness_id: &str) -> String {
+        self.end_line(harness_id);
+        std::mem::take(&mut self.kept)
+    }
+
+    fn end_line(&mut self, harness_id: &str) {
+        let line = std::mem::take(&mut self.line);
+        if self.kept.len() < MAX_ERROR_TEXT_BYTES && !is_harness_stderr_noise(harness_id, &line) {
+            self.kept += &line;
+        }
+    }
 }
 
 pub struct HarnessStreamParser {
@@ -1434,6 +1465,17 @@ impl HarnessStreamParser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn error_text_keeps_messages_and_drops_log_lines_at_every_split() {
+        let text = "Reading additional input from stdin...\n2026-01-01T00:00:00.1Z  WARN log line\nError: no credit\nlast";
+        for cut in 0..=text.len() {
+            let mut error = ErrorText::default();
+            error.push("codex", &text[..cut]);
+            error.push("codex", &text[cut..]);
+            assert_eq!(error.finish("codex"), "Error: no credit\nlast", "{cut}");
+        }
+    }
 
     #[test]
     fn codex_stream_emits_text_tools_usage_and_session() {

@@ -1,6 +1,7 @@
 pub mod capabilities;
 pub mod git_policy;
 pub mod orchestrator;
+pub mod output;
 pub mod protocol;
 pub mod queue;
 pub mod redaction;
