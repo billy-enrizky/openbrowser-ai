@@ -6007,6 +6007,30 @@ async fn dispatch_rpc(
             Ok(res)
         }
         "project.add_source.commit" => {
+            if !payload
+                .get("confirmed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                return Err((
+                    "invalid_request".into(),
+                    "explicit confirmation is required to register a project source".into(),
+                ));
+            }
+            let default_root = {
+                let s = state.lock().await;
+                s.projects.default_root.clone()
+            };
+            let clone_plan =
+                crate::projects::clone_plan_for_source(&payload, &default_root).map_err(map_err)?;
+            if let Some((url, dest)) = clone_plan {
+                tokio::task::spawn_blocking(move || {
+                    crate::projects::clone_source_repo(&url, &dest)
+                })
+                .await
+                .map_err(|e| ("internal_error".into(), format!("clone task failed: {e}")))?
+                .map_err(map_err)?;
+            }
             let mut s = state.lock().await;
             let rec = s.projects.add_source_commit(&payload).map_err(map_err)?;
             let _ = s.emit_event("project.source.added", serde_json::to_value(&rec).unwrap());
@@ -6082,10 +6106,29 @@ async fn dispatch_rpc(
                 .map_err(map_err)
         }
         "project.pull_request" => {
-            let s = state.lock().await;
-            s.projects
-                .pull_request(project_ref(&payload), worktree_ref(&payload))
-                .map_err(map_err)
+            let cwd = {
+                let s = state.lock().await;
+                s.projects
+                    .resolve_target_cwd(project_ref(&payload), worktree_ref(&payload))
+            };
+            let cwd = match cwd {
+                Ok(cwd) => cwd,
+                Err(err) => {
+                    return Ok(
+                        json!({"available": false, "reason": crate::projects::gh_reason(err)}),
+                    )
+                }
+            };
+            let result =
+                tokio::task::spawn_blocking(move || crate::projects::fetch_pull_request(&cwd))
+                    .await
+                    .map_err(|e| {
+                        (
+                            "internal_error".into(),
+                            format!("pull request task failed: {e}"),
+                        )
+                    })?;
+            Ok(result)
         }
         "worktree.create" => {
             let mut s = state.lock().await;
@@ -6189,39 +6232,64 @@ async fn dispatch_rpc(
                         .collect()
                 })
                 .unwrap_or_default();
-            let mut s = state.lock().await;
-            // Without an id every request is a new action.
-            let key = match operation_id.as_str() {
-                "" => format!("git.{action}:{}", new_id()),
-                id => format!("git.{action}:{id}"),
+            let (key, plan) = {
+                let mut s = state.lock().await;
+                // Without an id every request is a new action.
+                let key = match operation_id.as_str() {
+                    "" => format!("git.{action}:{}", new_id()),
+                    id => format!("git.{action}:{id}"),
+                };
+                let intent = json!({
+                    "action": action,
+                    "worktree_id": wt_id,
+                    "operation_id": operation_id,
+                    "paths": paths,
+                });
+                if let Some(earlier) =
+                    s.begin_effect(&format!("git.{action}"), &key, intent.clone())?
+                {
+                    return Ok(earlier);
+                }
+                let _ = s.emit_event("git.action_requested", intent);
+                match s.projects.plan_git_write(
+                    wt_id,
+                    action,
+                    payload
+                        .get("approved")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    payload
+                        .get("force")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    active_terminal,
+                    paths,
+                    payload.get("message").and_then(Value::as_str),
+                    payload.get("title").and_then(Value::as_str),
+                    payload.get("body").and_then(Value::as_str),
+                ) {
+                    Ok(plan) => (key, plan),
+                    Err(err) => {
+                        let _ = s.emit_event(
+                            "git.action_failed",
+                            json!({"action": action, "worktree_id": wt_id, "error": err}),
+                        );
+                        return s.end_effect(&key, Err(map_err(err)));
+                    }
+                }
             };
-            let intent = json!({
-                "action": action,
-                "worktree_id": wt_id,
-                "operation_id": operation_id,
-                "paths": paths,
-            });
-            if let Some(earlier) = s.begin_effect(&format!("git.{action}"), &key, intent.clone())? {
-                return Ok(earlier);
-            }
-            let _ = s.emit_event("git.action_requested", intent);
-            let result = s.projects.execute_git_write(
-                wt_id,
-                action,
-                payload
-                    .get("approved")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                payload
-                    .get("force")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                active_terminal,
-                paths,
-                payload.get("message").and_then(Value::as_str),
-                payload.get("title").and_then(Value::as_str),
-                payload.get("body").and_then(Value::as_str),
-            );
+            let (plan, result) = tokio::task::spawn_blocking(move || {
+                let result = crate::projects::run_git_write(&plan);
+                (plan, result)
+            })
+            .await
+            .map_err(|e| {
+                (
+                    "internal_error".into(),
+                    format!("git action task failed: {e}"),
+                )
+            })?;
+            let mut s = state.lock().await;
             let (name, event) = match &result {
                 Ok(res) => ("git.action_completed", res.clone()),
                 Err(err) => (
@@ -6230,6 +6298,11 @@ async fn dispatch_rpc(
                 ),
             };
             let _ = s.emit_event(name, event);
+            let result = result.and_then(|res| {
+                s.projects
+                    .finish_git_write(&plan, &Ok(res.clone()))
+                    .map(|_| res)
+            });
             s.end_effect(&key, result.map_err(map_err))
         }
         "links.list" => {
@@ -6243,19 +6316,69 @@ async fn dispatch_rpc(
             s.projects.cache_success("links", items).map_err(map_err)
         }
         "issues.list" => {
+            let cwd = {
+                let s = state.lock().await;
+                s.projects
+                    .resolve_target_cwd(project_ref(&payload), worktree_ref(&payload))
+            };
+            let fetched = match cwd {
+                Err(err) => Err(err),
+                Ok(cwd) => tokio::task::spawn_blocking(move || crate::projects::fetch_issues(&cwd))
+                    .await
+                    .unwrap_or_else(|e| Err(format!("issues task failed: {e}"))),
+            };
             let mut s = state.lock().await;
-            Ok(s.projects
-                .refresh_issues(project_ref(&payload), worktree_ref(&payload)))
+            Ok(match fetched {
+                Ok(items) => match s.projects.cache_success("issues", items) {
+                    Ok(envelope) => envelope,
+                    Err(err) => s.projects.cache_failure("issues", err),
+                },
+                Err(err) => s.projects.cache_failure("issues", err),
+            })
         }
         "workflow_runs.list" => {
+            let cwd = {
+                let s = state.lock().await;
+                s.projects
+                    .resolve_target_cwd(project_ref(&payload), worktree_ref(&payload))
+            };
+            let fetched = match cwd {
+                Err(err) => Err(err),
+                Ok(cwd) => {
+                    tokio::task::spawn_blocking(move || crate::projects::fetch_workflow_runs(&cwd))
+                        .await
+                        .unwrap_or_else(|e| Err(format!("workflow runs task failed: {e}")))
+                }
+            };
             let mut s = state.lock().await;
-            Ok(s.projects
-                .refresh_workflow_runs(project_ref(&payload), worktree_ref(&payload)))
+            Ok(match fetched {
+                Ok(runs) => match s.projects.cache_success("workflow_runs", runs) {
+                    Ok(envelope) => envelope,
+                    Err(err) => s.projects.cache_failure("workflow_runs", err),
+                },
+                Err(err) => s.projects.cache_failure("workflow_runs", err),
+            })
         }
         "checks.list" | "git.pr.checks" => {
+            let cwd = {
+                let s = state.lock().await;
+                s.projects
+                    .resolve_target_cwd(project_ref(&payload), worktree_ref(&payload))
+            };
+            let fetched = match cwd {
+                Err(err) => Err(err),
+                Ok(cwd) => tokio::task::spawn_blocking(move || crate::projects::fetch_checks(&cwd))
+                    .await
+                    .unwrap_or_else(|e| Err(format!("checks task failed: {e}"))),
+            };
             let mut s = state.lock().await;
-            Ok(s.projects
-                .refresh_checks(project_ref(&payload), worktree_ref(&payload)))
+            Ok(match fetched {
+                Ok(checks) => match s.projects.cache_success("checks", checks) {
+                    Ok(envelope) => envelope,
+                    Err(err) => s.projects.cache_failure("checks", err),
+                },
+                Err(err) => s.projects.cache_failure("checks", err),
+            })
         }
         "ports.list" => {
             let s = state.lock().await;

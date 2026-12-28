@@ -103,6 +103,141 @@ pub struct LinksCaches {
     pub checks: BoundedLinksCache,
 }
 
+/// What a guarded Git write needs to run outside the project manager lock.
+#[derive(Debug, Clone)]
+pub struct GitWritePlan {
+    pub pid: String,
+    pub idx: usize,
+    pub worktree_id: String,
+    pub wt_path: PathBuf,
+    pub branch: String,
+    pub action: String,
+    pub paths: Vec<String>,
+    pub commit_message: Option<String>,
+    pub pr_title: Option<String>,
+    pub pr_body: Option<String>,
+}
+
+/// Runs a guarded Git write without the project manager. Safe inside spawn_blocking.
+pub fn run_git_write(plan: &GitWritePlan) -> Result<Value, String> {
+    let wt_path = plan.wt_path.as_path();
+    let worktree_id = plan.worktree_id.as_str();
+    match plan.action.as_str() {
+        "stage" => {
+            if plan.paths.is_empty() {
+                return Err("paths are required for git.stage".into());
+            }
+            let mut args: Vec<String> = vec!["add".into(), "--".into()];
+            args.extend(plan.paths.iter().cloned());
+            args.extend(secret_exclude_pathspecs());
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            git_write_cmd(wt_path, &refs)?;
+            let staged_paths = git_names(wt_path, &STAGED_NAMES)?;
+            let secret_staged: Vec<String> = staged_paths
+                .iter()
+                .filter(|p| is_secret_filename(p))
+                .cloned()
+                .collect();
+            if !secret_staged.is_empty() {
+                let mut reset_args: Vec<String> = vec!["reset".into(), "-q".into(), "--".into()];
+                reset_args.extend(secret_staged.iter().cloned());
+                let refs: Vec<&str> = reset_args.iter().map(String::as_str).collect();
+                let _ = git_write_cmd(wt_path, &refs);
+                return Err(format!(
+                    "stage_secret_file: refusing to stage secret file '{}'",
+                    secret_staged[0]
+                ));
+            }
+            Ok(json!({
+                "action": "stage",
+                "worktree_id": worktree_id,
+                "staged": plan.paths,
+                "staged_files": staged_paths,
+                "state": "staging",
+            }))
+        }
+        "commit" => {
+            let msg = plan
+                .commit_message
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "commit_message is required".to_string())?;
+            let staged = git_names(wt_path, &STAGED_NAMES)?;
+            if let Some(secret) = staged.iter().find(|name| is_secret_filename(name)) {
+                return Err(format!(
+                    "stage_secret_file: refusing to commit secret file '{secret}'"
+                ));
+            }
+            let out = git_write_cmd(wt_path, &["commit", "-m", msg])?;
+            let head = git_cmd(wt_path, &["rev-parse", "HEAD"])
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            Ok(json!({
+                "action": "commit",
+                "worktree_id": worktree_id,
+                "commit": head,
+                "output": out.trim().chars().take(4000).collect::<String>(),
+                "state": "committed",
+            }))
+        }
+        "push" => {
+            let out = git_write_cmd_bounded(
+                wt_path,
+                &["push", "-u", "origin", &plan.branch],
+                GIT_PUSH_TIMEOUT,
+            )?;
+            Ok(json!({
+                "action": "push",
+                "worktree_id": worktree_id,
+                "branch": plan.branch,
+                "pushed": true,
+                "output": out.trim().chars().take(4000).collect::<String>(),
+                "state": "pushed",
+            }))
+        }
+        "pr_create" => {
+            let title = plan
+                .pr_title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "pr title is required".to_string())?;
+            let body = plan.pr_body.as_deref().map(str::trim).unwrap_or("");
+            let out = run_gh(wt_path, &["pr", "create", "--title", title, "--body", body])
+                .map_err(|err| format!("pr_create_failed: {}", gh_reason(err)))?;
+            let url = out
+                .lines()
+                .rev()
+                .map(str::trim)
+                .find(|line| line.starts_with("http"))
+                .map(str::to_string)
+                .or_else(|| {
+                    run_gh(wt_path, &["pr", "view", "--json", "url"])
+                        .ok()
+                        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                        .and_then(|value| {
+                            value.get("url").and_then(Value::as_str).map(str::to_string)
+                        })
+                })
+                .ok_or_else(|| {
+                    "pr_create_failed: GitHub CLI did not return a pull request URL".to_string()
+                })?;
+            Ok(json!({
+                "action": "pr_create",
+                "worktree_id": worktree_id,
+                "branch": plan.branch,
+                "title": title,
+                "url": url,
+                "pr_url": url,
+                "pushed_verified": true,
+                "state": "pr_created",
+            }))
+        }
+        _ => Err(format!("unsupported git action: {}", plan.action)),
+    }
+}
+
 pub struct ProjectManager {
     pub default_root: PathBuf,
     projects_path: PathBuf,
@@ -267,10 +402,27 @@ fn git_read(cwd: &Path, args: &[&str], autocrlf: Option<&str>) -> Result<Vec<u8>
     Ok(out.stdout)
 }
 
+/// Limit for local git writes (stage, commit, init) and short network commands.
+const GIT_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// Limit for a push, which can carry large data to a slow origin.
+const GIT_PUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+/// Limit for a clone before the project is registered.
+const GIT_CLONE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+/// Limit for a GitHub CLI call.
+const GH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Write git invocation. Disables repository hooks while keeping the user's local identity and
 /// credential helper configuration available for commit, push, and worktree operations.
 fn git_write_cmd(cwd: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git")
+    git_write_cmd_bounded(cwd, args, GIT_WRITE_TIMEOUT)
+}
+
+fn git_write_cmd_bounded(
+    cwd: &Path,
+    args: &[&str],
+    timeout: std::time::Duration,
+) -> Result<String, String> {
+    let child = Command::new("git")
         .args(GIT_SAFE_GLOBAL_ARGS)
         .args(args)
         .current_dir(cwd)
@@ -278,15 +430,19 @@ fn git_write_cmd(cwd: &Path, args: &[&str]) -> Result<String, String> {
         .env("GIT_ASKPASS", askpass_false_path())
         .env("GIT_PAGER", "cat")
         .env("LC_ALL", "C")
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| format!("git failed: {e}"))?;
+    let out = wait_output_bounded(child, timeout)?;
     if !out.status.success() {
         return Err(git_failure(args, &out));
     }
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
-fn gh_reason(err: String) -> String {
+pub(crate) fn gh_reason(err: String) -> String {
     let trimmed = err.trim();
     if trimmed.starts_with("gh_unavailable:") {
         "GitHub CLI is not installed".to_string()
@@ -298,15 +454,18 @@ fn gh_reason(err: String) -> String {
 }
 
 /// Runs the GitHub CLI with prompts disabled. Never passes or logs provider tokens.
-fn run_gh(cwd: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("gh")
+pub(crate) fn run_gh(cwd: &Path, args: &[&str]) -> Result<String, String> {
+    let child = Command::new("gh")
         .args(args)
         .current_dir(cwd)
         .env("GH_PROMPT_DISABLED", "1")
         .env("NO_COLOR", "1")
         .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 "gh_unavailable: GitHub CLI is not installed".to_string()
@@ -314,6 +473,13 @@ fn run_gh(cwd: &Path, args: &[&str]) -> Result<String, String> {
                 format!("gh_unavailable: {e}")
             }
         })?;
+    let out = wait_output_bounded(child, GH_TIMEOUT).map_err(|err| {
+        if err.contains("timed out") {
+            "gh_unavailable: GitHub CLI timed out".to_string()
+        } else {
+            format!("gh_unavailable: {err}")
+        }
+    })?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(if stderr.is_empty() {
@@ -470,6 +636,112 @@ fn checks_from_rollup(pull_request: &Value) -> Vec<Value> {
         }));
     }
     checks
+}
+
+/// Real PR inspection through the GitHub CLI at a resolved folder. Safe inside
+/// spawn_blocking because it does not touch the project manager.
+pub fn fetch_pull_request(cwd: &Path) -> Value {
+    match run_gh(
+        cwd,
+        &[
+            "pr",
+            "view",
+            "--json",
+            "number,title,state,url,headRefName,baseRefName,reviewDecision,statusCheckRollup",
+        ],
+    ) {
+        Ok(out) => match serde_json::from_str::<Value>(&out) {
+            Ok(parsed) => json!({"available": true, "pull_request": parsed}),
+            Err(_) => json!({
+                "available": false,
+                "reason": "GitHub CLI returned invalid JSON",
+            }),
+        },
+        Err(err) => json!({"available": false, "reason": gh_reason(err)}),
+    }
+}
+
+/// Structured PR checks from the GitHub CLI at a resolved folder.
+pub fn fetch_checks(cwd: &Path) -> Result<Vec<Value>, String> {
+    match run_gh(cwd, &["pr", "view", "--json", "statusCheckRollup"]) {
+        Ok(out) => match serde_json::from_str::<Value>(&out) {
+            Ok(pull_request) => Ok(checks_from_rollup(&pull_request)),
+            Err(_) => Err("GitHub CLI returned invalid JSON".to_string()),
+        },
+        Err(err) => Err(gh_reason(err)),
+    }
+}
+
+/// Linked issues from the GitHub CLI at a resolved folder.
+pub fn fetch_issues(cwd: &Path) -> Result<Vec<Value>, String> {
+    let out = run_gh(
+        cwd,
+        &[
+            "issue",
+            "list",
+            "--json",
+            "number,title,state,url,labels",
+            "--limit",
+            "50",
+        ],
+    )
+    .map_err(gh_reason)?;
+    let parsed: Value =
+        serde_json::from_str(&out).map_err(|_| "GitHub CLI returned invalid JSON".to_string())?;
+    Ok(parsed
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .take(MAX_LINKS_ITEMS)
+        .map(|issue| {
+            json!({
+                "id": format!("issue-{}", issue.get("number").and_then(Value::as_u64).unwrap_or(0)),
+                "kind": "issue",
+                "number": issue.get("number"),
+                "title": issue.get("title").and_then(Value::as_str).unwrap_or(""),
+                "state": issue.get("state").and_then(Value::as_str).unwrap_or(""),
+                "url": issue.get("url").and_then(Value::as_str).unwrap_or(""),
+                "labels": issue.get("labels").cloned().unwrap_or(json!([])),
+            })
+        })
+        .collect())
+}
+
+/// Workflow runs from the GitHub CLI at a resolved folder.
+pub fn fetch_workflow_runs(cwd: &Path) -> Result<Vec<Value>, String> {
+    let out = run_gh(
+        cwd,
+        &[
+            "run",
+            "list",
+            "--json",
+            "databaseId,name,status,conclusion,headBranch,url,createdAt",
+            "--limit",
+            "20",
+        ],
+    )
+    .map_err(gh_reason)?;
+    let parsed: Value =
+        serde_json::from_str(&out).map_err(|_| "GitHub CLI returned invalid JSON".to_string())?;
+    Ok(parsed
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .take(MAX_LINKS_ITEMS)
+        .map(|run| {
+            json!({
+                "id": run.get("databaseId").and_then(Value::as_u64).unwrap_or(0).to_string(),
+                "name": run.get("name").and_then(Value::as_str).unwrap_or(""),
+                "status": run.get("status").and_then(Value::as_str).unwrap_or(""),
+                "conclusion": run.get("conclusion").and_then(Value::as_str).unwrap_or(""),
+                "branch": run.get("headBranch").and_then(Value::as_str).unwrap_or(""),
+                "url": run.get("url").and_then(Value::as_str).unwrap_or(""),
+                "created_at": run.get("createdAt").and_then(Value::as_str).unwrap_or(""),
+            })
+        })
+        .collect())
 }
 
 fn cache_items_key(kind: &str) -> &'static str {
@@ -811,7 +1083,7 @@ impl ProjectManager {
         None
     }
 
-    fn resolve_target_cwd(
+    pub(crate) fn resolve_target_cwd(
         &self,
         project_id: Option<&str>,
         worktree_id: Option<&str>,
@@ -1077,6 +1349,93 @@ fn default_projects_base(default_root: &Path) -> PathBuf {
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_else(|| default_root.to_path_buf())
+}
+
+/// The clone URL a git source uses. Keeps the owner/repo shorthand for GitHub.
+fn clone_url_for(kind: &str, effective_target: &str) -> Result<String, String> {
+    if kind == "github_repo"
+        && !effective_target.starts_with("https://")
+        && !effective_target.starts_with("git@")
+    {
+        if !effective_target.contains('/')
+            || effective_target.contains(' ')
+            || effective_target.contains("..")
+        {
+            return Err("github_repo must be in owner/repo format".into());
+        }
+        Ok(format!("https://github.com/{effective_target}.git"))
+    } else {
+        if !effective_target.starts_with("https://") && !effective_target.starts_with("git@") {
+            return Err("git_url must start with https:// or git@".into());
+        }
+        Ok(effective_target.to_string())
+    }
+}
+
+/// The URL and folder a git source clones into. Returns None for local sources.
+/// Runs without the project manager so the clone can happen off the broker lock.
+pub(crate) fn clone_plan_for_source(
+    payload: &Value,
+    default_root: &Path,
+) -> Result<Option<(String, PathBuf)>, String> {
+    let raw_kind = payload
+        .get("source_kind")
+        .and_then(Value::as_str)
+        .unwrap_or("local_folder");
+    let target = payload
+        .get("target")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let name_hint = payload
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let effective_target = if target.is_empty() { name_hint } else { target };
+    if effective_target.is_empty() {
+        return Ok(None);
+    }
+    let kind = normalize_source_kind(raw_kind, effective_target);
+    if kind != "git_url" && kind != "github_repo" {
+        return Ok(None);
+    }
+    let url = clone_url_for(kind, effective_target)?;
+    let repo_name =
+        repo_folder_name_from_url(&url).ok_or_else(|| "invalid repository URL".to_string())?;
+    let dest = default_projects_base(default_root).join(repo_name);
+    Ok(Some((url, dest)))
+}
+
+/// Clones a repository when its folder is missing. Runs without the project manager
+/// so the broker can call it in spawn_blocking.
+pub(crate) fn clone_source_repo(url: &str, dest: &Path) -> Result<(), String> {
+    if dest.exists() {
+        return Ok(());
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("could not create parent directory: {e}"))?;
+    }
+    let child = Command::new("git")
+        .args(GIT_SAFE_GLOBAL_ARGS)
+        .args(["clone", "--", url, &dest.to_string_lossy()])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ASKPASS", askpass_false_path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("git clone failed: {e}"))?;
+    let out = wait_output_bounded(child, GIT_CLONE_TIMEOUT)
+        .map_err(|e| format!("git clone failed: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git clone failed: {}",
+            git_failure(&["clone"], &out)
+        ));
+    }
+    Ok(())
 }
 
 fn validate_no_traversal(path: &Path) -> Result<(), String> {
@@ -1649,46 +2008,14 @@ impl ProjectManager {
                 c
             }
             "git_url" | "github_repo" => {
-                let clone_url = if kind == "github_repo"
-                    && !effective_target.starts_with("https://")
-                    && !effective_target.starts_with("git@")
-                {
-                    if !effective_target.contains('/')
-                        || effective_target.contains(' ')
-                        || effective_target.contains("..")
-                    {
-                        return Err("github_repo must be in owner/repo format".into());
-                    }
-                    format!("https://github.com/{effective_target}.git")
-                } else {
-                    if !effective_target.starts_with("https://")
-                        && !effective_target.starts_with("git@")
-                    {
-                        return Err("git_url must start with https:// or git@".into());
-                    }
-                    effective_target.to_string()
-                };
+                let clone_url = clone_url_for(kind, effective_target)?;
                 let repo_name = repo_folder_name_from_url(&clone_url)
                     .ok_or_else(|| "invalid repository URL".to_string())?;
                 let dest = default_projects_base(&self.default_root).join(&repo_name);
                 if !dest.exists() {
-                    if let Some(parent) = dest.parent() {
-                        fs::create_dir_all(parent)
-                            .map_err(|e| format!("could not create parent directory: {e}"))?;
-                    }
-                    let out = Command::new("git")
-                        .args(GIT_SAFE_GLOBAL_ARGS)
-                        .args(["clone", "--", &clone_url, &dest.to_string_lossy()])
-                        .env("GIT_TERMINAL_PROMPT", "0")
-                        .env("GIT_ASKPASS", askpass_false_path())
-                        .output()
-                        .map_err(|e| format!("git clone failed: {e}"))?;
-                    if !out.status.success() {
-                        return Err(format!(
-                            "git clone failed: {}",
-                            git_failure(&["clone"], &out)
-                        ));
-                    }
+                    return Err(
+                        "git clone did not create the repository folder before registration".into(),
+                    );
                 }
                 dest.real_path()
                     .map_err(|e| format!("could not resolve cloned directory: {e}"))?
@@ -2339,6 +2666,7 @@ impl ProjectManager {
     }
 
     /// EX30: Guarded Git write action (stage / commit / push / pr_create) on an owned worktree.
+    /// Kept for direct callers; the broker plans, runs and finishes the write around its lock.
     #[allow(clippy::too_many_arguments)]
     pub fn execute_git_write(
         &mut self,
@@ -2352,6 +2680,37 @@ impl ProjectManager {
         pr_title: Option<&str>,
         pr_body: Option<&str>,
     ) -> Result<Value, String> {
+        let plan = self.plan_git_write(
+            worktree_id,
+            action,
+            explicit_approval,
+            force,
+            active_terminal,
+            paths,
+            commit_message,
+            pr_title,
+            pr_body,
+        )?;
+        let result = run_git_write(&plan);
+        self.finish_git_write(&plan, &result)?;
+        result
+    }
+
+    /// Checks the Git write guard against the stored worktrees and returns what the
+    /// blocking part needs. Runs under the broker lock; the write itself does not.
+    #[allow(clippy::too_many_arguments)]
+    pub fn plan_git_write(
+        &self,
+        worktree_id: &str,
+        action: &str,
+        explicit_approval: bool,
+        force: bool,
+        active_terminal: bool,
+        paths: Vec<String>,
+        commit_message: Option<&str>,
+        pr_title: Option<&str>,
+        pr_body: Option<&str>,
+    ) -> Result<GitWritePlan, String> {
         let mut located: Option<(String, usize, WorktreeRecord)> = None;
         for (pid, proj) in &self.projects {
             if let Some((idx, wt)) = proj
@@ -2376,290 +2735,60 @@ impl ProjectManager {
             paths: paths.clone(),
             push_succeeded: wt.pushed,
         })?;
-        let wt_path = PathBuf::from(&wt.path);
-        match action {
-            "stage" => {
-                if paths.is_empty() {
-                    return Err("paths are required for git.stage".into());
-                }
-                let mut args: Vec<String> = vec!["add".into(), "--".into()];
-                args.extend(paths.iter().cloned());
-                args.extend(secret_exclude_pathspecs());
-                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-                git_write_cmd(&wt_path, &refs)?;
-                let staged_paths = git_names(&wt_path, &STAGED_NAMES)?;
-                let secret_staged: Vec<String> = staged_paths
-                    .iter()
-                    .filter(|p| is_secret_filename(p))
-                    .cloned()
-                    .collect();
-                if !secret_staged.is_empty() {
-                    let mut reset_args: Vec<String> =
-                        vec!["reset".into(), "-q".into(), "--".into()];
-                    reset_args.extend(secret_staged.iter().cloned());
-                    let refs: Vec<&str> = reset_args.iter().map(String::as_str).collect();
-                    let _ = git_write_cmd(&wt_path, &refs);
-                    return Err(format!(
-                        "stage_secret_file: refusing to stage secret file '{}'",
-                        secret_staged[0]
-                    ));
-                }
-                Ok(json!({
-                    "action": "stage",
-                    "worktree_id": worktree_id,
-                    "staged": paths,
-                    "staged_files": staged_paths,
-                    "state": "staging",
-                }))
-            }
+        Ok(GitWritePlan {
+            pid,
+            idx,
+            worktree_id: worktree_id.to_string(),
+            wt_path: PathBuf::from(&wt.path),
+            branch: wt.branch,
+            action: action.to_string(),
+            paths,
+            commit_message: commit_message.map(str::to_string),
+            pr_title: pr_title.map(str::to_string),
+            pr_body: pr_body.map(str::to_string),
+        })
+    }
+
+    /// Stores the pushed flag and pull request URL a finished write changes. Runs under
+    /// the broker lock after the blocking part returned.
+    pub fn finish_git_write(
+        &mut self,
+        plan: &GitWritePlan,
+        result: &Result<Value, String>,
+    ) -> Result<(), String> {
+        let Ok(value) = result else {
+            return Ok(());
+        };
+        match plan.action.as_str() {
             "commit" => {
-                let msg = commit_message
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| "commit_message is required".to_string())?;
-                let staged = git_names(&wt_path, &STAGED_NAMES)?;
-                if let Some(secret) = staged.iter().find(|name| is_secret_filename(name)) {
-                    return Err(format!(
-                        "stage_secret_file: refusing to commit secret file '{secret}'"
-                    ));
-                }
-                let out = git_write_cmd(&wt_path, &["commit", "-m", msg])?;
-                let head = git_cmd(&wt_path, &["rev-parse", "HEAD"])
-                    .map(|s| s.trim().to_string())
-                    .unwrap_or_default();
-                if let Some(proj) = self.projects.get_mut(&pid) {
-                    if let Some(w) = proj.worktrees.get_mut(idx) {
+                if let Some(proj) = self.projects.get_mut(&plan.pid) {
+                    if let Some(w) = proj.worktrees.get_mut(plan.idx) {
                         w.pushed = false;
                     }
                 }
                 self.save_projects()?;
-                Ok(json!({
-                    "action": "commit",
-                    "worktree_id": worktree_id,
-                    "commit": head,
-                    "output": out.trim().chars().take(4000).collect::<String>(),
-                    "state": "committed",
-                }))
             }
             "push" => {
-                let out = git_write_cmd(&wt_path, &["push", "-u", "origin", &wt.branch])?;
-                if let Some(proj) = self.projects.get_mut(&pid) {
-                    if let Some(w) = proj.worktrees.get_mut(idx) {
+                if let Some(proj) = self.projects.get_mut(&plan.pid) {
+                    if let Some(w) = proj.worktrees.get_mut(plan.idx) {
                         w.pushed = true;
                     }
                 }
                 self.save_projects()?;
-                Ok(json!({
-                    "action": "push",
-                    "worktree_id": worktree_id,
-                    "branch": wt.branch,
-                    "pushed": true,
-                    "output": out.trim().chars().take(4000).collect::<String>(),
-                    "state": "pushed",
-                }))
             }
             "pr_create" => {
-                let title = pr_title
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| "pr title is required".to_string())?;
-                let body = pr_body.map(str::trim).unwrap_or("");
-                let out = run_gh(
-                    &wt_path,
-                    &["pr", "create", "--title", title, "--body", body],
-                )
-                .map_err(|err| format!("pr_create_failed: {}", gh_reason(err)))?;
-                let url = out
-                    .lines()
-                    .rev()
-                    .map(str::trim)
-                    .find(|line| line.starts_with("http"))
-                    .map(str::to_string)
-                    .or_else(|| {
-                        run_gh(&wt_path, &["pr", "view", "--json", "url"])
-                            .ok()
-                            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-                            .and_then(|value| {
-                                value.get("url").and_then(Value::as_str).map(str::to_string)
-                            })
-                    })
-                    .ok_or_else(|| {
-                        "pr_create_failed: GitHub CLI did not return a pull request URL".to_string()
-                    })?;
-                if let Some(proj) = self.projects.get_mut(&pid) {
-                    if let Some(w) = proj.worktrees.get_mut(idx) {
-                        w.pr_url = Some(url.clone());
+                if let Some(url) = value.get("url").and_then(Value::as_str) {
+                    if let Some(proj) = self.projects.get_mut(&plan.pid) {
+                        if let Some(w) = proj.worktrees.get_mut(plan.idx) {
+                            w.pr_url = Some(url.to_string());
+                        }
                     }
+                    self.save_projects()?;
                 }
-                self.save_projects()?;
-                Ok(json!({
-                    "action": "pr_create",
-                    "worktree_id": worktree_id,
-                    "branch": wt.branch,
-                    "title": title,
-                    "url": url,
-                    "pr_url": url,
-                    "pushed_verified": true,
-                    "state": "pr_created",
-                }))
             }
-            _ => Err(format!("unsupported git action: {action}")),
+            _ => {}
         }
-    }
-
-    /// Real PR inspection through the GitHub CLI at the selected worktree or project root.
-    pub fn pull_request(
-        &self,
-        project_id: Option<&str>,
-        worktree_id: Option<&str>,
-    ) -> Result<Value, String> {
-        let cwd = self.resolve_target_cwd(project_id, worktree_id)?;
-        match run_gh(
-            &cwd,
-            &[
-                "pr",
-                "view",
-                "--json",
-                "number,title,state,url,headRefName,baseRefName,reviewDecision,statusCheckRollup",
-            ],
-        ) {
-            Ok(out) => match serde_json::from_str::<Value>(&out) {
-                Ok(parsed) => Ok(json!({"available": true, "pull_request": parsed})),
-                Err(_) => Ok(json!({
-                    "available": false,
-                    "reason": "GitHub CLI returned invalid JSON",
-                })),
-            },
-            Err(err) => Ok(json!({"available": false, "reason": gh_reason(err)})),
-        }
-    }
-
-    /// EX31: Structured PR checks with a bounded cache that preserves last good data on failure.
-    pub fn refresh_checks(&mut self, project_id: Option<&str>, worktree_id: Option<&str>) -> Value {
-        let cwd = match self.resolve_target_cwd(project_id, worktree_id) {
-            Ok(cwd) => cwd,
-            Err(err) => return self.cache_failure("checks", err),
-        };
-        match run_gh(&cwd, &["pr", "view", "--json", "statusCheckRollup"]) {
-            Ok(out) => match serde_json::from_str::<Value>(&out) {
-                Ok(pull_request) => {
-                    let checks = checks_from_rollup(&pull_request);
-                    match self.cache_success("checks", checks) {
-                        Ok(envelope) => envelope,
-                        Err(err) => self.cache_failure("checks", err),
-                    }
-                }
-                Err(_) => {
-                    self.cache_failure("checks", "GitHub CLI returned invalid JSON".to_string())
-                }
-            },
-            Err(err) => self.cache_failure("checks", gh_reason(err)),
-        }
-    }
-
-    /// EX31: Linked issues via `gh issue list`, bounded and cached.
-    pub fn refresh_issues(&mut self, project_id: Option<&str>, worktree_id: Option<&str>) -> Value {
-        let cwd = match self.resolve_target_cwd(project_id, worktree_id) {
-            Ok(cwd) => cwd,
-            Err(err) => return self.cache_failure("issues", err),
-        };
-        match run_gh(
-            &cwd,
-            &[
-                "issue",
-                "list",
-                "--json",
-                "number,title,state,url,labels",
-                "--limit",
-                "50",
-            ],
-        ) {
-            Ok(out) => match serde_json::from_str::<Value>(&out) {
-                Ok(parsed) => {
-                    let items: Vec<Value> = parsed
-                        .as_array()
-                        .cloned()
-                        .unwrap_or_default()
-                        .into_iter()
-                        .take(MAX_LINKS_ITEMS)
-                        .map(|issue| {
-                            json!({
-                                "id": format!("issue-{}", issue.get("number").and_then(Value::as_u64).unwrap_or(0)),
-                                "kind": "issue",
-                                "number": issue.get("number"),
-                                "title": issue.get("title").and_then(Value::as_str).unwrap_or(""),
-                                "state": issue.get("state").and_then(Value::as_str).unwrap_or(""),
-                                "url": issue.get("url").and_then(Value::as_str).unwrap_or(""),
-                                "labels": issue.get("labels").cloned().unwrap_or(json!([])),
-                            })
-                        })
-                        .collect();
-                    match self.cache_success("issues", items) {
-                        Ok(envelope) => envelope,
-                        Err(err) => self.cache_failure("issues", err),
-                    }
-                }
-                Err(_) => {
-                    self.cache_failure("issues", "GitHub CLI returned invalid JSON".to_string())
-                }
-            },
-            Err(err) => self.cache_failure("issues", gh_reason(err)),
-        }
-    }
-
-    /// EX31: Workflow runs via `gh run list`, bounded and cached.
-    pub fn refresh_workflow_runs(
-        &mut self,
-        project_id: Option<&str>,
-        worktree_id: Option<&str>,
-    ) -> Value {
-        let cwd = match self.resolve_target_cwd(project_id, worktree_id) {
-            Ok(cwd) => cwd,
-            Err(err) => return self.cache_failure("workflow_runs", err),
-        };
-        match run_gh(
-            &cwd,
-            &[
-                "run",
-                "list",
-                "--json",
-                "databaseId,name,status,conclusion,headBranch,url,createdAt",
-                "--limit",
-                "20",
-            ],
-        ) {
-            Ok(out) => match serde_json::from_str::<Value>(&out) {
-                Ok(parsed) => {
-                    let runs: Vec<Value> = parsed
-                        .as_array()
-                        .cloned()
-                        .unwrap_or_default()
-                        .into_iter()
-                        .take(MAX_LINKS_ITEMS)
-                        .map(|run| {
-                            json!({
-                                "id": run.get("databaseId").and_then(Value::as_u64).unwrap_or(0).to_string(),
-                                "name": run.get("name").and_then(Value::as_str).unwrap_or(""),
-                                "status": run.get("status").and_then(Value::as_str).unwrap_or(""),
-                                "conclusion": run.get("conclusion").and_then(Value::as_str).unwrap_or(""),
-                                "branch": run.get("headBranch").and_then(Value::as_str).unwrap_or(""),
-                                "url": run.get("url").and_then(Value::as_str).unwrap_or(""),
-                                "created_at": run.get("createdAt").and_then(Value::as_str).unwrap_or(""),
-                            })
-                        })
-                        .collect();
-                    match self.cache_success("workflow_runs", runs) {
-                        Ok(envelope) => envelope,
-                        Err(err) => self.cache_failure("workflow_runs", err),
-                    }
-                }
-                Err(_) => self.cache_failure(
-                    "workflow_runs",
-                    "GitHub CLI returned invalid JSON".to_string(),
-                ),
-            },
-            Err(err) => self.cache_failure("workflow_runs", gh_reason(err)),
-        }
+        Ok(())
     }
 
     pub fn cache_success(&mut self, kind: &str, items: Vec<Value>) -> Result<Value, String> {

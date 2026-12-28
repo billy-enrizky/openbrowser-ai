@@ -1267,3 +1267,206 @@ async fn a_hidden_key_is_never_saved_over_and_a_folder_keeps_its_name() {
         }
     }
 }
+
+#[cfg(unix)]
+fn write_shell_program(dir: &Path, name: &str, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    fs::write(&path, body).unwrap();
+    let mut perms = fs::metadata(&path).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&path, perms).unwrap();
+}
+
+#[cfg(unix)]
+fn real_program(name: &str) -> String {
+    let out = std::process::Command::new("sh")
+        .args(["-c", &format!("command -v {name}")])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "test needs {name} on PATH");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[cfg(unix)]
+async fn start_broker_with_path_and_env(
+    home: &Path,
+    path_prefix: &Path,
+    extra_env: &[(&str, &str)],
+) -> SpawnedBroker {
+    let dir = TempDir::new().unwrap();
+    let data = dir.path().join("data");
+    let port = free_port();
+    let ready_file = dir.path().join("ready");
+    let secret_file = dir.path().join("secret");
+    let secret = "test-pairing-secret-0123456789abcdef".to_string();
+    fs::write(&secret_file, format!("{secret}\n")).unwrap();
+    let mut child = spawn_broker_child(
+        home,
+        &data,
+        port,
+        &secret_file,
+        &ready_file,
+        Some(path_prefix),
+        None,
+        None,
+        extra_env,
+    );
+    let (host_id, _) = wait_for_ready(&mut child, &ready_file).await;
+    SpawnedBroker {
+        child,
+        port,
+        secret,
+        host_id,
+        home: home.to_path_buf(),
+        secret_file,
+        ready_file,
+        tls_cert: None,
+        tls_key: None,
+        tls_pin: None,
+        data,
+        _dir: dir,
+    }
+}
+
+#[cfg(unix)]
+async fn thread_list_within_a_second(probe: &mut Ws, during: &str) {
+    let started = std::time::Instant::now();
+    let listed = rpc(probe, "thread.list", json!({})).await;
+    let elapsed = started.elapsed();
+    assert_eq!(listed["type"], "thread.list.ok", "{listed}");
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "thread.list waited {elapsed:?} while {during} was running"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn slow_clone_push_and_github_calls_do_not_block_the_broker() {
+    let fake_home = TempDir::new().unwrap();
+    let bin = TempDir::new().unwrap();
+    let real_git = real_program("git");
+    write_shell_program(
+        bin.path(),
+        "git",
+        &format!(
+            "#!/bin/sh\n\nsub=\"\"\nskip=\"\"\nfor a in \"$@\"; do\n  if [ -n \"$skip\" ]; then skip=\"\"; continue; fi\n  if [ \"$a\" = \"-c\" ]; then skip=1; continue; fi\n  case \"$a\" in -*) continue ;; esac\n  sub=\"$a\"\n  break\ndone\nif [ \"$sub\" = \"clone\" ]; then\n  sleep 3\n  dest=\"\"\n  for a in \"$@\"; do dest=\"$a\"; done\n  mkdir -p \"$dest\"\n  exit 0\nfi\nif [ \"$sub\" = \"push\" ]; then\n  sleep 3\n  exit 0\nfi\nexec {real_git} \"$@\"\n"
+        ),
+    );
+    write_shell_program(
+        bin.path(),
+        "gh",
+        "#!/bin/sh\n\nsleep 3\nif [ \"$2\" = \"view\" ]; then\n  printf '{\"statusCheckRollup\":[]}'\n  exit 0\nfi\nif [ \"$2\" = \"create\" ]; then\n  printf 'https://github.com/example/repo/pull/3\\n'\n  exit 0\nfi\nprintf '[]'\n",
+    );
+
+    let broker = start_broker_with_path_and_env(
+        fake_home.path(),
+        bin.path(),
+        &[("HOME", fake_home.path().to_str().unwrap())],
+    )
+    .await;
+    let mut ws = pair(&broker).await;
+    let mut probe = pair(&broker).await;
+
+    let repo = fake_home.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let run_git = |args: &[&str]| {
+        let out = std::process::Command::new(&real_git)
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run_git(&["init", "-q", "-b", "main"]);
+    run_git(&["config", "user.email", "test@openbrowser.invalid"]);
+    run_git(&["config", "user.name", "OpenBrowser Test"]);
+    fs::write(repo.join("README.md"), "slow broker fixture\n").unwrap();
+    run_git(&["add", "README.md"]);
+    run_git(&["commit", "-q", "-m", "seed"]);
+
+    let added = rpc(
+        &mut ws,
+        "project.add_source.commit",
+        json!({
+            "source_kind": "local_folder",
+            "target": repo.to_string_lossy(),
+            "name": "slow-repo",
+            "confirmed": true,
+        }),
+    )
+    .await;
+    assert_eq!(added["type"], "project.add_source.commit.ok", "{added}");
+    let project_id = added["payload"]["project"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let created = rpc(
+        &mut ws,
+        "worktree.create",
+        json!({
+            "project_id": project_id,
+            "name": "slow-wt",
+            "branch": "agent/slow-wt",
+            "base": "HEAD",
+        }),
+    )
+    .await;
+    assert_eq!(created["type"], "worktree.create.ok", "{created}");
+    let wt_id = created["payload"]["worktree"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // A slow gh call must not hold up other connections.
+    let (issues, ()) = tokio::join!(
+        rpc(&mut ws, "issues.list", json!({"project_id": project_id})),
+        async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            thread_list_within_a_second(&mut probe, "issues.list").await;
+        }
+    );
+    assert_eq!(issues["type"], "issues.list.ok", "{issues}");
+
+    // A slow push must not hold up other connections either.
+    let (pushed, ()) = tokio::join!(
+        rpc(
+            &mut ws,
+            "git.push",
+            json!({"worktree_id": wt_id, "approved": true, "operation_id": "op-slow-push-1"}),
+        ),
+        async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            thread_list_within_a_second(&mut probe, "git.push").await;
+        }
+    );
+    assert_eq!(pushed["type"], "git.push.ok", "{pushed}");
+
+    // A slow clone must not hold up other connections while it runs.
+    let (cloned, ()) = tokio::join!(
+        rpc(
+            &mut ws,
+            "project.add_source.commit",
+            json!({
+                "source_kind": "github_repo",
+                "target": "example/slow-clone",
+                "confirmed": true,
+            }),
+        ),
+        async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            thread_list_within_a_second(&mut probe, "project.add_source.commit clone").await;
+        }
+    );
+    assert_eq!(cloned["type"], "project.add_source.commit.ok", "{cloned}");
+    assert_eq!(
+        cloned["payload"]["project"]["name"], "slow-clone",
+        "{cloned}"
+    );
+}
