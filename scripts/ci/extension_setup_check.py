@@ -214,9 +214,7 @@ async def check(args: argparse.Namespace, work: Path, results: dict) -> None:
             "Boolean(document.querySelector('[data-testid=setup-copy-line], [data-testid=setup-download]'))"
         )
         results["install_step_names_the_installer"] = bool(names_installer)
-        steps_shown = await page.run(
-            "document.querySelectorAll('[data-testid=setup-install-steps] li').length === 3"
-        )
+        steps_shown = await page.run("document.querySelectorAll('[data-testid=setup-install-steps] li').length === 3")
         results["install_step_lists_steps"] = bool(steps_shown)
 
         # The host takes its place the way an installer puts it: then the page continues alone.
