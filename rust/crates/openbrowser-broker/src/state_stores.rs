@@ -714,7 +714,7 @@ impl SettingsAndMcpStore {
             .and_then(Value::as_str)
             .ok_or_else(|| "next_sha256 is required".to_string())?;
 
-        let (_, existing, _) = self
+        let (target, existing, _) = self
             .read_mcp_json(harness_id, relative_path)
             .map_err(|err| self.sanitize_mcp_error(err))?;
         let updates = mcp_object_field(payload, "servers")?;
@@ -740,15 +740,26 @@ impl SettingsAndMcpStore {
 
         if preview.changed {
             let text = if relative_path.ends_with(".toml") {
-                let toml_val: toml::Value = serde_json::from_value(merged)
-                    .map_err(|err| format!("mcp_config_write: {err}"))?;
-                toml::to_string_pretty(&toml_val)
-                    .map_err(|err| format!("mcp_config_write: {err}"))?
+                let original = match fs::read_to_string(&target) {
+                    Ok(text) => text,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+                    Err(_) => return Err("mcp_config_read: unable to read MCP config".to_string()),
+                };
+                edit_mcp_toml(
+                    &original,
+                    &preview.servers_key,
+                    &preview.added_servers,
+                    &preview.updated_servers,
+                    &preview.removed_servers,
+                    &merged,
+                )?
             } else {
                 serde_json::to_string_pretty(&merged)
                     .map_err(|err| format!("mcp_config_write: {err}"))?
                     + "\n"
             };
+            self.write_mcp_backup_once(&target)
+                .map_err(|err| self.sanitize_mcp_error(err))?;
             self.write_mcp_config_atomic(harness_id, relative_path, &text)
                 .map_err(|err| self.sanitize_mcp_error(err))?;
         }
@@ -856,6 +867,219 @@ impl SettingsAndMcpStore {
         let _ = platform::protect_file(&target);
         Ok(())
     }
+
+    /// Keeps the file as the user wrote it before OpenBrowser changes it. Written once.
+    fn write_mcp_backup_once(&self, target: &Path) -> Result<(), String> {
+        let name = target
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| "mcp_config_backup: target has no name".to_string())?;
+        let backup = target.with_file_name(format!("{name}.before-openbrowser"));
+        if backup.exists() {
+            return Ok(());
+        }
+        let bytes = match fs::read(target) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(format!("mcp_config_backup: {err}")),
+        };
+        let parent = target
+            .parent()
+            .ok_or_else(|| "mcp_config_backup: target has no parent".to_string())?;
+        let tmp = parent.join(format!(".{name}.before-openbrowser.tmp.{}", new_id()));
+        let mut file = platform::private_options()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|err| format!("mcp_config_backup: {err}"))?;
+        let written = (|| -> Result<(), String> {
+            file.write_all(&bytes)
+                .map_err(|err| format!("mcp_config_backup: {err}"))?;
+            file.sync_all()
+                .map_err(|err| format!("mcp_config_backup: {err}"))?;
+            Ok(())
+        })();
+        drop(file);
+        if let Err(err) = written {
+            let _ = fs::remove_file(&tmp);
+            return Err(err);
+        }
+        if let Err(err) = platform::replace_file(&tmp, &backup) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("mcp_config_backup: {err}"));
+        }
+        let _ = platform::protect_file(&backup);
+        Ok(())
+    }
+}
+
+/// Changes only the servers that were added, updated or removed in a TOML document.
+/// Comments, key order and spacing outside those servers are kept.
+fn edit_mcp_toml(
+    original: &str,
+    servers_key: &str,
+    added: &[String],
+    updated: &[String],
+    removed: &[String],
+    merged: &Value,
+) -> Result<String, String> {
+    let mut doc = original
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|err| format!("mcp_config_parse: {err}"))?;
+    let merged_servers = merged
+        .get(servers_key)
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let root = doc.as_table_mut();
+    if !root.contains_key(servers_key) {
+        root.insert(servers_key, toml_edit::Item::Table(toml_edit::Table::new()));
+    }
+    let servers = root
+        .get_mut(servers_key)
+        .and_then(toml_edit::Item::as_table_mut)
+        .ok_or_else(|| format!("unsupported_mcp_structure: '{servers_key}' must be an object"))?;
+    for name in removed {
+        servers.remove(name);
+    }
+    for name in added.iter().chain(updated.iter()) {
+        let spec = merged_servers.get(name).ok_or_else(|| {
+            format!("missing_mcp_server: server '{name}' is missing from the merged config")
+        })?;
+        servers.insert(name, toml_item_from_json(spec)?);
+    }
+    Ok(doc.to_string())
+}
+
+fn toml_item_from_json(value: &Value) -> Result<toml_edit::Item, String> {
+    let map = value
+        .as_object()
+        .ok_or_else(|| "invalid_mcp_server_spec: server spec must be an object".to_string())?;
+    let mut table = toml_edit::Table::new();
+    for (key, item) in map {
+        table.insert(key, toml_value_item_from_json(item)?);
+    }
+    Ok(toml_edit::Item::Table(table))
+}
+
+fn toml_value_item_from_json(value: &Value) -> Result<toml_edit::Item, String> {
+    Ok(toml_edit::Item::Value(toml_value_from_json(value)?))
+}
+
+fn toml_value_from_json(value: &Value) -> Result<toml_edit::Value, String> {
+    match value {
+        Value::Bool(flag) => Ok((*flag).into()),
+        Value::Number(number) => {
+            if let Some(int) = number.as_i64() {
+                Ok(int.into())
+            } else if let Some(float) = number.as_f64() {
+                Ok(float.into())
+            } else {
+                Err("mcp_config_write: number out of range".to_string())
+            }
+        }
+        Value::String(text) => Ok(text.as_str().into()),
+        Value::Array(items) => {
+            let mut array = toml_edit::Array::new();
+            for item in items {
+                array.push(toml_value_from_json(item)?);
+            }
+            Ok(array.into())
+        }
+        Value::Object(map) => {
+            let mut inline = toml_edit::InlineTable::new();
+            for (key, item) in map {
+                inline.insert(key.as_str(), toml_value_from_json(item)?);
+            }
+            Ok(inline.into())
+        }
+        Value::Null => Err("mcp_config_write: null cannot be written to TOML".to_string()),
+    }
+}
+
+/// How many runs are remembered. Their answers stay in their threads.
+pub const MAX_RUNS: usize = 200;
+
+/// EX40: A run is active while its terminal process may still exist or is stopping.
+pub fn run_record_active(run: &Value) -> bool {
+    let status = run.get("status").and_then(Value::as_str).unwrap_or("");
+    let state = run.get("state").and_then(Value::as_str).unwrap_or("");
+    matches!(status, "starting" | "running" | "streaming" | "stopping")
+        || matches!(state, "planning" | "launching" | "running" | "stopping")
+}
+
+/// Keeps every active run and the newest ended ones. Returns the ids that were forgotten.
+pub fn forget_old_runs(runs: &mut BTreeMap<String, Value>) -> Vec<String> {
+    let mut ended: Vec<(i64, String)> = runs
+        .iter()
+        .filter(|(_, run)| !run_record_active(run))
+        .map(|(id, run)| (run["created_at_ms"].as_i64().unwrap_or(0), id.clone()))
+        .collect();
+    ended.sort();
+    let excess = runs.len().saturating_sub(MAX_RUNS).min(ended.len());
+    let mut forgotten = Vec::new();
+    for (_, id) in ended.drain(..excess) {
+        runs.remove(&id);
+        forgotten.push(id);
+    }
+    forgotten
+}
+
+/// Reads one file per run under `runs/`. An old `runs.json` is read once, its runs are written
+/// as files, and it is kept as `runs.json.moved`.
+fn load_runs(data_dir: &Path) -> Result<BTreeMap<String, Value>, String> {
+    let dir = data_dir.join("runs");
+    let mut runs = BTreeMap::new();
+    if dir.is_dir() {
+        for entry in fs::read_dir(&dir).map_err(|e| format!("read runs {}: {e}", dir.display()))? {
+            let entry = entry.map_err(|e| format!("read runs {}: {e}", dir.display()))?;
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            let Some(id) = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            let Some(run) = read_versioned(&path)?.1 else {
+                continue;
+            };
+            if run.is_object() {
+                runs.insert(id, run);
+            }
+        }
+    }
+    let legacy = data_dir.join("runs.json");
+    if legacy.exists() {
+        let saved: BTreeMap<String, Value> = read_state(&legacy)?;
+        for (id, run) in saved {
+            if !run.is_object() {
+                continue;
+            }
+            if let std::collections::btree_map::Entry::Vacant(entry) = runs.entry(id) {
+                write_versioned(&dir.join(format!("{}.json", entry.key())), &run)?;
+                entry.insert(run);
+            }
+        }
+        let moved = data_dir.join("runs.json.moved");
+        if moved.exists() {
+            let _ = fs::remove_file(&moved);
+        }
+        fs::rename(&legacy, &moved)
+            .map_err(|e| format!("keep old runs file {}: {e}", legacy.display()))?;
+    }
+    let forgotten = forget_old_runs(&mut runs);
+    for id in forgotten {
+        match fs::remove_file(dir.join(format!("{id}.json"))) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("remove old run {id}: {error}")),
+        }
+    }
+    Ok(runs)
 }
 
 /// EX34 / EX35 / EX36 / EX13 / EX32 / EX20 / EX21 combined parity domain store.
@@ -921,7 +1145,7 @@ impl ParityDomainStore {
             automations: crate::automations::load(
                 read_versioned(&data_dir.join("automations.json"))?.1,
             ),
-            runs: read_state(&data_dir.join("runs.json"))?,
+            runs: load_runs(data_dir)?,
         };
         store.normalize_remote_records();
         Ok(store)
@@ -1897,8 +2121,28 @@ impl ParityDomainStore {
         self.save_file("automations.json", &self.automations)
     }
 
-    pub fn save_runs(&self) -> Result<(), String> {
-        self.save_file("runs.json", &self.runs)
+    fn run_path(&self, run_id: &str) -> PathBuf {
+        self.data_dir.join("runs").join(format!("{run_id}.json"))
+    }
+
+    /// Writes the one run that changed. A run no longer in memory loses its file.
+    pub fn save_run(&self, run_id: &str) -> Result<(), String> {
+        let path = self.run_path(run_id);
+        match self.runs.get(run_id) {
+            Some(run) => write_versioned(&path, run),
+            None => match fs::remove_file(&path) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(error.to_string()),
+            },
+        }
+    }
+
+    pub fn save_runs(&self, run_ids: &[&str]) -> Result<(), String> {
+        for run_id in run_ids {
+            self.save_run(run_id)?;
+        }
+        Ok(())
     }
 
     pub fn canonical_summary_sha(&self) -> String {

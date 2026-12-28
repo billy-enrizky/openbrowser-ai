@@ -418,6 +418,25 @@ describe("FilesPanel inline editor approval and recovery", () => {
     expect(window.confirm).not.toHaveBeenCalled();
   });
 
+  it("does not offer editing when the broker hides a key in the file", async () => {
+    const hidden = { ...readPayload("key = [REDACTED_API_KEY]", initialSha), hidden_keys: true };
+    const broker = makeMockBroker(async (method) => {
+      if (method === "project.files") return { path: "", entries: [readmeEntry] };
+      if (method === "project.read") return hidden;
+      if (method === "project.write") throw new Error("unexpected project.write");
+      return {};
+    });
+
+    await renderFiles(broker);
+    await openReadme();
+
+    expect(container.querySelector("[data-testid=file-edit-toggle]")).toBeNull();
+    expect(container.querySelector("[data-testid=file-editor-hidden-keys]")?.textContent).toBe(
+      "This file holds a key. OpenBrowser hides it, so the file cannot be changed here.",
+    );
+    expect(container.querySelector("[data-testid=file-editor-preview]")?.textContent).toBe("key = [REDACTED_API_KEY]");
+  });
+
   it("scopes files, read, and write RPCs to the selected worktree and shows its context", async () => {
     const worktreeProject: Project = {
       ...project,

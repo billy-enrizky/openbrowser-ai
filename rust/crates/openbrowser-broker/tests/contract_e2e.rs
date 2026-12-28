@@ -758,6 +758,83 @@ async fn automation_restart_runs_past_due_automation_once() {
 }
 
 #[tokio::test]
+async fn automation_waits_for_its_pending_approval_before_running_again() {
+    let home = TempDir::new().unwrap();
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let created = rpc(
+        &mut ws,
+        "automation.create",
+        json!({
+            "name": "Frequent",
+            "prompt": "Say hello",
+            "argv": ["echo", "hello"],
+            "cwd": home.path(),
+            "interval_seconds": 5,
+        }),
+    )
+    .await;
+    let id = created["payload"]["automation"]["automation_id"].clone();
+    assert!(id.is_string(), "{created}");
+
+    let first = wait_until(15, "the automation asks once", async || {
+        events_named(&mut ws, "automation.fired").await.pop()
+    })
+    .await;
+    assert_eq!(first["automation_id"], id, "{first}");
+    assert_eq!(first["requires_approval"], true, "{first}");
+    let listed = rpc(&mut ws, "automation.list", json!({})).await;
+    let first_next = listed["payload"]["automations"][0]["next_run_at_ms"]
+        .as_i64()
+        .unwrap();
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let fires = events_named(&mut ws, "automation.fired").await;
+        assert_eq!(
+            fires.len(),
+            1,
+            "another run started while the approval was pending: {fires:?}"
+        );
+        let listed = rpc(&mut ws, "automation.list", json!({})).await;
+        let next = listed["payload"]["automations"][0]["next_run_at_ms"]
+            .as_i64()
+            .unwrap();
+        if next > first_next {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the automation did not move to a later slot: {listed}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    let waiting = rpc(&mut ws, "approval.list", json!({})).await;
+    let approvals = waiting["payload"]["approvals"].as_array().unwrap();
+    assert_eq!(approvals.len(), 1, "{waiting}");
+    assert_eq!(approvals[0]["status"], "pending", "{waiting}");
+    let request_id = approvals[0]["request_id"].as_str().unwrap();
+    let decided = rpc(
+        &mut ws,
+        "approval.decide",
+        json!({"request_id": request_id, "decision": "declined"}),
+    )
+    .await;
+    assert_eq!(decided["payload"]["status"], "declined", "{decided}");
+
+    let second = wait_until(15, "the automation runs after its approval", async || {
+        events_named(&mut ws, "automation.fired")
+            .await
+            .into_iter()
+            .nth(1)
+    })
+    .await;
+    assert_eq!(second["automation_id"], id, "{second}");
+    assert_ne!(second["thread_id"], first["thread_id"], "{second}");
+}
+
+#[tokio::test]
 async fn paused_automation_does_not_run() {
     let home = TempDir::new().unwrap();
     let mut broker = start_broker(home.path()).await;
@@ -789,6 +866,31 @@ async fn automation_run_intent_is_marked_in_doubt_after_restart() {
     let listed = rpc(&mut ws, "automation.list", json!({})).await;
     let automation = &listed["payload"]["automations"][0];
     assert_eq!(automation["run_state"], "in_doubt", "{listed}");
+}
+
+#[tokio::test]
+async fn an_operation_id_with_other_values_is_refused() {
+    let home = TempDir::new().unwrap();
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let first = rpc(
+        &mut ws,
+        "worktree.cleanup",
+        json!({"operation_id": "op-stable", "path": "one"}),
+    )
+    .await;
+    assert_eq!(first["type"], "worktree.cleanup.error", "{first}");
+    let second = rpc(
+        &mut ws,
+        "worktree.cleanup",
+        json!({"operation_id": "op-stable", "path": "two"}),
+    )
+    .await;
+    assert_eq!(second["code"], "invalid_request", "{second}");
+    assert_eq!(
+        second["error"], "this action was started with other values",
+        "{second}"
+    );
 }
 
 #[tokio::test]
@@ -1052,6 +1154,37 @@ async fn import_replies_have_the_fields_the_imports_page_reads() {
 }
 
 #[tokio::test]
+async fn session_vault_list_fits_chrome_with_many_sessions() {
+    let home = TempDir::new().unwrap();
+    for number in 0..500 {
+        let question = format!("{number:03} {}", "q".repeat(296));
+        save_codex_session(home.path(), &format!("bulk-{number:03}"), &question);
+    }
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let ran = rpc(&mut ws, "imports.run", json!({"harnesses": ["codex"]})).await;
+    assert_eq!(ran["payload"]["newly_imported"], 500, "{ran}");
+
+    let listed = rpc(&mut ws, "agent_sessions.list", json!({"limit": 500})).await;
+    assert_eq!(listed["type"], "agent_sessions.list.ok", "{listed}");
+    let bytes = serde_json::to_vec(&listed).unwrap().len();
+    assert!(bytes < 1_048_576, "vault reply is {bytes} bytes");
+    let payload = &listed["payload"];
+    let sessions = payload["imported_sessions"].as_array().unwrap();
+    assert!(!sessions.is_empty(), "{payload}");
+    assert!(
+        payload["vault"].get("sessions").is_none(),
+        "sessions were sent twice"
+    );
+    if sessions.len() < 500 {
+        assert_eq!(payload["has_more"], true, "{payload}");
+        assert_eq!(payload["next_offset"], json!(sessions.len()), "{payload}");
+    } else {
+        assert_eq!(payload["has_more"], false, "{payload}");
+    }
+}
+
+#[tokio::test]
 async fn import_rpc_rejects_invalid_and_empty_payloads() {
     let home = TempDir::new().unwrap();
     save_codex_session(home.path(), "s1", "Question");
@@ -1220,4 +1353,388 @@ async fn only_the_user_can_read_what_the_broker_keeps() {
     for file in files_under(&broker.data_dir()) {
         assert_eq!(mode(&file) & 0o077, 0, "{}", file.display());
     }
+}
+
+#[tokio::test]
+async fn a_hidden_key_is_never_saved_over_and_a_folder_keeps_its_name() {
+    let home = TempDir::new().unwrap();
+    let folder = home.path().join("desk-booking-application");
+    fs::create_dir(&folder).unwrap();
+    let folder = dunce::canonicalize(folder).unwrap();
+    let with_key = "key = sk-abcdefghijklmnop1234\nname = a\n";
+    fs::write(folder.join("settings.txt"), with_key).unwrap();
+    fs::write(folder.join("notes.txt"), "task-scheduler-service\n").unwrap();
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let request = json!({"source_kind": "local_folder", "target": folder, "confirmed": true});
+    let added = rpc(&mut ws, "project.add_source.commit", request).await;
+    let project = &added["payload"]["project"];
+    assert_eq!(project["path"], json!(folder), "{added}");
+    let request = json!({"title": "Work", "project": folder});
+    let thread = rpc(&mut ws, "thread.create", request).await;
+    assert_eq!(
+        thread["payload"]["thread"]["project"],
+        json!(folder),
+        "{thread}"
+    );
+
+    for (name, hidden) in [("settings.txt", true), ("notes.txt", false)] {
+        let place = json!({"project_id": project["id"], "path": name});
+        let before = fs::read_to_string(folder.join(name)).unwrap();
+        let opened = rpc(&mut ws, "project.read", place.clone()).await["payload"].clone();
+        assert_eq!(opened["hidden_keys"], hidden, "{opened}");
+        let shown = opened["content"].as_str().unwrap();
+        assert_eq!(shown == before, !hidden, "{opened}");
+
+        let mut save = place;
+        save["content"] = json!(format!("{shown}more\n"));
+        save["base_sha256"] = opened["sha256"].clone();
+        save["approved"] = json!(true);
+        let saved = rpc(&mut ws, "project.write", save).await;
+        let after = fs::read_to_string(folder.join(name)).unwrap();
+        if hidden {
+            assert_eq!(saved["code"], "hidden_keys", "{saved}");
+            assert_eq!(after, before);
+        } else {
+            assert_eq!(after, format!("{before}more\n"), "{saved}");
+        }
+    }
+}
+
+#[cfg(unix)]
+fn write_shell_program(dir: &Path, name: &str, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    fs::write(&path, body).unwrap();
+    let mut perms = fs::metadata(&path).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&path, perms).unwrap();
+}
+
+#[cfg(unix)]
+fn real_program(name: &str) -> String {
+    let out = std::process::Command::new("sh")
+        .args(["-c", &format!("command -v {name}")])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "test needs {name} on PATH");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[cfg(unix)]
+async fn start_broker_with_path_and_env(
+    home: &Path,
+    path_prefix: &Path,
+    extra_env: &[(&str, &str)],
+) -> SpawnedBroker {
+    let dir = TempDir::new().unwrap();
+    let data = dir.path().join("data");
+    let port = free_port();
+    let ready_file = dir.path().join("ready");
+    let secret_file = dir.path().join("secret");
+    let secret = "test-pairing-secret-0123456789abcdef".to_string();
+    fs::write(&secret_file, format!("{secret}\n")).unwrap();
+    let mut child = spawn_broker_child(
+        home,
+        &data,
+        port,
+        &secret_file,
+        &ready_file,
+        Some(path_prefix),
+        None,
+        None,
+        extra_env,
+    );
+    let (host_id, _) = wait_for_ready(&mut child, &ready_file).await;
+    SpawnedBroker {
+        child,
+        port,
+        secret,
+        host_id,
+        home: home.to_path_buf(),
+        secret_file,
+        ready_file,
+        tls_cert: None,
+        tls_key: None,
+        tls_pin: None,
+        data,
+        _dir: dir,
+    }
+}
+
+#[cfg(unix)]
+async fn thread_list_within_a_second(probe: &mut Ws, during: &str) {
+    let started = std::time::Instant::now();
+    let listed = rpc(probe, "thread.list", json!({})).await;
+    let elapsed = started.elapsed();
+    assert_eq!(listed["type"], "thread.list.ok", "{listed}");
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "thread.list waited {elapsed:?} while {during} was running"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn slow_clone_push_and_github_calls_do_not_block_the_broker() {
+    let fake_home = TempDir::new().unwrap();
+    let bin = TempDir::new().unwrap();
+    let real_git = real_program("git");
+    write_shell_program(
+        bin.path(),
+        "git",
+        &format!(
+            "#!/bin/sh\n\nsub=\"\"\nskip=\"\"\nfor a in \"$@\"; do\n  if [ -n \"$skip\" ]; then skip=\"\"; continue; fi\n  if [ \"$a\" = \"-c\" ]; then skip=1; continue; fi\n  case \"$a\" in -*) continue ;; esac\n  sub=\"$a\"\n  break\ndone\nif [ \"$sub\" = \"clone\" ]; then\n  sleep 3\n  dest=\"\"\n  for a in \"$@\"; do dest=\"$a\"; done\n  mkdir -p \"$dest\"\n  exit 0\nfi\nif [ \"$sub\" = \"push\" ]; then\n  sleep 3\n  exit 0\nfi\nexec {real_git} \"$@\"\n"
+        ),
+    );
+    write_shell_program(
+        bin.path(),
+        "gh",
+        "#!/bin/sh\n\nsleep 3\nif [ \"$2\" = \"view\" ]; then\n  printf '{\"statusCheckRollup\":[]}'\n  exit 0\nfi\nif [ \"$2\" = \"create\" ]; then\n  printf 'https://github.com/example/repo/pull/3\\n'\n  exit 0\nfi\nprintf '[]'\n",
+    );
+
+    let broker = start_broker_with_path_and_env(
+        fake_home.path(),
+        bin.path(),
+        &[("HOME", fake_home.path().to_str().unwrap())],
+    )
+    .await;
+    let mut ws = pair(&broker).await;
+    let mut probe = pair(&broker).await;
+
+    let repo = fake_home.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let run_git = |args: &[&str]| {
+        let out = std::process::Command::new(&real_git)
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run_git(&["init", "-q", "-b", "main"]);
+    run_git(&["config", "user.email", "test@openbrowser.invalid"]);
+    run_git(&["config", "user.name", "OpenBrowser Test"]);
+    fs::write(repo.join("README.md"), "slow broker fixture\n").unwrap();
+    run_git(&["add", "README.md"]);
+    run_git(&["commit", "-q", "-m", "seed"]);
+
+    let added = rpc(
+        &mut ws,
+        "project.add_source.commit",
+        json!({
+            "source_kind": "local_folder",
+            "target": repo.to_string_lossy(),
+            "name": "slow-repo",
+            "confirmed": true,
+        }),
+    )
+    .await;
+    assert_eq!(added["type"], "project.add_source.commit.ok", "{added}");
+    let project_id = added["payload"]["project"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let created = rpc(
+        &mut ws,
+        "worktree.create",
+        json!({
+            "project_id": project_id,
+            "name": "slow-wt",
+            "branch": "agent/slow-wt",
+            "base": "HEAD",
+        }),
+    )
+    .await;
+    assert_eq!(created["type"], "worktree.create.ok", "{created}");
+    let wt_id = created["payload"]["worktree"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // A slow gh call must not hold up other connections.
+    let (issues, ()) = tokio::join!(
+        rpc(&mut ws, "issues.list", json!({"project_id": project_id})),
+        async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            thread_list_within_a_second(&mut probe, "issues.list").await;
+        }
+    );
+    assert_eq!(issues["type"], "issues.list.ok", "{issues}");
+
+    // A slow push must not hold up other connections either.
+    let (pushed, ()) = tokio::join!(
+        rpc(
+            &mut ws,
+            "git.push",
+            json!({"worktree_id": wt_id, "approved": true, "operation_id": "op-slow-push-1"}),
+        ),
+        async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            thread_list_within_a_second(&mut probe, "git.push").await;
+        }
+    );
+    assert_eq!(pushed["type"], "git.push.ok", "{pushed}");
+
+    // A slow clone must not hold up other connections while it runs.
+    let (cloned, ()) = tokio::join!(
+        rpc(
+            &mut ws,
+            "project.add_source.commit",
+            json!({
+                "source_kind": "github_repo",
+                "target": "example/slow-clone",
+                "confirmed": true,
+            }),
+        ),
+        async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            thread_list_within_a_second(&mut probe, "project.add_source.commit clone").await;
+        }
+    );
+    assert_eq!(cloned["type"], "project.add_source.commit.ok", "{cloned}");
+    assert_eq!(
+        cloned["payload"]["project"]["name"], "slow-clone",
+        "{cloned}"
+    );
+}
+
+#[tokio::test]
+async fn a_broker_starts_when_a_state_file_is_not_text() {
+    let home = TempDir::new().unwrap();
+    let data = TempDir::new().unwrap();
+    let bytes = [0xff_u8, 0xfe];
+    fs::write(data.path().join("connectors.json"), bytes).unwrap();
+    let broker = start_broker_in(home.path(), data.path()).await;
+    let mut ws = pair(&broker).await;
+    let listed = rpc(&mut ws, "connector.list", json!({})).await;
+    assert_eq!(listed["type"], "connector.list.ok", "{listed}");
+    assert_eq!(
+        fs::read(data.path().join("connectors.json.damaged")).unwrap(),
+        bytes
+    );
+    assert!(!data.path().join("connectors.json").exists());
+}
+
+#[tokio::test]
+async fn snapshots_leave_out_images_and_restore_only_text() {
+    let home = TempDir::new().unwrap();
+    let mut broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+
+    let repo = home.path().join("snap-repo");
+    fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?}: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.email", "test@openbrowser.invalid"]);
+    git(&["config", "user.name", "OpenBrowser Test"]);
+    let png: Vec<u8> = vec![
+        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe, 0x00, 0x01,
+    ];
+    fs::write(repo.join("notes.md"), "first\n").unwrap();
+    fs::write(repo.join("pixel.png"), &png).unwrap();
+    git(&["add", "notes.md", "pixel.png"]);
+    git(&["commit", "-q", "-m", "seed"]);
+
+    let added = rpc(
+        &mut ws,
+        "project.add_source.commit",
+        json!({
+            "source_kind": "local_folder",
+            "target": repo.to_string_lossy(),
+            "confirmed": true,
+        }),
+    )
+    .await;
+    assert_eq!(added["type"], "project.add_source.commit.ok", "{added}");
+    let project_id = added["payload"]["project"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let patched = rpc(
+        &mut ws,
+        "settings.patch",
+        json!({"snapshots_enabled": true}),
+    )
+    .await;
+    assert_eq!(patched["type"], "settings.patch.ok", "{patched}");
+
+    let created = rpc(
+        &mut ws,
+        "snapshots.create",
+        json!({"project_id": project_id, "label": "before"}),
+    )
+    .await;
+    assert_eq!(created["type"], "snapshots.create.ok", "{created}");
+    assert_eq!(created["payload"]["snapshot"]["file_count"], 1, "{created}");
+    let snapshot_id = created["payload"]["snapshot"]["snapshot_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    fs::write(repo.join("notes.md"), "changed\n").unwrap();
+    let restored = rpc(
+        &mut ws,
+        "snapshots.restore",
+        json!({
+            "snapshot_id": snapshot_id,
+            "project_id": project_id,
+            "approved": true,
+        }),
+    )
+    .await;
+    assert_eq!(restored["type"], "snapshots.restore.ok", "{restored}");
+    assert_eq!(restored["payload"]["restored_files"], 1, "{restored}");
+    assert_eq!(
+        fs::read_to_string(repo.join("notes.md")).unwrap(),
+        "first\n"
+    );
+    assert_eq!(fs::read(repo.join("pixel.png")).unwrap(), png);
+
+    // An old snapshot that stored through a lossy decode never overwrites a file that is no text.
+    broker.stop();
+    let snapshots_path = broker.data_dir().join("snapshots.json");
+    let mut saved: Value =
+        serde_json::from_str(&fs::read_to_string(&snapshots_path).unwrap()).unwrap();
+    let files = saved["data"][snapshot_id.as_str()]["files"]
+        .as_object_mut()
+        .unwrap();
+    files.insert(
+        "pixel.png".to_string(),
+        json!(String::from_utf8_lossy(&png)),
+    );
+    fs::write(&snapshots_path, serde_json::to_string(&saved).unwrap()).unwrap();
+    broker.start().await;
+    let mut ws = pair(&broker).await;
+    let restored = rpc(
+        &mut ws,
+        "snapshots.restore",
+        json!({
+            "snapshot_id": snapshot_id,
+            "project_id": project_id,
+            "approved": true,
+        }),
+    )
+    .await;
+    assert_eq!(restored["type"], "snapshots.restore.ok", "{restored}");
+    assert_eq!(restored["payload"]["restored_files"], 1, "{restored}");
+    assert_eq!(fs::read(repo.join("pixel.png")).unwrap(), png);
 }

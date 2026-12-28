@@ -195,3 +195,15 @@ def test_package_is_deterministic_and_excludes_legacy() -> None:
     paths = [entry["path"] for entry in package_manifest["files"]]
     assert not any(path.startswith("legacy/") or path.startswith(".env") for path in paths)
     assert package_manifest["archive"]["sha256"] == first_archive["sha256"]
+
+
+def test_every_docs_page_declares_a_sidebar_icon() -> None:
+    pages = sorted((ROOT / "docs").rglob("*.mdx"))
+    assert pages
+    missing = []
+    for path in pages:
+        text = path.read_text(encoding="utf-8")
+        frontmatter = text.split("---", 2)[1] if text.startswith("---") else ""
+        if not re.search(r'^icon:\s*"[^"]+"\s*$', frontmatter, re.MULTILINE):
+            missing.append(path.relative_to(ROOT).as_posix())
+    assert not missing, missing

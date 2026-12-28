@@ -324,8 +324,8 @@ describe("typed broker errors", () => {
   });
 
   it("maps the broker codes to distinct UI-safe messages and actions", () => {
-    const guidance = ["permission_denied", "invalid_request", "folder_missing", "retryable", "internal_error"].map((code) => brokerErrorGuidance(code));
-    expect(new Set(guidance.map((item) => `${item.message} ${item.action}`)).size).toBe(5);
+    const guidance = ["permission_denied", "invalid_request", "folder_missing", "retryable", "internal_error", "hidden_keys"].map((code) => brokerErrorGuidance(code));
+    expect(new Set(guidance.map((item) => `${item.message} ${item.action}`)).size).toBe(6);
   });
 
   it("says in plain words that a project folder is gone", () => {

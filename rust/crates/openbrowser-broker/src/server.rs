@@ -8,12 +8,13 @@ use crate::remote_transport::{open_remote_client, RemoteAuth, RemoteClient, Remo
 use crate::secrets::{default_secret_store, SecretStore};
 use crate::skills::{pinned_digest, SkillInstaller};
 use crate::state_stores::{
-    ParityDomainStore, SettingsAndMcpStore, TabActionAuditLedger, ThreadAndQueueStore,
+    forget_old_runs, run_record_active, ParityDomainStore, SettingsAndMcpStore,
+    TabActionAuditLedger, ThreadAndQueueStore,
 };
 use crate::store::{
     constant_time_eq, ensure_private_dir, load_or_create_host_id, new_id, now_ms, read_versioned,
     token_urlsafe, write_atomic_0600, write_versioned, BrokerLock, EventStore, OutboxStore,
-    SessionStore,
+    SessionStore, DEFAULT_MAX_JOURNAL_BYTES,
 };
 use crate::terminal::{
     check_program, normalize_timeout_seconds, Launch, OnExit, OnOutput, TerminalManager,
@@ -119,9 +120,9 @@ struct RemotePeerConnection {
 }
 
 type SharedState = Arc<Mutex<BrokerState>>;
-/// How many runs are remembered. Their answers stay in their threads.
-const MAX_RUNS: usize = 200;
 const MAX_LISTED_TOOLS_BYTES: usize = 512 * 1024;
+/// Leaves room for the response envelope and for replaced secrets.
+const AGENT_SESSIONS_PAYLOAD_BYTES: usize = MAX_MESSAGE_BYTES - 65_536;
 /// How much output of one command is sent while it runs.
 const MAX_LIVE_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 
@@ -181,7 +182,7 @@ impl BrokerState {
         let max_journal_bytes = std::env::var("OPENBROWSER_BROKER_MAX_JOURNAL_BYTES")
             .ok()
             .and_then(|s| s.parse::<usize>().ok())
-            .unwrap_or(1024 * 1024 * 1024);
+            .unwrap_or(DEFAULT_MAX_JOURNAL_BYTES);
 
         let mut events = EventStore::open(config.data_dir.join("events.jsonl"), max_journal_bytes)?;
         crate::python_data::upgrade(&config.data_dir, &events)?;
@@ -278,7 +279,7 @@ impl BrokerState {
         // EX32 restart reconciliation: an orchestrator worker left active at broker
         // shutdown must not keep a child run active or a child thread working.
         let reconcile_now = now_ms();
-        let mut reconciled_worker_runs = 0usize;
+        let mut reconciled_run_ids: Vec<String> = Vec::new();
         for orch in domain.orchestrators.values() {
             for worker in &orch.workers {
                 if worker.error.as_deref() != Some("broker restarted before worker completed") {
@@ -304,7 +305,7 @@ impl BrokerState {
                         rec["error"] = json!("broker restarted before worker completed");
                         rec["updated_at_ms"] = json!(reconcile_now);
                         domain.runs.insert(run_id.to_string(), rec);
-                        reconciled_worker_runs += 1;
+                        reconciled_run_ids.push(run_id.to_string());
                     }
                 }
                 if let Some(thread) = threads.threads.get_mut(&worker.thread_id) {
@@ -315,10 +316,11 @@ impl BrokerState {
                 }
             }
         }
-        if reconciled_worker_runs > 0 {
-            let _ = domain.save_runs();
+        if !reconciled_run_ids.is_empty() {
+            let ids: Vec<&str> = reconciled_run_ids.iter().map(String::as_str).collect();
+            let _ = domain.save_runs(&ids);
         }
-        if reconciled_worker_runs > 0 || !domain.orchestrators.is_empty() {
+        if !reconciled_run_ids.is_empty() || !domain.orchestrators.is_empty() {
             let _ = threads.save();
         }
 
@@ -499,6 +501,12 @@ impl BrokerState {
         key: &str,
         payload: Value,
     ) -> Result<Option<Value>, (String, String)> {
+        if self.outbox.started_with_other_values(key, &payload) {
+            return Err((
+                "invalid_request".into(),
+                "this action was started with other values".into(),
+            ));
+        }
         let entry = self
             .outbox
             .next_start(effect_type, key, payload)
@@ -1822,14 +1830,6 @@ fn map_err(err: String) -> (String, String) {
     (code.into(), err)
 }
 
-/// EX40: A run is active while its terminal process may still exist or be stopping.
-fn run_record_active(run: &Value) -> bool {
-    let status = run.get("status").and_then(Value::as_str).unwrap_or("");
-    let state = run.get("state").and_then(Value::as_str).unwrap_or("");
-    matches!(status, "starting" | "running" | "streaming" | "stopping")
-        || matches!(state, "planning" | "launching" | "running" | "stopping")
-}
-
 /// Lists runs, newest first, without their texts. `run.get` returns a whole run. The tools of the
 /// newest runs are included while they fit in one message.
 fn list_runs(
@@ -1867,17 +1867,46 @@ fn list_runs(
     json!({"runs": page, "next_offset": next, "has_more": next < found.len()})
 }
 
-/// Keeps every active run and the newest ended ones.
-fn forget_old_runs(runs: &mut BTreeMap<String, Value>) {
-    let mut ended: Vec<(i64, String)> = runs
-        .iter()
-        .filter(|(_, run)| !run_record_active(run))
-        .map(|(id, run)| (run["created_at_ms"].as_i64().unwrap_or(0), id.clone()))
-        .collect();
-    ended.sort();
-    let excess = runs.len().saturating_sub(MAX_RUNS).min(ended.len());
-    for (_, id) in ended.drain(..excess) {
-        runs.remove(&id);
+/// Keeps the sessions of one page while the whole reply fits in one Chrome message. When some
+/// sessions do not fit, the page ends at the last one that does and `has_more` asks for the rest.
+fn trim_agent_sessions_reply(
+    reply: &mut Value,
+    offset: usize,
+    store_has_more: bool,
+    store_next_offset: usize,
+) {
+    let sessions = reply["imported_sessions"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let requested = sessions.len();
+    let mut has_more = store_has_more;
+    let mut next_offset = store_next_offset;
+    if json_bytes(reply) > AGENT_SESSIONS_PAYLOAD_BYTES && requested > 0 {
+        reply["imported_sessions"] = json!([]);
+        let base = json_bytes(reply);
+        let room = AGENT_SESSIONS_PAYLOAD_BYTES.saturating_sub(base);
+        let mut used = 0usize;
+        let mut kept: Vec<Value> = Vec::new();
+        for session in &sessions {
+            let add = json_bytes(session) + usize::from(!kept.is_empty());
+            if used + add > room {
+                break;
+            }
+            used += add;
+            kept.push(session.clone());
+        }
+        if kept.len() < requested {
+            has_more = true;
+            next_offset = offset + kept.len();
+        }
+        reply["imported_sessions"] = json!(kept);
+    }
+    reply["has_more"] = json!(has_more);
+    reply["next_offset"] = json!(next_offset);
+    if let Some(vault) = reply.get_mut("vault").and_then(Value::as_object_mut) {
+        vault.insert("has_more".into(), json!(has_more));
+        vault.insert("next_offset".into(), json!(next_offset));
     }
 }
 
@@ -1912,7 +1941,8 @@ fn fail_interrupted_runs(
         domain.runs.insert(id.clone(), run);
     }
     threads.save()?;
-    domain.save_runs()?;
+    let ids: Vec<&str> = active.iter().map(String::as_str).collect();
+    domain.save_runs(&ids)?;
     for id in &active {
         events.append("run.failed", domain.runs[id].clone())?;
     }
@@ -2179,11 +2209,25 @@ fn run_folder(
     thread_id: &str,
     requested: Option<String>,
 ) -> Result<String, (String, String)> {
-    let exists = |path: &String| Path::new(path).is_dir();
+    let exists = |path: &str| Path::new(path).is_dir();
+    if let Some(folder) = requested {
+        return if exists(&folder) {
+            Ok(folder)
+        } else {
+            Err(map_err(FOLDER_MISSING.into()))
+        };
+    }
     let thread = s.threads.threads.get(thread_id);
-    let worktree = thread.and_then(|thread| thread.worktree.clone());
-    if let Some(folder) = requested.filter(exists).or(worktree.filter(exists)) {
-        return Ok(folder);
+    if let Some(folder) = thread
+        .and_then(|thread| thread.worktree.as_deref())
+        .map(str::trim)
+        .filter(|folder| !folder.is_empty())
+    {
+        return if exists(folder) {
+            Ok(folder.to_string())
+        } else {
+            Err(map_err(FOLDER_MISSING.into()))
+        };
     }
     let named = thread.and_then(|thread| thread.project.as_deref());
     let Some(named) = named.map(str::trim).filter(|named| !named.is_empty()) else {
@@ -3340,7 +3384,7 @@ fn spawn_thread_run(
                 "worker_id": worker_id.clone(),
             });
             s.domain.runs.insert(run_id.clone(), run_rec.clone());
-            forget_old_runs(&mut s.domain.runs);
+            let forgotten = forget_old_runs(&mut s.domain.runs);
             let redactor = s.redactor.clone();
             let metadata = json!({
                 "run_id": run_id,
@@ -3382,7 +3426,10 @@ fn spawn_thread_run(
                 }
             }
             let _ = s.threads.save();
-            let _ = s.domain.save_runs();
+            let _ = s.domain.save_run(&run_id);
+            for old in &forgotten {
+                let _ = s.domain.save_run(old);
+            }
             let _ = s.emit_event("run.requested", run_rec);
             started_item
         };
@@ -3440,7 +3487,7 @@ fn spawn_thread_run(
                     if checkpoint {
                         last_checkpoint_chars = current_chars;
                         last_checkpoint_ms = now;
-                        let _ = s.domain.save_runs();
+                        let _ = s.domain.save_run(&r_w);
                     }
                     let mut lost = false;
                     for (event_type, payload) in outgoing {
@@ -3625,7 +3672,7 @@ fn spawn_thread_run(
                     }
                     s.domain.runs.insert(r2.clone(), final_rec.clone());
                     let _ = s.threads.save();
-                    let _ = s.domain.save_runs();
+                    let _ = s.domain.save_run(&r2);
                     let mut worker_event: Option<Value> = None;
                     let mut orchestrator_event: Option<Value> = None;
                     let mut worker_error: Option<String> = None;
@@ -3708,7 +3755,7 @@ fn spawn_thread_run(
                             None => (None, None, None, None),
                         }
                     };
-                    let _ = spawn_thread_run(
+                    let spawned = spawn_thread_run(
                         st2.clone(),
                         tm2,
                         RunStartSpec {
@@ -3730,6 +3777,17 @@ fn spawn_thread_run(
                         },
                     )
                     .await;
+                    if let Err((_, message)) = spawned {
+                        let mut s = st2.lock().await;
+                        if let Some(q) = s.threads.queues.get_mut(&t2) {
+                            q.drain_failed(&item.queue_id);
+                        }
+                        let _ = s.threads.save();
+                        let _ = s.emit_event(
+                            "thread.queue.failed",
+                            json!({"thread_id": t2, "message": message}),
+                        );
+                    }
                 }
             });
             Box::pin(std::future::ready(Ok(())))
@@ -3780,7 +3838,7 @@ fn spawn_thread_run(
                     }
                     started_rec = rec.clone();
                 }
-                let _ = s.domain.save_runs();
+                let _ = s.domain.save_run(&run_id);
                 let mut worker_attached: Option<Value> = None;
                 let mut worker_attach_error: Option<String> = None;
                 if let (Some(oid), Some(wid)) =
@@ -3849,7 +3907,7 @@ fn spawn_thread_run(
                     }
                 }
                 let _ = s.threads.save();
-                let _ = s.domain.save_runs();
+                let _ = s.domain.save_run(&run_id);
                 let _ = s.emit_event(
                     "run.error",
                     json!({"run_id": run_id, "thread_id": tid, "message": err, "surface": if side { json!("side") } else { Value::Null }}),
@@ -3982,7 +4040,7 @@ async fn stop_orchestrator_targets(
     let mut events: Vec<(String, Value)> = Vec::new();
     {
         let mut s = state.lock().await;
-        let mut runs_dirty = false;
+        let mut runs_dirty: Vec<String> = Vec::new();
         let mut threads_dirty = false;
         for (oid, cancel, targets) in &plans {
             let now = now_ms();
@@ -4026,7 +4084,7 @@ async fn stop_orchestrator_targets(
                                 });
                             }
                             s.domain.runs.insert(run_id.to_string(), rec.clone());
-                            runs_dirty = true;
+                            runs_dirty.push(run_id.to_string());
                             events.push(("run.stopped".into(), rec));
                         }
                     }
@@ -4106,8 +4164,9 @@ async fn stop_orchestrator_targets(
             }
         }
         let _ = s.domain.save_orchestrators();
-        if runs_dirty {
-            let _ = s.domain.save_runs();
+        if !runs_dirty.is_empty() {
+            let ids: Vec<&str> = runs_dirty.iter().map(String::as_str).collect();
+            let _ = s.domain.save_runs(&ids);
         }
         if threads_dirty || !plans.is_empty() {
             let _ = s.threads.save();
@@ -5757,7 +5816,7 @@ async fn dispatch_rpc(
                     }
                 }
                 let _ = s.threads.save();
-                let _ = s.domain.save_runs();
+                let _ = s.domain.save_run(&run_id);
                 (tid, terminal_id)
             };
             let stop_result = if let Some(terminal_id) = terminal_id.as_deref() {
@@ -5877,7 +5936,7 @@ async fn dispatch_rpc(
             }
             s.domain.runs.insert(run_id.clone(), final_rec.clone());
             let _ = s.threads.save();
-            let _ = s.domain.save_runs();
+            let _ = s.domain.save_run(&run_id);
             let _ = s.emit_event("run.stopped", final_rec.clone());
             Ok(final_rec)
         }
@@ -5986,6 +6045,30 @@ async fn dispatch_rpc(
             Ok(res)
         }
         "project.add_source.commit" => {
+            if !payload
+                .get("confirmed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                return Err((
+                    "invalid_request".into(),
+                    "explicit confirmation is required to register a project source".into(),
+                ));
+            }
+            let default_root = {
+                let s = state.lock().await;
+                s.projects.default_root.clone()
+            };
+            let clone_plan =
+                crate::projects::clone_plan_for_source(&payload, &default_root).map_err(map_err)?;
+            if let Some((url, dest)) = clone_plan {
+                tokio::task::spawn_blocking(move || {
+                    crate::projects::clone_source_repo(&url, &dest)
+                })
+                .await
+                .map_err(|e| ("internal_error".into(), format!("clone task failed: {e}")))?
+                .map_err(map_err)?;
+            }
             let mut s = state.lock().await;
             let rec = s.projects.add_source_commit(&payload).map_err(map_err)?;
             let _ = s.emit_event("project.source.added", serde_json::to_value(&rec).unwrap());
@@ -6003,16 +6086,40 @@ async fn dispatch_rpc(
         }
         "project.read" => {
             let s = state.lock().await;
-            s.projects
+            let mut res = s
+                .projects
                 .read_file(
                     project_ref(&payload),
                     worktree_ref(&payload),
                     payload["path"].as_str().unwrap_or(""),
                 )
-                .map_err(map_err)
+                .map_err(map_err)?;
+            let hidden = res
+                .get("content")
+                .and_then(Value::as_str)
+                .is_some_and(|content| s.redactor.redact_text(content) != content);
+            res["hidden_keys"] = Value::Bool(hidden);
+            Ok(res)
         }
         "project.write" => {
             let mut s = state.lock().await;
+            let path = payload["path"].as_str().unwrap_or("");
+            if let Ok(opened) =
+                s.projects
+                    .read_file(project_ref(&payload), worktree_ref(&payload), path)
+            {
+                let hidden = opened
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .is_some_and(|content| s.redactor.redact_text(content) != content);
+                if hidden {
+                    return Err((
+                        "hidden_keys".into(),
+                        "OpenBrowser hides a key in this file. Change it in another program."
+                            .into(),
+                    ));
+                }
+            }
             let res = s
                 .projects
                 .write_file(
@@ -6037,10 +6144,29 @@ async fn dispatch_rpc(
                 .map_err(map_err)
         }
         "project.pull_request" => {
-            let s = state.lock().await;
-            s.projects
-                .pull_request(project_ref(&payload), worktree_ref(&payload))
-                .map_err(map_err)
+            let cwd = {
+                let s = state.lock().await;
+                s.projects
+                    .resolve_target_cwd(project_ref(&payload), worktree_ref(&payload))
+            };
+            let cwd = match cwd {
+                Ok(cwd) => cwd,
+                Err(err) => {
+                    return Ok(
+                        json!({"available": false, "reason": crate::projects::gh_reason(err)}),
+                    )
+                }
+            };
+            let result =
+                tokio::task::spawn_blocking(move || crate::projects::fetch_pull_request(&cwd))
+                    .await
+                    .map_err(|e| {
+                        (
+                            "internal_error".into(),
+                            format!("pull request task failed: {e}"),
+                        )
+                    })?;
+            Ok(result)
         }
         "worktree.create" => {
             let mut s = state.lock().await;
@@ -6144,39 +6270,64 @@ async fn dispatch_rpc(
                         .collect()
                 })
                 .unwrap_or_default();
-            let mut s = state.lock().await;
-            // Without an id every request is a new action.
-            let key = match operation_id.as_str() {
-                "" => format!("git.{action}:{}", new_id()),
-                id => format!("git.{action}:{id}"),
+            let (key, plan) = {
+                let mut s = state.lock().await;
+                // Without an id every request is a new action.
+                let key = match operation_id.as_str() {
+                    "" => format!("git.{action}:{}", new_id()),
+                    id => format!("git.{action}:{id}"),
+                };
+                let intent = json!({
+                    "action": action,
+                    "worktree_id": wt_id,
+                    "operation_id": operation_id,
+                    "paths": paths,
+                });
+                if let Some(earlier) =
+                    s.begin_effect(&format!("git.{action}"), &key, intent.clone())?
+                {
+                    return Ok(earlier);
+                }
+                let _ = s.emit_event("git.action_requested", intent);
+                match s.projects.plan_git_write(
+                    wt_id,
+                    action,
+                    payload
+                        .get("approved")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    payload
+                        .get("force")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    active_terminal,
+                    paths,
+                    payload.get("message").and_then(Value::as_str),
+                    payload.get("title").and_then(Value::as_str),
+                    payload.get("body").and_then(Value::as_str),
+                ) {
+                    Ok(plan) => (key, plan),
+                    Err(err) => {
+                        let _ = s.emit_event(
+                            "git.action_failed",
+                            json!({"action": action, "worktree_id": wt_id, "error": err}),
+                        );
+                        return s.end_effect(&key, Err(map_err(err)));
+                    }
+                }
             };
-            let intent = json!({
-                "action": action,
-                "worktree_id": wt_id,
-                "operation_id": operation_id,
-                "paths": paths,
-            });
-            if let Some(earlier) = s.begin_effect(&format!("git.{action}"), &key, intent.clone())? {
-                return Ok(earlier);
-            }
-            let _ = s.emit_event("git.action_requested", intent);
-            let result = s.projects.execute_git_write(
-                wt_id,
-                action,
-                payload
-                    .get("approved")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                payload
-                    .get("force")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                active_terminal,
-                paths,
-                payload.get("message").and_then(Value::as_str),
-                payload.get("title").and_then(Value::as_str),
-                payload.get("body").and_then(Value::as_str),
-            );
+            let (plan, result) = tokio::task::spawn_blocking(move || {
+                let result = crate::projects::run_git_write(&plan);
+                (plan, result)
+            })
+            .await
+            .map_err(|e| {
+                (
+                    "internal_error".into(),
+                    format!("git action task failed: {e}"),
+                )
+            })?;
+            let mut s = state.lock().await;
             let (name, event) = match &result {
                 Ok(res) => ("git.action_completed", res.clone()),
                 Err(err) => (
@@ -6185,6 +6336,11 @@ async fn dispatch_rpc(
                 ),
             };
             let _ = s.emit_event(name, event);
+            let result = result.and_then(|res| {
+                s.projects
+                    .finish_git_write(&plan, &Ok(res.clone()))
+                    .map(|_| res)
+            });
             s.end_effect(&key, result.map_err(map_err))
         }
         "links.list" => {
@@ -6198,19 +6354,69 @@ async fn dispatch_rpc(
             s.projects.cache_success("links", items).map_err(map_err)
         }
         "issues.list" => {
+            let cwd = {
+                let s = state.lock().await;
+                s.projects
+                    .resolve_target_cwd(project_ref(&payload), worktree_ref(&payload))
+            };
+            let fetched = match cwd {
+                Err(err) => Err(err),
+                Ok(cwd) => tokio::task::spawn_blocking(move || crate::projects::fetch_issues(&cwd))
+                    .await
+                    .unwrap_or_else(|e| Err(format!("issues task failed: {e}"))),
+            };
             let mut s = state.lock().await;
-            Ok(s.projects
-                .refresh_issues(project_ref(&payload), worktree_ref(&payload)))
+            Ok(match fetched {
+                Ok(items) => match s.projects.cache_success("issues", items) {
+                    Ok(envelope) => envelope,
+                    Err(err) => s.projects.cache_failure("issues", err),
+                },
+                Err(err) => s.projects.cache_failure("issues", err),
+            })
         }
         "workflow_runs.list" => {
+            let cwd = {
+                let s = state.lock().await;
+                s.projects
+                    .resolve_target_cwd(project_ref(&payload), worktree_ref(&payload))
+            };
+            let fetched = match cwd {
+                Err(err) => Err(err),
+                Ok(cwd) => {
+                    tokio::task::spawn_blocking(move || crate::projects::fetch_workflow_runs(&cwd))
+                        .await
+                        .unwrap_or_else(|e| Err(format!("workflow runs task failed: {e}")))
+                }
+            };
             let mut s = state.lock().await;
-            Ok(s.projects
-                .refresh_workflow_runs(project_ref(&payload), worktree_ref(&payload)))
+            Ok(match fetched {
+                Ok(runs) => match s.projects.cache_success("workflow_runs", runs) {
+                    Ok(envelope) => envelope,
+                    Err(err) => s.projects.cache_failure("workflow_runs", err),
+                },
+                Err(err) => s.projects.cache_failure("workflow_runs", err),
+            })
         }
         "checks.list" | "git.pr.checks" => {
+            let cwd = {
+                let s = state.lock().await;
+                s.projects
+                    .resolve_target_cwd(project_ref(&payload), worktree_ref(&payload))
+            };
+            let fetched = match cwd {
+                Err(err) => Err(err),
+                Ok(cwd) => tokio::task::spawn_blocking(move || crate::projects::fetch_checks(&cwd))
+                    .await
+                    .unwrap_or_else(|e| Err(format!("checks task failed: {e}"))),
+            };
             let mut s = state.lock().await;
-            Ok(s.projects
-                .refresh_checks(project_ref(&payload), worktree_ref(&payload)))
+            Ok(match fetched {
+                Ok(checks) => match s.projects.cache_success("checks", checks) {
+                    Ok(envelope) => envelope,
+                    Err(err) => s.projects.cache_failure("checks", err),
+                },
+                Err(err) => s.projects.cache_failure("checks", err),
+            })
         }
         "ports.list" => {
             let s = state.lock().await;
@@ -6632,20 +6838,34 @@ async fn dispatch_rpc(
                 .unwrap_or(100)
                 .clamp(1, 500) as usize;
             let offset = payload.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
-            let vault = s.imports.list_sessions(query, source, limit, offset);
+            let mut vault = s.imports.list_sessions(query, source, limit, offset);
+            let store_has_more = vault["has_more"].as_bool().unwrap_or(false);
+            let store_next_offset = vault["next_offset"].as_u64().unwrap_or(0) as usize;
+            let sessions = vault
+                .as_object_mut()
+                .and_then(|fields| fields.remove("sessions"))
+                .unwrap_or_else(|| json!([]));
             let mut runs = list_runs(&s.domain.runs, None, 0, 200)["runs"].take();
             for run in runs.as_array_mut().into_iter().flatten() {
-                run.as_object_mut().map(|fields| fields.remove("tools"));
+                if let Some(fields) = run.as_object_mut() {
+                    fields.remove("tools");
+                    fields.remove("assistant_text");
+                    fields.remove("raw_output");
+                }
             }
-            Ok(json!({
+            let mut reply = json!({
                 "threads": s.threads.list("", 500, 0)["threads"],
-                "imported_sessions": vault.get("sessions").cloned().unwrap_or_else(|| json!([])),
+                "imported_sessions": sessions,
                 "runs": runs,
                 "vault": vault,
                 "retention": s.imports.vault_retention(),
                 "tombstone_count": s.imports.state.session_tombstones.len(),
                 "source_files_changed": false,
-            }))
+                "has_more": store_has_more,
+                "next_offset": store_next_offset,
+            });
+            trim_agent_sessions_reply(&mut reply, offset, store_has_more, store_next_offset);
+            Ok(reply)
         }
         "agent_sessions.open" | "agent_sessions.get" => {
             let source = payload.get("source").and_then(Value::as_str).unwrap_or("");
@@ -6736,7 +6956,7 @@ async fn dispatch_rpc(
                         ));
                     }
                     s.domain.runs.remove(&run_id);
-                    s.domain.save_runs().map_err(map_err)?;
+                    s.domain.save_run(&run_id).map_err(map_err)?;
                     let receipt = json!({
                         "receipt_id": new_id(),
                         "issuer": "openbrowser-broker",
@@ -7919,6 +8139,36 @@ async fn dispatch_rpc(
 #[cfg(test)]
 mod reply_tests {
     use super::*;
+
+    #[test]
+    fn a_full_session_vault_cut_sends_whole_sessions_and_a_next_offset() {
+        let sessions: Vec<Value> = (0..500)
+            .map(|number| {
+                json!({
+                    "source": "codex",
+                    "session_id": format!("s-{number}"),
+                    "first_prompt": "x".repeat(3000),
+                })
+            })
+            .collect();
+        let mut reply = json!({
+            "imported_sessions": sessions,
+            "vault": {"total": 500, "has_more": false, "next_offset": 500},
+            "has_more": false,
+            "next_offset": 500,
+        });
+        trim_agent_sessions_reply(&mut reply, 100, false, 600);
+        let kept = reply["imported_sessions"].as_array().unwrap();
+        assert!(!kept.is_empty() && kept.len() < 500, "{}", kept.len());
+        assert!(kept
+            .iter()
+            .all(|session| { session["first_prompt"].as_str().unwrap().len() == 3000 }));
+        assert_eq!(reply["has_more"], true);
+        assert_eq!(reply["next_offset"], json!(100 + kept.len()));
+        assert_eq!(reply["vault"]["has_more"], true);
+        assert_eq!(reply["vault"]["next_offset"], json!(100 + kept.len()));
+        assert!(json_bytes(&reply) <= AGENT_SESSIONS_PAYLOAD_BYTES);
+    }
 
     #[test]
     fn a_reply_too_large_for_chrome_becomes_a_reason() {

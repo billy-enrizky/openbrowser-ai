@@ -1,5 +1,6 @@
 ---
 title: "Chrome extension agent workspace"
+icon: "puzzle-piece"
 description: "Open a full-tab OpenBrowser agent IDE with scoped browser control, broker-owned terminals, worktrees, threads, and skills."
 ---
 
@@ -51,6 +52,13 @@ Click the OpenBrowser action to connect automatically. The native host discovers
 ```
 
 The broker accepts only the matching `chrome-extension://` Origin.
+
+The first connection with a real home folder prepares the workspace once:
+
+- It uses the `openbrowser-ai` command line tool when it is already present. When it is missing, it installs it with `uv tool install openbrowser-ai`, `pipx install openbrowser-ai`, or `python3 -m pip install --user openbrowser-ai`, whichever installer is available.
+- It adds the `openbrowser` MCP server (`openbrowser-ai --mcp`) to the settings of the agents that are installed: Codex (`.codex/config.toml`), Claude Code (`.claude.json`), Antigravity (`.gemini/config/mcp_config.json`), OpenCode (`.config/opencode/opencode.json`), and Cursor (`.cursor/mcp.json`). It writes only when the change is a pure addition of that server.
+- Before the first change to a settings file, it keeps the file as it was at `<file>.before-openbrowser`. The copy is written once and later changes leave it alone.
+- A Codex `config.toml` keeps its comments, key order, and spacing. Only the added, updated, or removed server entries are written.
 
 ## 2. What the workspace provides
 

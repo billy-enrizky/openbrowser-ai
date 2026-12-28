@@ -761,4 +761,66 @@ mod tests {
         assert_eq!(gemini["status"], "skipped", "{result}");
         assert_eq!(fs::read_to_string(&bad).unwrap(), "not json at all");
     }
+
+    #[test]
+    fn mcp_install_keeps_codex_config_text_and_writes_one_backup() {
+        let home = TempDir::new().unwrap();
+        let data = TempDir::new().unwrap();
+        fs::create_dir_all(home.path().join(".codex")).unwrap();
+        let original = "# my codex settings\nmodel = \"gpt-5\"\n\n# keep this spacing\nmodel_provider = \"openai\"\n\n[projects.\"/tmp/work\"]\ntrust_level = \"trusted\"\n";
+        let config = home.path().join(".codex/config.toml");
+        fs::write(&config, original).unwrap();
+        let settings = SettingsAndMcpStore::open(data.path(), home.path().to_path_buf()).unwrap();
+        let redactor = Redactor::new();
+        let cli = json!({"path": "/opt/openbrowser-ai", "version": "1.0.0"});
+        let installed = BTreeMap::new();
+        let first = ensure_mcp_installed(&settings, &redactor, &cli, &installed, home.path());
+        assert_eq!(first["status"], "applied", "{first}");
+
+        let text = fs::read_to_string(&config).unwrap();
+        assert!(text.starts_with(original), "{text}");
+        assert!(text.contains("[mcp_servers.openbrowser]"), "{text}");
+        let backup = home.path().join(".codex/config.toml.before-openbrowser");
+        assert_eq!(fs::read(&backup).unwrap(), original.as_bytes());
+
+        // A later change rewrites the server and keeps the first copy untouched.
+        let spec = json!({"openbrowser": {"command": "/new/openbrowser-ai", "args": ["--mcp"]}});
+        let diff = settings
+            .mcp_diff(
+                &json!({
+                    "harness_id": "codex",
+                    "relative_path": ".codex/config.toml",
+                    "servers": spec,
+                }),
+                &redactor,
+            )
+            .unwrap();
+        assert_eq!(diff["updated_servers"], json!(["openbrowser"]), "{diff}");
+        let applied = settings
+            .mcp_apply(
+                &json!({
+                    "harness_id": "codex",
+                    "relative_path": ".codex/config.toml",
+                    "servers": spec,
+                    "confirmed": true,
+                    "base_sha256": diff["base_sha256"],
+                    "next_sha256": diff["next_sha256"],
+                }),
+                &redactor,
+            )
+            .unwrap();
+        assert_eq!(
+            applied["updated_servers"],
+            json!(["openbrowser"]),
+            "{applied}"
+        );
+        let updated = fs::read_to_string(&config).unwrap();
+        assert!(updated.contains("# my codex settings"), "{updated}");
+        assert!(updated.contains("# keep this spacing"), "{updated}");
+        assert!(
+            updated.contains("command = \"/new/openbrowser-ai\""),
+            "{updated}"
+        );
+        assert_eq!(fs::read(&backup).unwrap(), original.as_bytes());
+    }
 }

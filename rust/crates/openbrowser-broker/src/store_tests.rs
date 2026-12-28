@@ -172,25 +172,68 @@ fn a_journal_without_a_chain_is_continued_once() {
 }
 
 #[test]
-fn a_full_journal_refuses_events_and_stays_unchanged() {
-    let journal = Journal::with(&["one"]);
-    let before = journal.text();
-    let mut store = EventStore::open(journal.path(), before.len()).unwrap();
-    assert!(store.ensure_writable().unwrap_err().contains("quota"));
-    assert!(store
-        .append("two", json!({}))
-        .unwrap_err()
-        .contains("quota"));
-    assert_eq!(journal.text(), before);
-    assert_eq!((store.sequence, store.current_bytes), (1, before.len()));
-    assert_eq!(store.iter_events(None).len(), 1);
+fn a_full_journal_continues_in_a_new_file() {
+    let journal = Journal::with(&["one", "two"]);
+    let first = journal.text();
+    let last_hash = {
+        let second: Value = serde_json::from_str(first.lines().nth(1).unwrap()).unwrap();
+        second["chain_hash"].as_str().unwrap().to_string()
+    };
+    let mut store = EventStore::open(journal.path(), first.len()).unwrap();
+    assert_eq!(store.current_bytes, first.len());
+    store.append("three", json!({"value": 3})).unwrap();
+
+    let archive = journal.dir.path().join("journal").join("events-1-2.jsonl");
+    assert_eq!(fs::read_to_string(&archive).unwrap(), first);
+    let text = journal.text();
+    let continued: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    assert_eq!(continued["type"], "journal.continued");
+    assert_eq!(continued["sequence"], 2);
+    assert_eq!(continued["chain_hash"], last_hash.as_str());
+
+    // A restart reads the old file and the new one, and the numbers go on.
+    let mut store = journal.open().unwrap();
+    assert_eq!(store.sequence, 3);
+    assert_eq!(store.iter_events(None).len(), 3);
+    assert_eq!(store.iter_events(None)[2]["event"], "three");
+    store.append("four", json!({"value": 4})).unwrap();
+    assert_eq!(journal.open().unwrap().sequence, 4);
+
+    // A changed first line of the new file is refused.
+    let good: Vec<String> = journal.text().lines().map(str::to_string).collect();
+    let mut changed = good.clone();
+    changed[0] = changed[0].replace(r#""sequence":2"#, r#""sequence":7"#);
+    journal.write(&changed);
+    journal.refused("seq");
+    let mut changed = good.clone();
+    changed[0] = changed[0].replace(&last_hash, &"0".repeat(64));
+    journal.write(&changed);
+    journal.refused("chain");
+    journal.write(&good);
+    assert_eq!(journal.open().unwrap().sequence, 4);
+
+    // Old files are dropped once there are more than sixteen, and an older number
+    // starts at the first event still held.
+    let mut store = EventStore::open(journal.path(), 1).unwrap();
+    for at in 5..=30u64 {
+        store.append("more", json!({"value": at})).unwrap();
+    }
+    let archives = fs::read_dir(journal.dir.path().join("journal"))
+        .unwrap()
+        .count();
+    assert_eq!(archives, 16);
+    let (batch, _, _) = store.page(0, 100, 1_048_576);
+    assert_eq!(batch.len(), 17);
+    assert_eq!(batch[0]["seq"], 14);
+    assert_eq!(batch.last().unwrap()["seq"], 30);
+    assert_eq!(journal.open().unwrap().sequence, 30);
 
     // The marker of an old journal is written even when there is no room for events.
     let old = Journal::new();
     old.write(&[legacy(1)]);
     let mut store = EventStore::open(old.path(), 1).unwrap();
     assert_eq!(old.markers(), 1);
-    assert!(store.append("two", json!({})).is_err());
+    assert!(store.append("two", json!({})).is_ok());
 }
 
 #[test]
@@ -230,8 +273,10 @@ fn an_effect_is_recorded_before_it_runs_and_answers_again_afterwards() {
         .unwrap();
     outbox.apply(&started["payload"]);
     assert_eq!(outbox.entries["start:r1"]["status"], "running");
-    let again = outbox.next_start("terminal.start", "start:r1", json!({}));
+    let again = outbox.next_start("terminal.start", "start:r1", json!({"request_id": "r1"}));
     assert!(again.unwrap_err().contains("already running"));
+    let other = outbox.next_start("terminal.start", "start:r1", json!({"request_id": "r2"}));
+    assert!(other.unwrap_err().contains("other values"));
 
     let end = outbox.next_end("start:r1", Ok(&json!({"terminal_id": "t1"})));
     let ended = events.append("effect.succeeded", end.unwrap()).unwrap();
@@ -380,4 +425,20 @@ fn broker_lock_prevents_second_instance() {
     let dir = TempDir::new().unwrap();
     let _lock1 = BrokerLock::acquire(dir.path()).unwrap();
     assert!(BrokerLock::acquire(dir.path()).is_err());
+}
+
+#[test]
+fn a_state_file_that_is_no_text_is_set_aside() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("connectors.json");
+    let bytes = [0xff_u8, 0xfe];
+    fs::write(&path, bytes).unwrap();
+    let (version, data) = read_versioned(&path).unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    assert!(data.is_none());
+    assert!(!path.exists());
+    assert_eq!(
+        fs::read(dir.path().join("connectors.json.damaged")).unwrap(),
+        bytes
+    );
 }

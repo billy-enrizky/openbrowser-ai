@@ -102,6 +102,7 @@ export function SessionVaultView({
   onOpenThread?: (threadId: string) => void;
 }) {
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [vault, setVault] = useState<Record<string, unknown> | null>(null);
   const [query, setQuery] = useState("");
@@ -155,6 +156,40 @@ export function SessionVaultView({
   );
   const runs = useMemo(() => (Array.isArray(vault?.runs) ? (vault.runs as VaultRunRow[]) : []), [vault]);
   const tombstoneCount = rowNumber(vault?.tombstone_count);
+  const hasMore = vault?.has_more === true;
+
+  const loadMore = useCallback(async () => {
+    if (!connected || loadingMore) return;
+    const offset = rowNumber(vault?.next_offset) || sessions.length;
+    setLoadingMore(true);
+    setActionError(null);
+    try {
+      const res = await broker.request("agent_sessions.list", { limit: 500, offset });
+      const record = (res ?? {}) as Record<string, unknown>;
+      setVault((current) => {
+        const before = Array.isArray(current?.imported_sessions)
+          ? (current.imported_sessions as VaultSessionRow[])
+          : [];
+        const next = Array.isArray(record.imported_sessions)
+          ? (record.imported_sessions as VaultSessionRow[])
+          : [];
+        const seen = new Set(before.map((session) => `${String(session.source ?? "")}:${String(session.session_id ?? "")}`));
+        const added = next.filter((session) => {
+          const key = `${String(session.source ?? "")}:${String(session.session_id ?? "")}`;
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+        return { ...current, ...record, imported_sessions: [...before, ...added] };
+      });
+    } catch (err) {
+      const message = userErrorMessage(err, "Failed to load more sessions");
+      setActionError(message);
+      toast.error(message);
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [broker, connected, loadingMore, sessions.length, vault?.next_offset]);
 
   const sourceOptions = useMemo(
     () => [...new Set(sessions.map((session) => String(session.source ?? "")).filter(Boolean))].sort((a, b) => a.localeCompare(b)),
@@ -632,6 +667,20 @@ export function SessionVaultView({
                 </div>
               ))
             )}
+            {hasMore ? (
+              <div className="resource-row-actions">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  data-testid="vault-show-more"
+                  loading={loadingMore}
+                  disabled={!connected || loadingMore}
+                  onClick={() => void loadMore()}
+                >
+                  Show more
+                </Button>
+              </div>
+            ) : null}
           </section>
 
           <section className="resource-section" aria-labelledby="vault-runs-heading">

@@ -212,9 +212,10 @@ async fn a_run_is_streamed_cleaned_and_keeps_its_prompt_private() {
     });
     let of_run: String = of_run.map(Value::to_string).collect();
     let listed = ok(&mut ws, "terminal.list", json!({})).await.to_string();
-    let saved = ["runs.json", "terminals.json"]
-        .map(|name| fs::read_to_string(broker.data_dir().join(name)).unwrap())
-        .concat();
+    let mut saved = fs::read_to_string(broker.data_dir().join("terminals.json")).unwrap();
+    for entry in fs::read_dir(broker.data_dir().join("runs")).unwrap() {
+        saved.push_str(&fs::read_to_string(entry.unwrap().path()).unwrap());
+    }
     for (place, text) in [("events", of_run), ("the list", listed), ("files", saved)] {
         assert!(
             !text.contains("should-not-exist"),
@@ -514,6 +515,7 @@ async fn a_run_works_in_the_chosen_folder_then_the_worktree_then_the_project() {
     };
     let (explicit, worktree, project) = (folder("explicit"), folder("worktree"), folder("project"));
     let missing = home.path().join("missing").to_string_lossy().into_owned();
+    let empty = String::new();
     for (cwd, tree, root, expected) in [
         (
             Some(&explicit),
@@ -522,9 +524,12 @@ async fn a_run_works_in_the_chosen_folder_then_the_worktree_then_the_project() {
             Some(&explicit),
         ),
         (None, Some(&worktree), Some(&project), Some(&worktree)),
-        (None, Some(&missing), Some(&project), Some(&project)),
+        // The work of this thread is in its own copy. The project itself stays as it is.
+        (None, Some(&missing), Some(&project), None),
         (None, None, Some(&missing), None),
         (None, Some(&missing), Some(&missing), None),
+        // New thread from the page sends an empty worktree; it means the project folder.
+        (None, Some(&empty), Some(&project), Some(&project)),
     ] {
         let thread = json!({"title": "Folder", "worktree": tree, "project": root});
         let thread = ok(&mut ws, "thread.create", thread).await["thread_id"].clone();
@@ -617,6 +622,110 @@ async fn a_run_that_was_active_during_a_crash_is_failed_and_frees_the_thread() {
 }
 
 #[tokio::test]
+async fn a_queued_message_that_cannot_start_does_not_block_the_thread() {
+    let home = Home::new(&[json!("@touch started"), json!("@wait go"), says("First.")]);
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let thread = new_thread(&mut ws).await;
+    let run_id = start(&mut ws, &thread, "first").await;
+    home.until_file("started").await;
+    let huge = "x".repeat(140_000);
+    ok(
+        &mut ws,
+        "thread.queue.add",
+        json!({"thread_id": thread, "prompt": huge, "permission_mode": "supervised"}),
+    )
+    .await;
+    fs::write(home.bin().join("go"), "").unwrap();
+    let first = end(&mut ws, &run_id).await;
+    assert_eq!(first["status"], "completed");
+
+    let queue = wait_until(20, "the queued message fails to start", async || {
+        let detail = ok(&mut ws, "thread.get", json!({"thread_id": thread})).await;
+        let queue = detail["queue"].clone();
+        let failed = queue["queue"]
+            .as_array()
+            .and_then(|items| items.first())
+            .is_some_and(|item| item["status"] == "failed");
+        failed.then_some(queue)
+    })
+    .await;
+    assert_eq!(queue["paused"], true, "{queue}");
+    assert_eq!(queue["state"], "queued", "{queue}");
+    let seen = events(&mut ws).await;
+    let failed = seen
+        .iter()
+        .find(|event| event["event"] == "thread.queue.failed")
+        .expect("thread.queue.failed is recorded");
+    assert_eq!(failed["payload"]["thread_id"], thread);
+    assert!(
+        failed["payload"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("prompt"),
+        "{failed}"
+    );
+
+    // Without cancelling, an explicit resume skips the failed record and starts
+    // the next waiting message.
+    home.play(&[says("After the failure.")]);
+    ok(
+        &mut ws,
+        "thread.queue.add",
+        json!({"thread_id": thread, "prompt": "after the failure", "permission_mode": "supervised"}),
+    )
+    .await;
+    let resumed = ok(&mut ws, "thread.queue.resume", json!({"thread_id": thread})).await;
+    assert_eq!(resumed["resumed"], true, "{resumed}");
+    let followed = end(&mut ws, &resumed["run"]["run_id"]).await;
+    assert_eq!(followed["status"], "completed");
+    assert_eq!(followed["assistant_text"], "After the failure.");
+
+    // After cancelling the failed message the thread takes a new message directly.
+    let thread2 = new_thread(&mut ws).await;
+    home.play(&[
+        json!("@touch second-started"),
+        json!("@wait second-go"),
+        says("Second thread."),
+    ]);
+    let second_run = start(&mut ws, &thread2, "second thread first").await;
+    home.until_file("second-started").await;
+    ok(
+        &mut ws,
+        "thread.queue.add",
+        json!({"thread_id": thread2, "prompt": "y".repeat(140_000), "permission_mode": "supervised"}),
+    )
+    .await;
+    fs::write(home.bin().join("second-go"), "").unwrap();
+    assert_eq!(end(&mut ws, &second_run).await["status"], "completed");
+    let failed2 = wait_until(20, "the second queued message fails to start", async || {
+        let detail = ok(&mut ws, "thread.get", json!({"thread_id": thread2})).await;
+        let queue = detail["queue"].clone();
+        let failed = queue["queue"]
+            .as_array()
+            .and_then(|items| items.first())
+            .is_some_and(|item| item["status"] == "failed");
+        failed.then_some(queue)
+    })
+    .await;
+    let failed_id = failed2["queue"][0]["queue_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    ok(
+        &mut ws,
+        "thread.queue.cancel",
+        json!({"thread_id": thread2, "queue_id": failed_id}),
+    )
+    .await;
+    home.play(&[says("Fresh after cancel.")]);
+    let direct = start(&mut ws, &thread2, "fresh after cancel").await;
+    let done = end(&mut ws, &direct).await;
+    assert_eq!(done["status"], "completed");
+    assert_eq!(done["assistant_text"], "Fresh after cancel.");
+}
+
+#[tokio::test]
 async fn a_run_continues_while_the_page_is_closed() {
     let home = Home::new(&[json!("@touch started"), json!("@wait go"), says("Done.")]);
     let broker = start_broker(home.path()).await;
@@ -638,4 +747,129 @@ async fn a_run_continues_while_the_page_is_closed() {
     assert!(run["assistant_text"].as_str().unwrap().contains("Done."));
     let recorded = events(&mut ws).await;
     assert!(recorded.iter().any(|e| e["event"] == "run.completed"));
+}
+
+#[tokio::test]
+async fn a_changing_run_writes_only_its_own_file() {
+    let home = Home::new(&[says("First.")]);
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let thread = new_thread(&mut ws).await;
+    let first_run = start(&mut ws, &thread, "first").await;
+    assert_eq!(end(&mut ws, &first_run).await["status"], "completed");
+    home.play(&[says("Second.")]);
+    let second_run = start(&mut ws, &thread, "second").await;
+    assert_eq!(end(&mut ws, &second_run).await["status"], "completed");
+
+    home.play(&[says("One."), json!("@sleep 1200"), says("Two.")]);
+    let running = start(&mut ws, &thread, "third").await;
+    wait_until(20, "the answer starts", async || {
+        let run = ok(&mut ws, "run.get", json!({"run_id": running})).await["run"].clone();
+        run["assistant_text"]
+            .as_str()
+            .is_some_and(|text| text.contains("One."))
+            .then_some(())
+    })
+    .await;
+
+    let runs_dir = broker.data_dir().join("runs");
+    let file = |id: &Value| runs_dir.join(format!("{}.json", id.as_str().unwrap()));
+    let first_before = fs::metadata(file(&first_run)).unwrap().modified().unwrap();
+    let second_before = fs::metadata(file(&second_run)).unwrap().modified().unwrap();
+    let running_before = fs::metadata(file(&running)).unwrap().modified().unwrap();
+
+    let done = end(&mut ws, &running).await;
+    assert_eq!(done["status"], "completed");
+    assert!(done["assistant_text"].as_str().unwrap().contains("Two."));
+    assert_eq!(
+        fs::metadata(file(&first_run)).unwrap().modified().unwrap(),
+        first_before,
+        "the first run did not change"
+    );
+    assert_eq!(
+        fs::metadata(file(&second_run)).unwrap().modified().unwrap(),
+        second_before,
+        "the second run did not change"
+    );
+    assert_ne!(
+        fs::metadata(file(&running)).unwrap().modified().unwrap(),
+        running_before,
+        "the run that answered was saved"
+    );
+}
+
+#[tokio::test]
+async fn an_old_runs_file_is_read_once_and_kept_as_moved() {
+    let home = Home::new(&[says("Done.")]);
+    let mut broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let thread = new_thread(&mut ws).await;
+    let run_id = start(&mut ws, &thread, "hello").await;
+    end(&mut ws, &run_id).await;
+    broker.stop();
+
+    // Put what the broker saved into the old single-list layout.
+    let runs_dir = broker.data_dir().join("runs");
+    let mut map = serde_json::Map::new();
+    for entry in fs::read_dir(&runs_dir).unwrap() {
+        let path = entry.unwrap().path();
+        let envelope: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let id = path.file_stem().unwrap().to_string_lossy().to_string();
+        map.insert(id, envelope["data"].clone());
+    }
+    let legacy = serde_json::to_string(&json!({"schema_version": 1, "data": map})).unwrap();
+    fs::remove_dir_all(&runs_dir).unwrap();
+    fs::write(broker.data_dir().join("runs.json"), &legacy).unwrap();
+
+    broker.start().await;
+    let mut ws = pair(&broker).await;
+    let run = ok(&mut ws, "run.get", json!({"run_id": run_id})).await["run"].clone();
+    assert_eq!(run["status"], "completed");
+    assert!(!broker.data_dir().join("runs.json").exists());
+    assert_eq!(
+        fs::read_to_string(broker.data_dir().join("runs.json.moved")).unwrap(),
+        legacy
+    );
+    assert!(runs_dir
+        .join(format!("{}.json", run_id.as_str().unwrap()))
+        .is_file());
+
+    // A restart reads the runs folder and does not ask for the old file again.
+    broker.restart().await;
+    let mut ws = pair(&broker).await;
+    let run = ok(&mut ws, "run.get", json!({"run_id": run_id})).await["run"].clone();
+    assert_eq!(run["status"], "completed");
+    assert!(!broker.data_dir().join("runs.json").exists());
+    assert!(broker.data_dir().join("runs.json.moved").is_file());
+}
+
+#[tokio::test]
+async fn two_hundred_and_one_runs_leave_two_hundred_files() {
+    let home = TempDir::new().unwrap();
+    let mut broker = start_broker(home.path()).await;
+    broker.stop();
+    let runs_dir = broker.data_dir().join("runs");
+    fs::create_dir_all(&runs_dir).unwrap();
+    for at in 0..201i64 {
+        let record = json!({
+            "run_id": format!("run-{at:03}"), "thread_id": "t1", "harness_id": "codex",
+            "permission_mode": "supervised", "status": "completed",
+            "created_at_ms": 1_700_000_000_000i64 + at,
+            "assistant_text": "", "assistant_chars": 0, "raw_output": "", "tools": [],
+            "subagents": [], "usage": {}, "error": null, "provenance": {"kind": "user"},
+        });
+        let envelope = json!({"schema_version": 1, "data": record});
+        fs::write(
+            runs_dir.join(format!("run-{at:03}.json")),
+            envelope.to_string(),
+        )
+        .unwrap();
+    }
+    broker.start().await;
+    let mut ws = pair(&broker).await;
+    let listed = ok(&mut ws, "run.list", json!({})).await;
+    assert_eq!(listed["runs"].as_array().unwrap().len(), 200);
+    assert_eq!(fs::read_dir(&runs_dir).unwrap().count(), 200);
+    let missing = rpc(&mut ws, "run.get", json!({"run_id": "run-000"})).await;
+    assert_eq!(missing["type"], "run.get.error", "{missing}");
 }
