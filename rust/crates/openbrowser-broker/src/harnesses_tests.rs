@@ -194,6 +194,19 @@ fn each_agent_gets_its_own_options_and_the_prompt_as_one_argument() {
 }
 
 #[test]
+fn cursor_gets_the_effort_once_in_the_model_name() {
+    for (model, effort, wanted) in [
+        ("gpt-5.3-codex", "high", "gpt-5.3-codex-high"),
+        ("gpt-5.3-codex-high", "high", "gpt-5.3-codex-high"),
+        ("claude-opus-4-8", "low", "claude-opus-4-8-thinking-low"),
+        ("claude-opus-4-8", "default", "claude-opus-4-8"),
+        ("auto", "high", "auto"),
+    ] {
+        assert_eq!(cursor_model(model, effort), wanted);
+    }
+}
+
+#[test]
 fn a_profile_brings_its_provider_key_and_models() {
     let home = Home::new();
     let catalog = json!({"models": [

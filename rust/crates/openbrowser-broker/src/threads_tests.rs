@@ -122,6 +122,12 @@ fn a_long_conversation_is_read_page_by_page() {
         2
     );
     assert!(threads.page("other", 2, None, None).is_err());
+
+    // Earlier versions had no limit for one message. It must not hide the ones before it.
+    let old = &mut threads.threads.get_mut(&id).unwrap().messages;
+    old[5].content = "x".repeat(600_000);
+    let page = threads.page(&id, 500, Some(6), None).unwrap();
+    assert_eq!(page["next_before_index"], 5);
 }
 
 #[test]

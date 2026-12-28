@@ -206,10 +206,12 @@ fn nothing_is_removed_when_the_work_cannot_be_archived() {
 fn a_diff_shows_changes_without_secrets_and_says_why_it_is_empty() {
     let repo = Repo::with(&[
         ("README.md", "hello\n"),
+        ("menü.txt", "soup\n"),
         (".env", "TOKEN=old\n"),
         ("credentials.json", "{\"token\": \"old\"}\n"),
     ]);
     write(&repo.root().join("README.md"), "hello\nvisible change\n");
+    write(&repo.root().join("menü.txt"), "salad\n");
     write(&repo.root().join(".env"), "TOKEN=DIFF_SECRET\n");
     write(
         &repo.root().join("credentials.json"),
@@ -217,7 +219,7 @@ fn a_diff_shows_changes_without_secrets_and_says_why_it_is_empty() {
     );
     let shown = repo.manager.diff(None, None).unwrap();
     let text = shown["diff"].as_str().unwrap();
-    assert!(text.contains("visible change"));
+    assert!(text.contains("visible change") && text.contains("b/menü.txt"));
     assert!(!text.contains("DIFF_SECRET") && !text.contains("CREDENTIAL_SECRET"));
     assert_eq!(shown["error"], Value::Null);
 
@@ -374,6 +376,9 @@ fn a_repository_inside_a_worktree_is_never_thrown_away() {
     ] {
         git_write_cmd(&nested, &args).unwrap();
     }
+    let error = repo.clean(&target).unwrap_err();
+    assert!(error.contains("library"), "{error}");
+    git_write_cmd(&target, &["add", "library"]).unwrap();
     let error = repo.clean(&target).unwrap_err();
     assert!(error.contains("library"), "{error}");
     assert!(nested.join("work.txt").is_file());
