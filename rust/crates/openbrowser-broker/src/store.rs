@@ -85,7 +85,10 @@ pub fn read_versioned(path: &Path) -> Result<(u32, Option<Value>), String> {
     let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
     let parsed: Value = match serde_json::from_str(&text) {
         Ok(v) => v,
-        Err(_) => return Ok((SCHEMA_VERSION, None)),
+        Err(_) => {
+            set_aside(path)?;
+            return Ok((SCHEMA_VERSION, None));
+        }
     };
     if let Some(obj) = parsed.as_object() {
         if let Some(ver) = obj.get("schema_version").and_then(Value::as_u64) {
@@ -100,6 +103,14 @@ pub fn read_versioned(path: &Path) -> Result<(u32, Option<Value>), String> {
         }
     }
     Ok((1, Some(parsed)))
+}
+
+/// Keeps an unreadable file for inspection, so the next save does not replace it.
+pub fn set_aside(path: &Path) -> Result<(), String> {
+    let mut damaged = path.as_os_str().to_owned();
+    damaged.push(".damaged");
+    eprintln!("{} is damaged and was set aside", path.display());
+    fs::rename(path, PathBuf::from(damaged)).map_err(|e| format!("set aside damaged file: {e}"))
 }
 
 pub fn write_versioned(path: &Path, data: &Value) -> Result<(), String> {
