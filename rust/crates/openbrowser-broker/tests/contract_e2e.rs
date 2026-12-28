@@ -937,3 +937,37 @@ async fn session_list_shows_who_is_connected_and_drops_revoked_sessions() {
     assert_eq!(sessions.len(), 1, "{listed}");
     assert_ne!(sessions[0]["client_id"], offline);
 }
+
+#[tokio::test]
+async fn a_typed_command_runs_in_the_shell_of_the_system() {
+    let home = TempDir::new().unwrap();
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    // The Terminal page sends these arguments and asks for no variables.
+    let shell: &[&str] = if cfg!(windows) {
+        &["powershell.exe", "-NoProfile", "-Command"]
+    } else {
+        &["/bin/sh", "-c"]
+    };
+    let mut argv = shell.to_vec();
+    argv.push("echo \"one two\"");
+    let request = rpc(
+        &mut ws,
+        "terminal.request",
+        json!({"argv": argv, "cwd": home.path(), "env_keys": [], "permission_mode": "supervised"}),
+    )
+    .await["payload"]
+        .clone();
+    decide(&mut ws, &request, "approved").await;
+    let start = json!({"request_id": request["request_id"]});
+    let started = rpc(&mut ws, "terminal.start", start).await;
+    assert_eq!(started["type"], "terminal.start.ok", "{started}");
+    let ended = wait_until(30, "the command ends", async || {
+        let listed = rpc(&mut ws, "terminal.list", json!({})).await;
+        let terminal = listed["payload"]["terminals"][0].clone();
+        (terminal["status"] == "exited" || terminal["status"] == "failed").then_some(terminal)
+    })
+    .await;
+    assert_eq!(ended["exit_code"], 0, "{ended}");
+    assert_eq!(ended["output"].as_str().unwrap().trim(), "one two");
+}
