@@ -57,7 +57,13 @@ def test_readme_privacy_permissions_and_store_listing_are_complete() -> None:
     assert "permission-justifications.md" in readme and "privacy.html" in readme
     for permission in manifest["permissions"] + manifest["optional_permissions"]:
         assert f"`{permission}`" in justifications, permission
-    for phrase in ("Page text and screenshots", "does not sell data", "OS-backed secret store", "data-flow"):
+    for phrase in (
+        "Page text and screenshots",
+        "does not sell data",
+        "encrypted for your Windows account",
+        "a file only your account can read",
+        "data-flow",
+    ):
         assert phrase in privacy, phrase
     assert "extension/privacy.html" in listing
     assert "extension/store/screenshot-1280x800-dark.png" in listing
