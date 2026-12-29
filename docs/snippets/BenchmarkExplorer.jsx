@@ -18,15 +18,45 @@ function geometricMean(values) {
   return Math.exp(positive.reduce((total, value) => total + Math.log(value), 0) / positive.length);
 }
 
+function arithmeticMean(values) {
+  const finite = values.filter((value) => typeof value === "number" && Number.isFinite(value));
+  if (!finite.length) return null;
+  return finite.reduce((total, value) => total + value, 0) / finite.length;
+}
+
+function summaryMethod(values) {
+  const finite = values.filter((value) => typeof value === "number" && Number.isFinite(value));
+  return finite.some((value) => value <= 0) ? "arithmetic" : "geometric";
+}
+
+function summaryMean(values, method) {
+  return method === "arithmetic" ? arithmeticMean(values) : geometricMean(values);
+}
+
 function multiplier(value, best) {
-  const ratio = best > 0 ? value / best : 1;
+  if (!(best > 0) || !Number.isFinite(value)) return "n/a";
+  const ratio = value / best;
   return `${ratio < 10 ? ratio.toFixed(1) : ratio.toFixed(0)}x`;
 }
 
+function axisScale(best, worst) {
+  if (Number.isFinite(best) && best > 0 && Number.isFinite(worst) && worst > best) {
+    const maximum = worst / best;
+    if (Number.isFinite(maximum)) return { kind: "ratio", base: best, maximum };
+  }
+  if (Number.isFinite(worst) && worst > 0) return { kind: "linear", base: 0, maximum: worst };
+  return { kind: "flat", base: 0, maximum: 1 };
+}
+
+function scalePosition(value, scale) {
+  if (scale.kind === "flat" || !Number.isFinite(value)) return 100;
+  const normalized =
+    scale.kind === "ratio" ? Math.log(value / scale.base) / Math.log(scale.maximum) : value / scale.maximum;
+  return 4 + 96 * Math.max(0, Math.min(1, normalized));
+}
+
 function barPosition(value, best, worst) {
-  if (worst <= best) return 100;
-  const position = Math.log(value / best) / Math.log(worst / best);
-  return 4 + 96 * Math.max(0, Math.min(1, position));
+  return scalePosition(value, axisScale(best, worst));
 }
 
 function formatTick(value) {
@@ -34,12 +64,26 @@ function formatTick(value) {
   return value.toFixed(1).replace(/\.0$/, "");
 }
 
+function formatAbsoluteTick(value) {
+  if (!(value > 0)) return "0";
+  const rounded = value >= 100 ? Math.round(value) : value >= 10 ? Number(value.toFixed(1)) : Number(value.toFixed(2));
+  if (rounded >= 1000) return rounded.toLocaleString("en-US");
+  return rounded.toString();
+}
+
 function axisTicks(best, worst) {
-  const maximum = worst > best ? worst / best : 1;
+  const scale = axisScale(best, worst);
+  if (scale.kind === "flat") return [];
+  if (scale.kind === "linear") {
+    return [0, 0.25, 0.5, 0.75, 1].map((fraction) => {
+      const value = scale.maximum * fraction;
+      return { value, label: formatAbsoluteTick(value) };
+    });
+  }
   const candidates = [1, 2, 3, 5, 10, 20, 30, 50, 100, 300, 1000, 3000, 10000];
-  const ticks = candidates.filter((tick) => tick <= maximum * 1.05);
-  if (ticks.length === 1 && maximum > 1.5) ticks.push(maximum);
-  return ticks;
+  const ticks = candidates.filter((tick) => tick <= scale.maximum * 1.05);
+  if (ticks.length === 1 && scale.maximum > 1.5) ticks.push(scale.maximum);
+  return ticks.map((tick) => ({ value: scale.base * tick, label: `${formatTick(tick)}x` }));
 }
 
 export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
@@ -61,15 +105,24 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
           ? "fewest"
           : "smallest";
 
+  const summary = useMemo(() => {
+    const values = lane.tasks.flatMap((task) => lane.arms.map((arm) => metric.rows[task.id]?.[arm.id]));
+    const method = summaryMethod(values);
+    return { method, label: method === "arithmetic" ? "arithmetic mean" : "geometric mean" };
+  }, [lane, metric]);
+
   const rankedArms = useMemo(() => {
     return lane.arms
       .map((arm) => ({
         ...arm,
-        mean: geometricMean(lane.tasks.map((task) => metric.rows[task.id]?.[arm.id])),
+        mean: summaryMean(
+          lane.tasks.map((task) => metric.rows[task.id]?.[arm.id]),
+          summary.method,
+        ),
       }))
       .filter((arm) => arm.mean !== null)
       .sort((left, right) => left.mean - right.mean);
-  }, [lane, metric]);
+  }, [lane, metric, summary]);
 
   const taskRows = useMemo(() => {
     return lane.tasks.map((task) => {
@@ -149,7 +202,7 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
       </div>
 
       <p className="mt-4 text-[11px] font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400 sm:text-xs">
-        {subject}, best to lowest by geometric mean {metric.label.toLowerCase()}. Hover, focus, or click one to spotlight it across tasks.
+        {subject}, best to lowest by {summary.label} {metric.label.toLowerCase()}. Hover, focus, or click one to spotlight it across tasks.
       </p>
       <div className="mt-2 flex flex-wrap gap-1.5 sm:gap-2">
         {rankedArms.map((arm) => (
@@ -176,6 +229,7 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
 
       <div className="mt-5 space-y-4">
         {taskRows.map(({ task, rows, best, worst }) => {
+          const scale = axisScale(best, worst);
           const ticks = axisTicks(best, worst);
           return (
             <section key={task.id} data-task={task.id} className="rounded-xl border border-gray-200 p-3 dark:border-gray-800 sm:p-4">
@@ -193,12 +247,16 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
                   <div className="hidden items-end gap-3 text-[11px] tabular-nums text-gray-500 dark:text-gray-400 md:flex" aria-hidden="true">
                     <span className="w-36 shrink-0 sm:w-60" />
                     <span className="relative h-4 min-w-0 flex-1">
-                      {ticks.map((tick) => {
-                        const position = barPosition(tick, 1, worst / best);
+                      {ticks.map((tick, index) => {
+                        const position = barPosition(tick.value, best, worst);
                         const translate = position < 10 ? "translateX(0)" : position > 90 ? "translateX(-100%)" : "translateX(-50%)";
+                        const label =
+                          scale.kind === "linear" && index === ticks.length - 1
+                            ? `${tick.label} ${metric.unit}`
+                            : tick.label;
                         return (
-                          <span key={tick} className="absolute bottom-0 whitespace-nowrap" style={{ left: `${position}%`, transform: translate }}>
-                            {formatTick(tick)}x
+                          <span key={tick.label} className="absolute bottom-0 whitespace-nowrap" style={{ left: `${position}%`, transform: translate }}>
+                            {label}
                           </span>
                         );
                       })}
@@ -253,7 +311,7 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
 
       {lane.note ? <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">{lane.note}</p> : null}
       <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">
-        Per-task p50 and p95 values are computed from the scored samples. The summary chips use a geometric mean across task medians. Bar length uses a logarithmic scale from the task best, so small and large values stay readable. Source values are exact; displayed values are rounded.
+        Per-task p50 and p95 values are computed from the scored samples. The summary chips use a geometric mean across task medians, or an arithmetic mean when a metric includes a zero task median. Bar length uses a logarithmic scale from the task best, with a linear scale from zero when the task best is zero. Source values are exact; displayed values are rounded.
       </p>
     </div>
   );
