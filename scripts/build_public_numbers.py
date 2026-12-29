@@ -711,9 +711,7 @@ def _gate_block(
     for label, tasks in (("cold", COLD_TASKS), ("warm", WARM_TASKS)):
         table = interactive[label]
         for task in tasks:
-            ob = {
-                arm: table[task][arm]["p50_ms"] for arm in table[task] if arm.startswith("openbrowser-")
-            }
+            ob = {arm: table[task][arm]["p50_ms"] for arm in table[task] if arm.startswith("openbrowser-")}
             ob_arm = min(ob, key=ob.get)
             for arm in OWN_ENGINE_COMPARATORS:
                 value = table[task].get(arm)
