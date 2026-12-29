@@ -227,7 +227,7 @@ def test_comparator_pins_carry_both_engines():
     from benchmarks.interactive.comparator_pins import default_pins
 
     pins = default_pins()
-    assert pins["blood-browser"].expected == "blood-browser 0.1.10"
+    assert pins["blood-browser"].expected == "blood-browser 0.1.12"
     assert pins["bareweb"].expected == "bareweb 0.1.0"
     assert pins["blood-browser"].binary.name == "blood-browser"
     assert pins["bareweb"].binary.name == "bareweb"

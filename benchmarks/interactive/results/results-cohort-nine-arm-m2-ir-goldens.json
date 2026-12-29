@@ -1,0 +1,185 @@
+{
+  "all_match": true,
+  "binary_sha256": "f2e5887ba3b467e307e2a5da54c966696dcb2e9b7f3fd96acd131b12fa2ec0b7",
+  "digest": "dedee112d07f3485e75739baddef153fc75f4780ced32ff5f0c14a0623b9360b",
+  "digest_scope": [
+    "distinct_template_hashes",
+    "entries",
+    "entry_count",
+    "node_fixtures",
+    "per_program_equal",
+    "recognizer_version",
+    "schema"
+  ],
+  "distinct_template_hashes": 6,
+  "entries": [
+    {
+      "path": "tests/native_programs/wizard-a.py",
+      "program": "wizard",
+      "python_rust_match": true,
+      "raw_sha256": "1f80b073c72574c055fb408057d875c406af6d9ec3aa407c4aec6cddc0fddee4",
+      "recognizer_version": "native-program-v2",
+      "template_sha256": "111a4325611e099bc4a3bfd155d904b6439d8fd5d4e76c7e14d6b2f204e85e4f",
+      "variant": "a"
+    },
+    {
+      "path": "tests/native_programs/wizard-b.py",
+      "program": "wizard",
+      "python_rust_match": true,
+      "raw_sha256": "1f80b073c72574c055fb408057d875c406af6d9ec3aa407c4aec6cddc0fddee4",
+      "recognizer_version": "native-program-v2",
+      "template_sha256": "111a4325611e099bc4a3bfd155d904b6439d8fd5d4e76c7e14d6b2f204e85e4f",
+      "variant": "b"
+    },
+    {
+      "path": "tests/native_programs/wizard-c.py",
+      "program": "wizard",
+      "python_rust_match": true,
+      "raw_sha256": "1f80b073c72574c055fb408057d875c406af6d9ec3aa407c4aec6cddc0fddee4",
+      "recognizer_version": "native-program-v2",
+      "template_sha256": "111a4325611e099bc4a3bfd155d904b6439d8fd5d4e76c7e14d6b2f204e85e4f",
+      "variant": "c"
+    },
+    {
+      "path": "tests/native_programs/modal-a.py",
+      "program": "modal",
+      "python_rust_match": true,
+      "raw_sha256": "502fb2e0f5932aac7e1c4e6a4cfb259a4375b21fe1b48fe8d22e41c70ae305ec",
+      "recognizer_version": "native-program-v2",
+      "template_sha256": "a5a6be6312acfba859937e6631d1e4b22558d1c3aaa694e0115b8a79bbc3cb55",
+      "variant": "a"
+    },
+    {
+      "path": "tests/native_programs/modal-b.py",
+      "program": "modal",
+      "python_rust_match": true,
+      "raw_sha256": "502fb2e0f5932aac7e1c4e6a4cfb259a4375b21fe1b48fe8d22e41c70ae305ec",
+      "recognizer_version": "native-program-v2",
+      "template_sha256": "a5a6be6312acfba859937e6631d1e4b22558d1c3aaa694e0115b8a79bbc3cb55",
+      "variant": "b"
+    },
+    {
+      "path": "tests/native_programs/modal-c.py",
+      "program": "modal",
+      "python_rust_match": true,
+      "raw_sha256": "502fb2e0f5932aac7e1c4e6a4cfb259a4375b21fe1b48fe8d22e41c70ae305ec",
+      "recognizer_version": "native-program-v2",
+      "template_sha256": "a5a6be6312acfba859937e6631d1e4b22558d1c3aaa694e0115b8a79bbc3cb55",
+      "variant": "c"
+    },
+    {
+      "path": "tests/native_programs/download-a.py",
+      "program": "download",
+      "python_rust_match": true,
+      "raw_sha256": "9a434b61cef0c52bcb0e2236838d08f18b7c5d92cee0fe257d3a565fa9dba640",
+      "recognizer_version": "native-program-v2",
+      "template_sha256": "2c8191cd93e579cfc74ad748d94e7dd710c78d550ae9cb01f962f752f7398102",
+      "variant": "a"
+    },
+    {
+      "path": "tests/native_programs/download-b.py",
+      "program": "download",
+      "python_rust_match": true,
+      "raw_sha256": "9a434b61cef0c52bcb0e2236838d08f18b7c5d92cee0fe257d3a565fa9dba640",
+      "recognizer_version": "native-program-v2",
+      "template_sha256": "2c8191cd93e579cfc74ad748d94e7dd710c78d550ae9cb01f962f752f7398102",
+      "variant": "b"
+    },
+    {
+      "path": "tests/native_programs/download-c.py",
+      "program": "download",
+      "python_rust_match": true,
+      "raw_sha256": "9a434b61cef0c52bcb0e2236838d08f18b7c5d92cee0fe257d3a565fa9dba640",
+      "recognizer_version": "native-program-v2",
+      "template_sha256": "2c8191cd93e579cfc74ad748d94e7dd710c78d550ae9cb01f962f752f7398102",
+      "variant": "c"
+    },
+    {
+      "path": "tests/native_programs/auth-login-a.py",
+      "program": "auth-login",
+      "python_rust_match": true,
+      "raw_sha256": "baf36c215350398390789b4676bac420526fc0b0ffad7b049159f32d712db633",
+      "recognizer_version": "native-program-v2",
+      "template_sha256": "a422dbc94f01cdb7f4e06f00a9f3d721b5969e9593aad90c4b9f03fbdc27dfb5",
+      "variant": "a"
+    },
+    {
+      "path": "tests/native_programs/auth-login-b.py",
+      "program": "auth-login",
+      "python_rust_match": true,
+      "raw_sha256": "baf36c215350398390789b4676bac420526fc0b0ffad7b049159f32d712db633",
+      "recognizer_version": "native-program-v2",
+      "template_sha256": "a422dbc94f01cdb7f4e06f00a9f3d721b5969e9593aad90c4b9f03fbdc27dfb5",
+      "variant": "b"
+    },
+    {
+      "path": "tests/native_programs/auth-login-c.py",
+      "program": "auth-login",
+      "python_rust_match": true,
+      "raw_sha256": "baf36c215350398390789b4676bac420526fc0b0ffad7b049159f32d712db633",
+      "recognizer_version": "native-program-v2",
+      "template_sha256": "a422dbc94f01cdb7f4e06f00a9f3d721b5969e9593aad90c4b9f03fbdc27dfb5",
+      "variant": "c"
+    },
+    {
+      "path": "tests/native_programs/auth-read-a.py",
+      "program": "auth-read",
+      "python_rust_match": true,
+      "raw_sha256": "3111e5023d0e03a76960ea412e29638a02c0534e76195d884a99a828ca0cb4b9",
+      "recognizer_version": "native-program-v2",
+      "template_sha256": "fc0a3087608b27d6fe42da1bbdcdcf8f078850f7b953489592ddab92d99d53e7",
+      "variant": "a"
+    },
+    {
+      "path": "tests/native_programs/auth-read-b.py",
+      "program": "auth-read",
+      "python_rust_match": true,
+      "raw_sha256": "3111e5023d0e03a76960ea412e29638a02c0534e76195d884a99a828ca0cb4b9",
+      "recognizer_version": "native-program-v2",
+      "template_sha256": "fc0a3087608b27d6fe42da1bbdcdcf8f078850f7b953489592ddab92d99d53e7",
+      "variant": "b"
+    },
+    {
+      "path": "tests/native_programs/auth-read-c.py",
+      "program": "auth-read",
+      "python_rust_match": true,
+      "raw_sha256": "3111e5023d0e03a76960ea412e29638a02c0534e76195d884a99a828ca0cb4b9",
+      "recognizer_version": "native-program-v2",
+      "template_sha256": "fc0a3087608b27d6fe42da1bbdcdcf8f078850f7b953489592ddab92d99d53e7",
+      "variant": "c"
+    },
+    {
+      "path": "tests/native_programs/tabs-a.py",
+      "program": "tabs",
+      "python_rust_match": true,
+      "raw_sha256": "f1fb7ce7624728da43bb8bb160c291b0f9a0bf1b78579918c4a952d17b248a3f",
+      "recognizer_version": "native-program-v2",
+      "template_sha256": "00b457789ff91b80fd6037345fbbd7defdc5d54018af993ab49f85dccb6b8537",
+      "variant": "a"
+    },
+    {
+      "path": "tests/native_programs/tabs-b.py",
+      "program": "tabs",
+      "python_rust_match": true,
+      "raw_sha256": "f1fb7ce7624728da43bb8bb160c291b0f9a0bf1b78579918c4a952d17b248a3f",
+      "recognizer_version": "native-program-v2",
+      "template_sha256": "00b457789ff91b80fd6037345fbbd7defdc5d54018af993ab49f85dccb6b8537",
+      "variant": "b"
+    },
+    {
+      "path": "tests/native_programs/tabs-c.py",
+      "program": "tabs",
+      "python_rust_match": true,
+      "raw_sha256": "f1fb7ce7624728da43bb8bb160c291b0f9a0bf1b78579918c4a952d17b248a3f",
+      "recognizer_version": "native-program-v2",
+      "template_sha256": "00b457789ff91b80fd6037345fbbd7defdc5d54018af993ab49f85dccb6b8537",
+      "variant": "c"
+    }
+  ],
+  "entry_count": 18,
+  "failures": [],
+  "node_fixtures": 37,
+  "per_program_equal": true,
+  "recognizer_version": "native-program-v2",
+  "schema": "openbrowser-native-ir-goldens-v1"
+}

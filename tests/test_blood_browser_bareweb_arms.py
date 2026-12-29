@@ -63,13 +63,13 @@ def test_ordered_product_cards_rejects_a_missing_card():
 
 
 def test_make_scrape_arm_builds_blood_browser_and_bareweb():
-    with patch("benchmarks.scraping.scrape_compare.subprocess.run", return_value=_completed("blood-browser 0.1.10\n")):
+    with patch("benchmarks.scraping.scrape_compare.subprocess.run", return_value=_completed("blood-browser 0.1.12\n")):
         blood = make_scrape_arm("blood-browser", blood_browser_bin="/tmp/blood-browser")
     with patch("benchmarks.scraping.scrape_compare.subprocess.run", return_value=_completed("bareweb 0.1.0\n")):
         bareweb = make_scrape_arm("bareweb", bareweb_bin="/tmp/bareweb")
     assert isinstance(blood, BloodBrowserArm)
     assert blood.name == "blood-browser"
-    assert blood.version == "blood-browser 0.1.10"
+    assert blood.version == "blood-browser 0.1.12"
     assert isinstance(bareweb, BarewebArm)
     assert bareweb.name == "bareweb"
     assert bareweb.version == "bareweb 0.1.0"
@@ -87,7 +87,7 @@ def test_make_scrape_arm_requires_a_binary_when_no_path_or_env(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_blood_browser_commands_and_oracles():
-    with patch("benchmarks.scraping.scrape_compare.subprocess.run", return_value=_completed("blood-browser 0.1.10\n")):
+    with patch("benchmarks.scraping.scrape_compare.subprocess.run", return_value=_completed("blood-browser 0.1.12\n")):
         arm = BloodBrowserArm("/tmp/blood-browser")
 
     def fake_run(command, **_kwargs):
@@ -156,12 +156,12 @@ def test_environment_records_blood_browser_and_bareweb_identity(tmp_path, monkey
     bareweb = tmp_path / "bareweb"
     blood.write_text("blood")
     bareweb.write_text("bareweb")
-    with patch("benchmarks.scraping.scrape_compare.subprocess.run", return_value=_completed("blood-browser 0.1.10\n")):
+    with patch("benchmarks.scraping.scrape_compare.subprocess.run", return_value=_completed("blood-browser 0.1.12\n")):
         blood_arm = BloodBrowserArm(str(blood))
     with patch("benchmarks.scraping.scrape_compare.subprocess.run", return_value=_completed("bareweb 0.1.0\n")):
         bare_arm = BarewebArm(str(bareweb))
     environment = scrape_compare._environment(None, {}, None, None, blood_arm, bare_arm)
-    assert environment["blood_browser"]["version"] == "blood-browser 0.1.10"
+    assert environment["blood_browser"]["version"] == "blood-browser 0.1.12"
     assert environment["blood_browser"]["binary_sha256"]
     assert environment["bareweb"]["version"] == "bareweb 0.1.0"
     assert environment["bareweb"]["engine"] == "quickjs"
