@@ -30,7 +30,7 @@ import { resolveBrowserAddress } from "../lib/browser-address";
 import { BrokerError, GIT_NETWORK_TIMEOUT_MS, GITHUB_CLI_TIMEOUT_MS, userErrorMessage, utf8ByteLength, type BrokerClient } from "../lib/protocol";
 import { clampInspectorWidth, INSPECTOR_MAX, INSPECTOR_MIN, useWorkspaceStore, type LocalReceipt, type RunSnapshot, type StopReceipt, type TerminalRequest } from "../state/store";
 import { shellArgv } from "../lib/shell-command";
-import { activeSubagents, isActiveSubagent, mergeSubagent, subagentActionLabel, subagentDuration, subagentStatusLabel, subagentStepLabel, subagentStepStatusVisible } from "../lib/subagents";
+import { activeSubagents, isActiveSubagent, mergeSubagent, mergeSubagentList, subagentActionLabel, subagentDuration, subagentStatusLabel, subagentStepLabel, subagentStepStatusVisible } from "../lib/subagents";
 import { approvalOutcome, approvalPending, eventLabel, type ApprovalRequest, type HostSession, type Project, type RunSubagent, type Thread, type ThreadMessage, type Worktree } from "../lib/workspace-types";
 import { HostsSettings } from "./HostsSettings";
 import { OrchestratorPanel } from "./OrchestratorPanel";
@@ -2264,6 +2264,21 @@ export function PullRequestPanel({ broker, project, initialWorktreeId }: { broke
   );
 }
 
+function mergeLoadedSnapshot(previous: RunSnapshot | null, incoming: RunSnapshot | null): RunSnapshot | null {
+  if (!incoming) return previous;
+  if (!previous || previous.run_id !== incoming.run_id) return incoming;
+  const terminal = new Set(["completed", "failed", "stopped"]);
+  const keepTerminal = terminal.has(previous.status) && !terminal.has(incoming.status);
+  return {
+    ...incoming,
+    status: keepTerminal ? previous.status : incoming.status,
+    started_at_ms: incoming.started_at_ms ?? previous.started_at_ms,
+    finished_at_ms: incoming.finished_at_ms ?? previous.finished_at_ms,
+    subagents: incoming.subagents.length > 0 ? mergeSubagentList(previous.subagents, incoming.subagents) : [],
+    subagents_truncated: incoming.subagents.length > 0 ? Boolean(previous.subagents_truncated || incoming.subagents_truncated) : Boolean(incoming.subagents_truncated),
+  };
+}
+
 function SubagentsPanel({ broker, thread, onOpenThread }: { broker: BrokerClient; thread: Thread | null; onOpenThread: (threadId: string) => void }) {
   const store = useWorkspaceStore();
   const shared = store.runSnapshot;
@@ -2307,7 +2322,7 @@ function SubagentsPanel({ broker, thread, onOpenThread }: { broker: BrokerClient
     try {
       const snapshot = await fetchSnapshot(threadId);
       if (activeThreadRef.current !== threadId) return;
-      setLoaded(snapshot);
+      setLoaded((previous) => mergeLoadedSnapshot(previous, snapshot));
       setError(null);
     } catch (caught) {
       if (activeThreadRef.current !== threadId) return;
@@ -2321,7 +2336,7 @@ function SubagentsPanel({ broker, thread, onOpenThread }: { broker: BrokerClient
     if (!thread) throw new Error("Select a thread to read subagent work.");
     const snapshot = await fetchSnapshot(thread.thread_id);
     if (activeThreadRef.current === thread.thread_id) {
-      setLoaded(snapshot);
+      setLoaded((previous) => mergeLoadedSnapshot(previous, snapshot));
       setError(null);
     }
   }, [fetchSnapshot, thread]);
@@ -2406,8 +2421,8 @@ function SubagentsPanel({ broker, thread, onOpenThread }: { broker: BrokerClient
             ...base,
             status: String(payload.status ?? base.status),
             finished_at_ms: typeof payload.finished_at_ms === "number" ? payload.finished_at_ms : base.finished_at_ms,
-            subagents: incoming ?? base.subagents,
-            subagents_truncated: Boolean(payload.subagents_truncated),
+            subagents: incoming ? mergeSubagentList(base.subagents, incoming) : base.subagents,
+            subagents_truncated: Boolean(base.subagents_truncated || payload.subagents_truncated),
           };
         });
         setLoading(false);

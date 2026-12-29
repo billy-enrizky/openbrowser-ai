@@ -64,6 +64,55 @@ describe("subagent state helpers", () => {
     expect(subagentDuration(worker({ started_at_ms: 1_000, finished_at_ms: 65_000 }), 80_000)).toBe("1m 4s");
   });
 
+  it("keeps the terminal summary and action when a stale active event arrives", () => {
+    const completed = worker({
+      status: "completed",
+      summary: "Done. Sent the result to the coordinator.",
+      action: "wait",
+      updated_at_ms: 2_000,
+      finished_at_ms: 2_000,
+      steps: [
+        { index: 0, type: "status", status: "working", text: "Inspecting checkout tax rules", tool_calls: [] },
+        { index: 1, type: "status", status: "completed", text: "Done. Sent the result to the coordinator.", tool_calls: [] },
+      ],
+    });
+    const merged = mergeSubagent([completed], worker({
+      status: "working",
+      summary: "Inspecting checkout tax rules",
+      action: "spawn_agent",
+      updated_at_ms: 2_000,
+    }))[0];
+    expect(merged.status).toBe("completed");
+    expect(merged.summary).toBe("Done. Sent the result to the coordinator.");
+    expect(merged.action).toBe("wait");
+    expect(merged.steps).toHaveLength(2);
+  });
+
+  it("ignores a worker snapshot older than the current revision", () => {
+    const current = worker({
+      status: "working",
+      summary: "Running promo regression tests",
+      action: "wait",
+      updated_at_ms: 3_000,
+      steps: [
+        { index: 0, type: "status", status: "working", text: "Writing regression tests", tool_calls: [] },
+        { index: 1, type: "status", status: "working", text: "Running promo regression tests", tool_calls: [] },
+      ],
+    });
+    const merged = mergeSubagent([current], worker({
+      status: "working",
+      summary: "Writing regression tests",
+      action: "spawn_agent",
+      updated_at_ms: 2_000,
+      steps: [{ index: 0, type: "status", status: "working", text: "Writing regression tests", tool_calls: [] }],
+    }))[0];
+    expect(merged.summary).toBe("Running promo regression tests");
+    expect(merged.action).toBe("wait");
+    expect(merged.updated_at_ms).toBe(3_000);
+    expect(merged.steps).toHaveLength(2);
+    expect(merged.steps?.[1].text).toBe("Running promo regression tests");
+  });
+
   it("preserves subagent steps across merges and labels step types and statuses", () => {
     const first = worker({
       steps: [{ index: 0, type: "status", status: "working", text: "Inspecting", tool_calls: [] }],

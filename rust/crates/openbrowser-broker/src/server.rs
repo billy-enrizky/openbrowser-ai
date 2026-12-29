@@ -2575,6 +2575,10 @@ fn merge_subagent(run: &mut Value, item: &Value, now: i64) -> Option<Value> {
         "stopped",
     ];
     let incoming_status = normalise_subagent_status(item.get("status")).map(str::to_string);
+    let incoming_was_active = incoming_status
+        .as_deref()
+        .map(|value| active.contains(&value))
+        .unwrap_or(false);
     let existing_status = existing
         .get("status")
         .and_then(Value::as_str)
@@ -2603,10 +2607,10 @@ fn merge_subagent(run: &mut Value, item: &Value, now: i64) -> Option<Value> {
         };
     }
     if terminal.contains(&existing_status.as_str())
-        && active.contains(&status.as_str())
+        && incoming_was_active
         && action != "resume_agent"
     {
-        status = existing_status.clone();
+        return None;
     }
     if !all.contains(&status.as_str()) {
         status = if all.contains(&existing_status.as_str()) {
@@ -9167,6 +9171,45 @@ mod subagent_step_tests {
         .unwrap();
         assert_eq!(merged["steps"][0]["text"], "Inspecting");
         assert_eq!(merged["status"], "completed");
+    }
+
+    #[test]
+    fn stale_active_worker_does_not_replace_terminal_summary() {
+        let mut run = run_with_worker();
+        let completed = merge_subagent(
+            &mut run,
+            &json!({
+                "agent_id": "agent-1",
+                "action": "wait",
+                "status": "completed",
+                "summary": "Done. Sent the result to the coordinator.",
+            }),
+            2,
+        )
+        .unwrap();
+        assert_eq!(completed["status"], "completed");
+        assert_eq!(
+            completed["summary"],
+            "Done. Sent the result to the coordinator."
+        );
+        assert!(merge_subagent(
+            &mut run,
+            &json!({
+                "agent_id": "agent-1",
+                "action": "spawn_agent",
+                "status": "working",
+                "summary": "Inspecting checkout tax rules",
+            }),
+            3,
+        )
+        .is_none());
+        let entry = &run["subagents"][0];
+        assert_eq!(entry["status"], "completed");
+        assert_eq!(entry["action"], "wait");
+        assert_eq!(
+            entry["summary"],
+            "Done. Sent the result to the coordinator."
+        );
     }
 
     #[test]
