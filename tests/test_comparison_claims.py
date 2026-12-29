@@ -396,11 +396,11 @@ def test_github_main_links_are_tracked() -> None:
 
 
 def test_current_interactive_sample_counts_are_not_stale() -> None:
-    manifest = json.loads((ROOT / "benchmarks/public_numbers/openbrowser-0.1.263.json").read_text(encoding="utf-8"))
+    manifest = json.loads((ROOT / "benchmarks/public_numbers/openbrowser-0.1.268.json").read_text(encoding="utf-8"))
     cold = manifest["interactive"]["cold"]
     warm = manifest["interactive"]["warm"]
-    assert cold["collected_rows"] == 175 and cold["scored_samples"] == 5
-    assert warm["collected_rows"] == 140 and warm["scored_samples"] == 5
+    assert cold["collected_rows"] == 225 and cold["scored_samples"] == 5
+    assert warm["collected_rows"] == 180 and warm["scored_samples"] == 5
     for name in ("docs/comparison.mdx", "benchmarks/interactive/README.md"):
         text = (ROOT / name).read_text(encoding="utf-8")
         for stale in (
