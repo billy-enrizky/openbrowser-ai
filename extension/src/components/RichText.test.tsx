@@ -3,7 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChartBlock } from "./ChartBlock";
 import { RichText } from "./RichText";
-import { CHART_PALETTE, parseChartSpec } from "../lib/rich-text";
+import { CHART_PALETTE, RICH_LIMITS, parseChartSpec } from "../lib/rich-text";
 
 function chartText(overrides: Record<string, unknown> = {}): string {
   return JSON.stringify({
@@ -115,6 +115,84 @@ describe("RichText rendering", () => {
     expect(container.querySelector("script")).toBeNull();
     expect((window as unknown as { __openbrowserPwned?: boolean }).__openbrowserPwned).toBeUndefined();
     expect(container.textContent).toContain("<script>");
+  });
+
+  it("renders inline and display LaTeX through bundled KaTeX in prose, tables, lists, and emphasis", async () => {
+    await render([
+      "Inline $E = mc^2$ and \\(\\frac{a}{b}\\) and **bold $x$**.",
+      "",
+      "$$",
+      "\\int_0^1 x^2 dx",
+      "$$",
+      "",
+      "| Formula | Note |",
+      "| --- | --- |",
+      "| $\\sqrt{x}$ | root |",
+      "",
+      "- Solve $x^2 = 4$",
+    ].join("\n"));
+    expect(container.querySelectorAll(".katex").length).toBeGreaterThanOrEqual(5);
+    const inline = container.querySelector("[data-testid=rich-math]");
+    expect(inline?.getAttribute("data-display")).toBe("false");
+    expect(inline?.textContent).toContain("E = mc^2");
+    expect(container.querySelectorAll("[data-testid=rich-math]").length).toBe(5);
+    expect(container.querySelector("[data-testid=rich-math-block] .katex-display")).not.toBeNull();
+    expect(container.querySelector("[data-testid=rich-table] .katex")).not.toBeNull();
+    expect(container.querySelector("[data-testid=rich-list] .katex")).not.toBeNull();
+    expect(container.querySelector("[data-testid=rich-math-fallback]")).toBeNull();
+  });
+
+  it("falls back to source text for invalid or oversized LaTeX without throwing", async () => {
+    await render("Broken $\\frac{1}{$ end");
+    expect(container.querySelector(".katex")).toBeNull();
+    const fallback = container.querySelector("[data-testid=rich-math-fallback]");
+    expect(fallback?.textContent).toContain("\\frac{1}{");
+    expect(container.querySelector("[data-testid=rich-math]")?.getAttribute("data-math-failed")).toBe("true");
+    const huge = "$$" + "x+".repeat(RICH_LIMITS.mathChars) + "x$$";
+    await render(huge);
+    expect(container.querySelector(".katex")).toBeNull();
+    expect(container.querySelectorAll("[data-testid=rich-math-fallback]")).toHaveLength(1);
+    expect(container.querySelector("[data-testid=rich-math-block]")?.getAttribute("data-math-failed")).toBe("true");
+  });
+
+  it("never renders links or raw HTML from untrusted LaTeX commands", async () => {
+    await render([
+      "$\\href{javascript:alert(1)}{click}$",
+      "$\\htmlClass{pwned}{x}$",
+      "$\\htmlStyle{color:red}{x}$",
+      "$\\includegraphics{x.png}$",
+      "$\\url{javascript:alert(1)}$",
+      "$<img src=x onerror=alert(1)>$",
+    ].join(" and "));
+    expect(container.querySelector("a")).toBeNull();
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.querySelector(".pwned")).toBeNull();
+    expect(container.querySelector('[style*="color:red"]')).toBeNull();
+    expect((window as unknown as { __openbrowserPwned?: boolean }).__openbrowserPwned).toBeUndefined();
+    expect(container.querySelectorAll(".katex").length).toBe(6);
+  });
+
+  it("renders supported AMS display environments without fallback", async () => {
+    await render([
+      "\\begin{equation}",
+      "E = mc^2",
+      "\\end{equation}",
+      "",
+      "\\begin{alignat}{2}",
+      "a &= b",
+      "\\end{alignat}",
+    ].join("\n"));
+    expect(container.querySelectorAll("[data-testid=rich-math-block] .katex-display")).toHaveLength(2);
+    expect(container.querySelector("[data-testid=rich-math-fallback]")).toBeNull();
+  });
+
+  it("keeps display math during streamed suffix updates", async () => {
+    await render("$$\nE = mc^2");
+    expect(container.querySelector("[data-testid=rich-math-block] .katex")).not.toBeNull();
+    await render("$$\nE = mc^2\n$$\n\nAfter the equation the reply continues.");
+    expect(container.querySelector("[data-testid=rich-math-block] .katex-display")).not.toBeNull();
+    expect(container.querySelector("[data-testid=rich-math-fallback]")).toBeNull();
+    expect(container.textContent).toContain("After the equation the reply continues.");
   });
 
   it("copies fenced code through the clipboard button and updates its label", async () => {

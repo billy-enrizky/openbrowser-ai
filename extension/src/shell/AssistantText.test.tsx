@@ -96,6 +96,14 @@ describe("AssistantText long-token rendering", () => {
     expect(container.querySelector(".assistant-text")?.textContent).toContain("bad");
   });
 
+  it("renders LaTeX-only replies through the rich renderer", async () => {
+    await act(async () => {
+      root.render(<AssistantText text="$\\frac{1}{2}$" />);
+    });
+    expect(container.querySelector("[data-testid=rich-text]")).not.toBeNull();
+    expect(container.querySelector("[data-testid=rich-math] .katex")).not.toBeNull();
+  });
+
   it("does not execute raw HTML embedded in assistant output", async () => {
     await act(async () => {
       root.render(<AssistantText text={"# Output\n\n<img src=x onerror='window.__assistantPwned=true'>"} />);

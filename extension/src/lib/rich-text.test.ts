@@ -169,6 +169,27 @@ describe("rich markdown parsing", () => {
     ]);
   });
 
+  it("numbers ordered sub-lists under bullets without empty segments", () => {
+    const blocks = parseRichText([
+      "- Primary bullet",
+      "  - Nested bullet",
+      "    1. Ordered sub-item",
+      "    2. Ordered sub-item two",
+      "- Second primary bullet",
+    ].join("\n"));
+    expect(blocks).toHaveLength(1);
+    const list = blocks[0];
+    expect(list.type).toBe("list");
+    if (list.type !== "list") return;
+    expect(list.items.map((item) => [item.depth, item.marker])).toEqual([
+      [0, "\u2022"],
+      [1, "\u25E6"],
+      [2, "1."],
+      [2, "2."],
+      [0, "\u2022"],
+    ]);
+  });
+
   it("parses fenced code, valid chart and UI blocks, and falls back to code for invalid specs", () => {
     const text = [
       "```js",
@@ -223,6 +244,115 @@ describe("rich markdown parsing", () => {
     expect(isRichText("# Heading")).toBe(true);
     expect(isRichText("- bullet")).toBe(true);
     expect(isRichText("```js\nconst x = 1;\n```")).toBe(true);
+    expect(isRichText("$x^2$")).toBe(true);
+    expect(isRichText("\\(a + b\\)")).toBe(true);
+    expect(isRichText("$$\nx\n$$")).toBe(true);
+    expect(isRichText("It costs $5 and $10.")).toBe(false);
+    expect(isRichText("ordinary $5.00 prose")).toBe(false);
+  });
+});
+
+describe("rich math parsing", () => {
+  it("parses inline dollar, paren, bracket, and display delimiters", () => {
+    expect(parseInline("Energy $E = mc^2$ and \\(a^2 + b^2 = c^2\\).")).toEqual([
+      { type: "text", text: "Energy " },
+      { type: "math", tex: "E = mc^2", display: false },
+      { type: "text", text: " and " },
+      { type: "math", tex: "a^2 + b^2 = c^2", display: false },
+      { type: "text", text: "." },
+    ]);
+    expect(parseInline("$$\\frac{1}{2}$$")).toEqual([
+      { type: "math", tex: "\\frac{1}{2}", display: true },
+    ]);
+    expect(parseInline("\\[\\sqrt{x}\\]")).toEqual([
+      { type: "math", tex: "\\sqrt{x}", display: true },
+    ]);
+  });
+
+  it("keeps currency and malformed delimiters as plain text", () => {
+    expect(parseInline("It costs $5 and $10 today.")).toEqual([{ type: "text", text: "It costs $5 and $10 today." }]);
+    expect(parseInline("Prices: $5.00, $10.00")).toEqual([{ type: "text", text: "Prices: $5.00, $10.00" }]);
+    expect(parseInline("$ x$ is not math")).toEqual([{ type: "text", text: "$ x$ is not math" }]);
+    expect(parseInline("$x $ is not math")).toEqual([{ type: "text", text: "$x $ is not math" }]);
+    expect(parseInline("$x is unterminated")).toEqual([{ type: "text", text: "$x is unterminated" }]);
+    expect(parseInline("x$y$ is not math")).toEqual([{ type: "text", text: "x$y$ is not math" }]);
+  });
+
+  it("keeps escaped dollars literal and code spans ahead of math", () => {
+    expect(parseInline("Cost is \\$5 exactly")).toEqual([{ type: "text", text: "Cost is $5 exactly" }]);
+    expect(parseInline("Use `$x$` and $y$")).toEqual([
+      { type: "text", text: "Use " },
+      { type: "code", text: "$x$" },
+      { type: "text", text: " and " },
+      { type: "math", tex: "y", display: false },
+    ]);
+  });
+
+  it("bounds inline math count and length", () => {
+    const long = "$" + "x".repeat(RICH_LIMITS.mathChars + 5) + "$";
+    expect(parseInline(long)).toEqual([{ type: "text", text: long }]);
+    const many = Array.from({ length: RICH_LIMITS.mathNodes + 3 }, (_, index) => `$x_${index}$`).join(" ");
+    const tokens = parseInline(many);
+    expect(tokens.filter((token) => token.type === "math")).toHaveLength(RICH_LIMITS.mathNodes);
+  });
+
+  it("parses block math with dollar, bracket, environment, and fence delimiters", () => {
+    expect(parseRichText("$$\nE = mc^2\n$$")).toEqual([{ type: "math", tex: "E = mc^2" }]);
+    expect(parseRichText("$$\\frac{a}{b}$$")).toEqual([{ type: "math", tex: "\\frac{a}{b}" }]);
+    expect(parseRichText("\\[\na^2 + b^2 = c^2\n\\]")).toEqual([{ type: "math", tex: "a^2 + b^2 = c^2" }]);
+    expect(parseRichText("\\begin{align}\na &= b \\\\\nc &= d\n\\end{align}")).toEqual([
+      { type: "math", tex: "\\begin{align}\na &= b \\\\\nc &= d\n\\end{align}" },
+    ]);
+    expect(parseRichText("\\begin{alignat}{2}\na &= b \\\\\nc &= d\n\\end{alignat}")).toEqual([
+      { type: "math", tex: "\\begin{alignat}{2}\na &= b \\\\\nc &= d\n\\end{alignat}" },
+    ]);
+    expect(parseRichText("```math\n\\sum_{i=1}^n i\n```")).toEqual([{ type: "math", tex: "\\sum_{i=1}^n i" }]);
+  });
+
+  it("keeps text after a closing display delimiter", () => {
+    const blocks = parseRichText("$$\nx^2\n$$ after the equation");
+    expect(blocks[0]).toEqual({ type: "math", tex: "x^2" });
+    expect(blocks[1]).toEqual({ type: "paragraph", text: "after the equation" });
+  });
+
+  it("keeps ordered numbering after mixed bullet and ordered parents", () => {
+    const blocks = parseRichText([
+      "1. Root numbered",
+      "   - Bullet sibling",
+      "     1. Ordered under bullet",
+      "     2. Ordered under bullet two",
+      "   - Second bullet",
+      "2. Root numbered two",
+    ].join("\n"));
+    expect(blocks).toHaveLength(1);
+    const list = blocks[0];
+    expect(list.type).toBe("list");
+    if (list.type !== "list") return;
+    expect(list.items.map((item) => [item.depth, item.marker])).toEqual([
+      [0, "1."],
+      [1, "\u25E6"],
+      [2, "1."],
+      [2, "2."],
+      [1, "\u25E6"],
+      [0, "2."],
+    ]);
+  });
+
+  it("parses math inside tables, lists, and emphasis", () => {
+    const table = parseRichText("| Formula | Value |\n| --- | ---: |\n| $x^2$ | 4 |");
+    expect(table[0]?.type).toBe("table");
+    if (table[0]?.type === "table") {
+      expect(parseInline(table[0].rows[0][0])).toEqual([{ type: "math", tex: "x^2", display: false }]);
+    }
+    const list = parseRichText("- Solve $x^2 = 4$\n- Done");
+    expect(list[0]?.type).toBe("list");
+    if (list[0]?.type === "list") {
+      expect(parseInline(list[0].items[0].text)).toEqual([
+        { type: "text", text: "Solve " },
+        { type: "math", tex: "x^2 = 4", display: false },
+      ]);
+    }
+    expect(parseInline("**$x$**")).toEqual([{ type: "strong", text: "$x$" }]);
   });
 });
 

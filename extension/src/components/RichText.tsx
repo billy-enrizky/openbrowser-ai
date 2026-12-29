@@ -1,7 +1,10 @@
-import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import katex from "katex";
+import "katex/dist/katex.min.css";
 import type { BrokerClient } from "../lib/protocol";
 import {
   CHART_PALETTE,
+  RICH_LIMITS,
   formatRichValue,
   parseInline,
   parseRichText,
@@ -28,13 +31,70 @@ interface RenderContext {
   interactiveDepth: number;
 }
 
+const KATEX_OPTIONS = {
+  throwOnError: true,
+  trust: false,
+  strict: "ignore",
+  maxExpand: 200,
+  maxSize: 20,
+  errorColor: "inherit",
+} as const;
+
+function RichMath({ tex, display }: { tex: string; display: boolean }) {
+  const nodeRef = useRef<HTMLSpanElement | null>(null);
+  const [failed, setFailed] = useState(false);
+  useLayoutEffect(() => {
+    const node = nodeRef.current;
+    if (!node) return;
+    node.replaceChildren();
+    if (!tex.trim() || tex.length > RICH_LIMITS.mathChars) {
+      setFailed(true);
+      return;
+    }
+    try {
+      katex.render(tex, node, { ...KATEX_OPTIONS, displayMode: display });
+      setFailed(false);
+    } catch {
+      node.replaceChildren();
+      setFailed(true);
+    }
+  }, [tex, display]);
+  return (
+    <span
+      className={display ? "rich-math rich-math-block" : "rich-math"}
+      data-testid={display ? "rich-math-block" : "rich-math"}
+      data-display={display ? "true" : "false"}
+      data-math-failed={failed ? "true" : "false"}
+      role={display ? "region" : undefined}
+      aria-label={display ? "Math equation" : undefined}
+      tabIndex={display ? 0 : undefined}
+    >
+      {failed ? (
+        <code className="rich-math-fallback" data-testid="rich-math-fallback">
+          {display ? `$$${tex}$$` : `$${tex}$`}
+        </code>
+      ) : null}
+      <span ref={nodeRef} className="rich-math-node" />
+    </span>
+  );
+}
+
 function renderInline(text: string, broker?: BrokerClient): ReactNode[] {
   return parseInline(text).map((token, index) => {
     if (token.type === "text") return token.text;
-    if (token.type === "strong") return <strong key={`strong-${index}`} className="rich-strong">{token.text}</strong>;
-    if (token.type === "em") return <em key={`em-${index}`} className="rich-em">{token.text}</em>;
+    if (token.type === "strong") {
+      return <strong key={`strong-${index}`} className="rich-strong">{renderInline(token.text, broker)}</strong>;
+    }
+    if (token.type === "em") {
+      return <em key={`em-${index}`} className="rich-em">{renderInline(token.text, broker)}</em>;
+    }
     if (token.type === "code") return <code key={`code-${index}`} className="rich-inline-code">{token.text}</code>;
-    if (token.type === "mark") return <mark key={`mark-${index}`} className="rich-mark">{token.text}</mark>;
+    if (token.type === "mark") {
+      return <mark key={`mark-${index}`} className="rich-mark">{renderInline(token.text, broker)}</mark>;
+    }
+    if (token.type === "math") {
+      return <RichMath key={`math-${index}`} tex={token.tex} display={token.display} />;
+    }
     if (broker) {
       return (
         <ExternalLink key={`link-${index}`} broker={broker} href={token.href} className="rich-link">
@@ -145,7 +205,7 @@ function RichListNode({ node, broker }: { node: ListNode; broker?: BrokerClient 
   const markerColor = CHART_PALETTE[item.depth % CHART_PALETTE.length];
   return (
     <li className="rich-list-item" data-depth={item.depth} data-ordered={item.ordered ? "true" : "false"}>
-      <span className="rich-list-marker" aria-hidden="true" style={{ borderLeftColor: markerColor }}>{item.marker}</span>
+      <span className="rich-list-marker" aria-hidden={item.ordered ? undefined : true} style={{ borderLeftColor: markerColor }}>{item.marker}</span>
       <span className="rich-list-text">{content}</span>
       {childList}
     </li>
@@ -518,6 +578,9 @@ function renderBlock(block: RichBlock, index: number, context: RenderContext): R
   }
   if (block.type === "code") {
     return <CodeBlock key={key} text={block.text} lang={block.lang} />;
+  }
+  if (block.type === "math") {
+    return <RichMath key={key} tex={block.tex} display />;
   }
   if (block.type === "chart") {
     return <ChartBlock key={key} spec={block.spec} blockIndex={index} />;

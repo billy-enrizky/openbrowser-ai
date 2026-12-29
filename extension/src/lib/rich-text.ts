@@ -4,7 +4,8 @@ export type RichInline =
   | { type: "em"; text: string }
   | { type: "code"; text: string }
   | { type: "mark"; text: string }
-  | { type: "link"; text: string; href: string };
+  | { type: "link"; text: string; href: string }
+  | { type: "math"; tex: string; display: boolean };
 
 export interface RichChartSeries {
   name: string;
@@ -73,6 +74,7 @@ export type RichBlock =
   | { type: "paragraph"; text: string }
   | { type: "list"; items: RichListItem[] }
   | { type: "code"; lang: string; text: string }
+  | { type: "math"; tex: string }
   | { type: "chart"; spec: RichChartSpec }
   | { type: "ui"; spec: RichUiSpec }
   | { type: "table"; header: string[]; rows: string[][]; align: TableAlign[]; truncated: boolean }
@@ -106,6 +108,8 @@ export const RICH_LIMITS = {
   uiLabelChars: 240,
   uiTextChars: 6000,
   uiNumberAbs: 1_000_000_000,
+  mathChars: 2000,
+  mathNodes: 200,
 } as const;
 
 export const CHART_PALETTE = [
@@ -364,19 +368,141 @@ export function parseUiSpec(raw: string): RichUiSpec | null {
 
 const INLINE_PATTERN = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(__[^_\n]+__)|(==[^=\n]+==)|(\*[^*\s][^*\n]*\*)|(_[^_\s][^_\n]*_)|(\[[^\]\n]+\]\([^()\s]+\))/g;
 
+interface MathSpan {
+  index: number;
+  end: number;
+  tex: string;
+  display: boolean;
+}
+
+function isWordCode(code: number): boolean {
+  return (code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a);
+}
+
+function findClosingDelimiter(text: string, from: number, delimiter: string): number {
+  let cursor = from;
+  while (cursor < text.length) {
+    const found = text.indexOf(delimiter, cursor);
+    if (found < 0) return -1;
+    let slashes = 0;
+    let back = found - 1;
+    while (back >= 0 && text[back] === "\\") {
+      slashes += 1;
+      back -= 1;
+    }
+    if (slashes % 2 === 1) {
+      cursor = found + delimiter.length;
+      continue;
+    }
+    return found;
+  }
+  return -1;
+}
+
+function findNextMath(text: string, from: number): MathSpan | null {
+  let cursor = from;
+  while (cursor < text.length) {
+    const character = text[cursor];
+    if (character === "`") {
+      const close = text.indexOf("`", cursor + 1);
+      if (close > cursor + 1 && !text.slice(cursor + 1, close).includes("\n")) {
+        cursor = close + 1;
+        continue;
+      }
+      cursor += 1;
+      continue;
+    }
+    if (character === "\\") {
+      const next = text[cursor + 1];
+      if (next === "\\" || next === "$" || next === ")" || next === "]") {
+        cursor += 2;
+        continue;
+      }
+      if (next === "(" || next === "[") {
+        const closer = next === "(" ? "\\)" : "\\]";
+        const close = findClosingDelimiter(text, cursor + 2, closer);
+        if (close >= 0) {
+          const tex = text.slice(cursor + 2, close);
+          if (tex.trim() && tex.length <= RICH_LIMITS.mathChars) {
+            return { index: cursor, end: close + 2, tex, display: next === "[" };
+          }
+          cursor = close + 2;
+          continue;
+        }
+      }
+      cursor += next === "(" || next === "[" ? 2 : 1;
+      continue;
+    }
+    if (character === "$") {
+      const next = text[cursor + 1];
+      if (next === "$") {
+        const close = findClosingDelimiter(text, cursor + 2, "$$");
+        if (close >= 0) {
+          const tex = text.slice(cursor + 2, close).trim();
+          if (tex && tex.length <= RICH_LIMITS.mathChars) {
+            return { index: cursor, end: close + 2, tex, display: true };
+          }
+          cursor = close + 2;
+          continue;
+        }
+        cursor += 2;
+        continue;
+      }
+      const previous = cursor > 0 ? text.charCodeAt(cursor - 1) : 0;
+      if (next !== undefined && !/\s/.test(next) && (cursor === 0 || !isWordCode(previous))) {
+        let probe = cursor + 1;
+        while (probe < text.length) {
+          const candidate = text[probe];
+          if (candidate === "\n") break;
+          if (candidate === "\\") {
+            probe += 2;
+            continue;
+          }
+          if (candidate === "$") {
+            const before = text[probe - 1];
+            const after = text[probe + 1];
+            const afterDigit = after !== undefined && after >= "0" && after <= "9";
+            if (!/\s/.test(before) && !afterDigit) {
+              const tex = text.slice(cursor + 1, probe);
+              if (tex.length <= RICH_LIMITS.mathChars) return { index: cursor, end: probe + 1, tex, display: false };
+              break;
+            }
+          }
+          probe += 1;
+        }
+      }
+      cursor += 1;
+      continue;
+    }
+    cursor += 1;
+  }
+  return null;
+}
+
 export function parseInline(text: string): RichInline[] {
   if (!text) return [];
   const tokens: RichInline[] = [];
   let cursor = 0;
-  INLINE_PATTERN.lastIndex = 0;
-  let match = INLINE_PATTERN.exec(text);
+  let mathCount = 0;
   const pushText = (value: string) => {
     if (!value) return;
+    const unescaped = value.replace(/\\\$/g, "$");
     const last = tokens[tokens.length - 1];
-    if (last && last.type === "text") last.text += value;
-    else tokens.push({ type: "text", text: value });
+    if (last && last.type === "text") last.text += unescaped;
+    else tokens.push({ type: "text", text: unescaped });
   };
-  while (match) {
+  while (cursor < text.length) {
+    INLINE_PATTERN.lastIndex = cursor;
+    const match = INLINE_PATTERN.exec(text);
+    const math = mathCount < RICH_LIMITS.mathNodes ? findNextMath(text, cursor) : null;
+    if (math && (match === null || math.index < match.index)) {
+      if (math.index > cursor) pushText(text.slice(cursor, math.index));
+      tokens.push({ type: "math", tex: math.tex, display: math.display });
+      mathCount += 1;
+      cursor = math.end;
+      continue;
+    }
+    if (!match) break;
     if (match.index > cursor) pushText(text.slice(cursor, match.index));
     const raw = match[0];
     if (raw.startsWith("`")) {
@@ -397,7 +523,6 @@ export function parseInline(text: string): RichInline[] {
       pushText(raw);
     }
     cursor = match.index + raw.length;
-    match = INLINE_PATTERN.exec(text);
   }
   if (cursor < text.length) pushText(text.slice(cursor));
   return tokens;
@@ -460,11 +585,99 @@ function isTableStart(lines: string[], index: number): boolean {
   return TABLE_SEP_RE.test(next);
 }
 
+const MATH_BLOCK_START_RE = /^\s{0,3}(?:\$\$|\\\[|\\begin\{(?:equation|align|alignat|gather|multline|eqnarray|displaymath)\*?\})/;
+const MATH_ENV_RE = /^\s{0,3}\\begin\{(equation\*?|align\*?|alignat\*?|gather\*?|multline\*?|eqnarray\*?|displaymath)\}/;
+
+interface MathBlockScan {
+  tex: string;
+  next: number;
+}
+
+function scanDollarMathBlock(lines: string[], index: number): MathBlockScan | null {
+  const opener = /^\s{0,3}\$\$(.*)$/.exec(lines[index] ?? "");
+  if (!opener) return null;
+  const rest = opener[1];
+  const sameLine = findClosingDelimiter(rest, 0, "$$");
+  if (sameLine >= 0) {
+    const tail = rest.slice(sameLine + 2).trim();
+    if (tail) lines.splice(index + 1, 0, tail);
+    return { tex: rest.slice(0, sameLine).trim(), next: index + 1 };
+  }
+  const body: string[] = [rest];
+  let cursor = index + 1;
+  while (cursor < lines.length) {
+    const candidate = lines[cursor];
+    const close = findClosingDelimiter(candidate, 0, "$$");
+    if (close >= 0) {
+      const tail = candidate.slice(close + 2).trim();
+      if (tail) lines.splice(cursor + 1, 0, tail);
+      return { tex: [...body, candidate.slice(0, close)].join("\n").trim(), next: cursor + 1 };
+    }
+    body.push(candidate);
+    cursor += 1;
+  }
+  const tex = body.join("\n").trim();
+  return tex ? { tex, next: cursor } : null;
+}
+
+function scanBracketMathBlock(lines: string[], index: number): MathBlockScan | null {
+  const opener = /^\s{0,3}\\\[(.*)$/.exec(lines[index] ?? "");
+  if (!opener) return null;
+  const rest = opener[1];
+  const sameLine = findClosingDelimiter(rest, 0, "\\]");
+  if (sameLine >= 0) {
+    const tail = rest.slice(sameLine + 2).trim();
+    if (tail) lines.splice(index + 1, 0, tail);
+    return { tex: rest.slice(0, sameLine).trim(), next: index + 1 };
+  }
+  const body: string[] = [rest];
+  let cursor = index + 1;
+  while (cursor < lines.length) {
+    const candidate = lines[cursor];
+    const close = findClosingDelimiter(candidate, 0, "\\]");
+    if (close >= 0) {
+      const tail = candidate.slice(close + 2).trim();
+      if (tail) lines.splice(cursor + 1, 0, tail);
+      return { tex: [...body, candidate.slice(0, close)].join("\n").trim(), next: cursor + 1 };
+    }
+    body.push(candidate);
+    cursor += 1;
+  }
+  const tex = body.join("\n").trim();
+  return tex ? { tex, next: cursor } : null;
+}
+
+function scanEnvironmentMathBlock(lines: string[], index: number): MathBlockScan | null {
+  const opener = MATH_ENV_RE.exec(lines[index] ?? "");
+  if (!opener) return null;
+  const closer = `\\end{${opener[1]}}`;
+  let cursor = index;
+  while (cursor < lines.length) {
+    const close = lines[cursor].indexOf(closer);
+    if (close >= 0) {
+      const tail = lines[cursor].slice(close + closer.length).trim();
+      if (tail) lines.splice(cursor + 1, 0, tail);
+      const body = lines.slice(index, cursor + 1);
+      const last = body[body.length - 1];
+      body[body.length - 1] = last.slice(0, close + closer.length);
+      const tex = body.join("\n").trim();
+      return tex ? { tex, next: cursor + 1 } : null;
+    }
+    cursor += 1;
+  }
+  return null;
+}
+
+function scanMathBlock(lines: string[], index: number): MathBlockScan | null {
+  return scanDollarMathBlock(lines, index) ?? scanBracketMathBlock(lines, index) ?? scanEnvironmentMathBlock(lines, index);
+}
+
 function isBlockStart(lines: string[], index: number): boolean {
   const line = lines[index];
   if (line === undefined) return false;
   return (
     FENCE_RE.test(line) ||
+    MATH_BLOCK_START_RE.test(line) ||
     HEADING_RE.test(line) ||
     RULE_RE.test(line) ||
     LIST_RE.test(line) ||
@@ -519,7 +732,19 @@ export function parseRichText(text: string): RichBlock[] {
           continue;
         }
       }
+      if (lang === "math" || lang === "latex" || lang === "katex") {
+        if (raw.trim()) {
+          blocks.push({ type: "math", tex: raw.trim() });
+          continue;
+        }
+      }
       blocks.push({ type: "code", lang: lang === "text" ? "" : lang, text: raw });
+      continue;
+    }
+    const mathBlock = scanMathBlock(lines, index);
+    if (mathBlock) {
+      if (mathBlock.tex) blocks.push({ type: "math", tex: mathBlock.tex });
+      index = mathBlock.next;
       continue;
     }
     const heading = HEADING_RE.exec(line);
@@ -570,6 +795,7 @@ export function parseRichText(text: string): RichBlock[] {
       const items: RichListItem[] = [];
       const counters: number[] = [];
       const orderedAtDepth: Array<boolean | undefined> = [];
+      const paths: Array<number[] | undefined> = [];
       while (index < lines.length) {
         if (items.length >= RICH_LIMITS.listItems) break;
         const current = lines[index];
@@ -601,11 +827,16 @@ export function parseRichText(text: string): RichBlock[] {
           orderedAtDepth.length = depth + 1;
           counters[depth] = (counters[depth] ?? 0) + 1;
           counters.length = depth + 1;
-          marker = `${counters.slice(0, depth + 1).join(".")}.`;
+          const parentPath = depth > 0 && orderedAtDepth[depth - 1] === true ? paths[depth - 1] : undefined;
+          const path = parentPath ? [...parentPath, counters[depth]] : [counters[depth]];
+          paths[depth] = path;
+          paths.length = depth + 1;
+          marker = `${path.join(".")}.`;
         } else {
           orderedAtDepth[depth] = false;
           orderedAtDepth.length = depth + 1;
           counters.length = Math.min(counters.length, depth);
+          paths.length = Math.min(paths.length, depth);
           marker = depth === 0 ? "\u2022" : depth === 1 ? "\u25E6" : "\u25AA";
         }
         items.push({ depth, marker, text: body.trim(), ordered, checked });
@@ -630,10 +861,14 @@ export function parseRichText(text: string): RichBlock[] {
 }
 
 export function isRichText(text: string): boolean {
-  return (
-    /(^|\n)\s{0,3}(#{1,4}\s|`{3,}|~{3,}|[-*+]\s|\d{1,4}[.)]\s|>\s?|\|)/.test(text) ||
+  if (
+    /(^|\n)\s{0,3}(#{1,4}\s|`{3,}|~{3,}|[-*+]\s|\d{1,4}[.)]\s|>\s?|\||\$\$|\\\[|\\begin\{(?:equation|align|gather|multline|eqnarray|displaymath)\*?\})/.test(text) ||
     /(\*\*[^*\n]+\*\*)|(__[^_\n]+__)|(==[^=\n]+==)|(`[^`\n]+`)|(\[[^\]\n]+\]\([^()\s]+\))|(\*[^*\s][^*\n]*\*)/.test(text)
-  );
+  ) {
+    return true;
+  }
+  if (!text.includes("$") && !text.includes("\\(") && !text.includes("\\[")) return false;
+  return parseInline(text).some((token) => token.type === "math");
 }
 
 const JS_KEYWORDS = new Set([
