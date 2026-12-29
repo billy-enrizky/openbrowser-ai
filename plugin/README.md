@@ -195,29 +195,29 @@ Prefer indexed actions whenever an element index exists. Coordinate actions use 
 
 ## 4. Benchmark: Native Local Lanes
 
-Last updated: December 26, 2026.
+Last updated: December 29, 2026.
 
-The benchmark reports OpenBrowser `0.1.263`, the cohort release. The published native wheel and the source tree used for the scraping latency lane share one application digest. Raw artifacts preserve the measured version strings, measured source commit `2a8cfd27`, and release source commit `afbbd320`. Lane load peaks were `1.174` to `3.418` against the `4.0` threshold.
+The benchmark reports OpenBrowser `0.1.268` (measured build `0.1.268.dev214+g5cbb52698`). This cohort measured the source candidate and its native benchmark binary (`f2e5887b`), so it has no published wheel hash. Raw artifacts preserve the measured version strings, measured source commit `5cbb5269`, and release source commit `5cbb5269`. Lane load peaks were `1.191` to `2.81` against the `4.0` threshold. Every lane ran on one host group: `x86_64`, `Linux-7.0.0-1020-azure-x86_64-with-glibc2.39`, Python `3.12.3`.
 
-Scraping lanes use OpenBrowser `0.1.263` from the same content. The latency lane runs the Python source package. The resource lane runs the native wheel built from that source. Comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.11`, Playwright CLI `0.1.27`, and Playwright MCP `0.0.88`. The render path uses QuickJS `0.15.0`.
+Scraping lanes use OpenBrowser `0.1.268` from the same measured source. The latency lane runs the Python `scrape_page` source path at measured source commit `5cbb5269`; its artifact records the source manifest string `0.1.267`. The resource lane runs the native candidate binary `0.1.268.dev214+g5cbb52698`. Comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.11`, Playwright CLI `0.1.27`, and Playwright MCP `0.0.88`. The render path uses QuickJS `0.15.0`.
 
 Every Chromium-based latency arm uses Chrome for Testing `159.0.8154.112`. The OpenBrowser resource fallback uses the Playwright headless shell at the same version.
 
-Interactive lanes use OpenBrowser `0.1.263`. Comparators are agent-browser CLI `0.45.1`, browser-use CLI `1.0.12`, Chrome DevTools MCP `1.17.0`, Playwright CLI `0.1.27`, and Playwright MCP `0.0.88`. Every Chromium arm uses Chrome for Testing `159.0.8154.112`.
+Interactive lanes use OpenBrowser `0.1.268`. Comparators are agent-browser CLI `0.45.1`, browser-use CLI `1.0.12`, Chrome DevTools MCP `1.17.0`, Playwright CLI `0.1.27`, and Playwright MCP `0.0.88`. Every Chromium arm uses Chrome for Testing `159.0.8154.112`. The cohort also runs Blood Browser `0.1.12` and bareweb `0.1.0` as own-engine reference bars that stay in every table and chart and never enter the win gate.
 
 ### 4.1. Scraping lanes
 
-The scraping latency and resource lanes run seven arms: OpenBrowser no-render, OpenBrowser full, OpenBrowser lightweight, Firecrawl Local, Lightpanda, Playwright CLI, and Playwright MCP.
+The scraping latency and resource lanes run nine arms: OpenBrowser no-render, OpenBrowser full, OpenBrowser lightweight, Firecrawl Local, Lightpanda, Playwright CLI, Playwright MCP, Blood Browser, and bareweb. Blood Browser and bareweb are own-engine reference bars in the table outside the win gate.
 
 The OpenBrowser resource rows run in the native scrape worker. Static HTTP work stays in that process. Supported JavaScript pages run in the embedded QuickJS `0.15.0` DOM. Pages outside that API surface use the browser fallback to one pinned Playwright headless shell `159.0.8154.112`.
 
-Scraping latency uses N=5 after one warmup, interleaved, with exact oracles. All 175 measured samples passed. Each OpenBrowser mode wins 20 of 20 p50 groups, 20 of 20 p95 groups, and 25 of 25 paired samples against each of the four comparators.
+Scraping latency uses N=5 after one warmup, interleaved, with exact oracles. All 225 measured samples passed. Against the four matrix scraping comparators, each OpenBrowser mode wins 20 of 20 p50 groups, 20 of 20 p95 groups, and 25 of 25 paired samples. Against all arms, p50 is 30 of 30 groups for each mode; p95 is 29 of 30 for full, 28 of 30 for lightweight, and 28 of 30 for no-render, where bareweb holds `js_list` p95.
 
 The `asset_heavy` oracle checks 20 JavaScript-rendered headlines. The render modes load different subresources. The task measures configured render policy. It makes no claim of equal asset transfer.
 
-Scraping resources use N=5 per arm and task after one warmup. The scoreboard has 240 cells: 230 wins, 0 losses, 10 ties, 0 unknowns, and 0 validation errors.
+Scraping resources use N=5 per arm and task after one warmup. The all-arm scoreboard has 360 cells: 332 wins, 13 losses, 15 ties, 0 unknowns, and 0 validation errors. The matrix scoreboard has 240 cells: 229 wins, 0 losses, and 11 ties.
 
-OpenBrowser service-tree RSS spans a `4.102 MiB` task median to a `5.078 MiB` sample maximum. OpenBrowser service-tree CPU is `0` to `10 ms` median. Firecrawl Local service-tree RSS spans a `30.578 MiB` task median to a `3,070.156 MiB` task median. Playwright MCP service-tree RSS spans `1,234.949` to `1,458.352 MiB`; Playwright CLI spans `1,248.453` to `1,434.980 MiB`. Lightpanda publishes `245.59 MiB` RSS on every task.
+OpenBrowser service-tree RSS has a `3.973 MiB` lowest task median and a `4.594 MiB` sample maximum. OpenBrowser service-tree CPU is `0` to `10 ms` median. Firecrawl Local service-tree RSS spans a `28.809 MiB` task median to a `3,057.379 MiB` task median. Playwright MCP service-tree RSS spans `1,238.074` to `1,439.461 MiB`; Playwright CLI spans `1,248.902` to `1,431.637 MiB`. Lightpanda publishes `229.074 MiB` RSS on every task.
 
 CPU is a sampled lower bound. The QuickJS lane extracts text. Image, CSS, font, and media loading stay outside it. The Playwright fallback remains available for pages outside the QuickJS API surface.
 
@@ -225,9 +225,9 @@ Scraping evidence is in the [scraping benchmark guide](../benchmarks/scraping/RE
 
 ### 4.2. Interactive lanes
 
-The interactive lanes compare seven interfaces: agent-browser CLI, browser-use CLI, Chrome DevTools MCP, OpenBrowser CLI, OpenBrowser MCP, Playwright CLI, and Playwright MCP.
+The interactive lanes compare nine interfaces: agent-browser CLI, browser-use CLI, Chrome DevTools MCP, OpenBrowser CLI, OpenBrowser MCP, Playwright CLI, Playwright MCP, Blood Browser, and bareweb. Blood Browser and bareweb are own-engine reference bars in the table outside the win gate.
 
-All 175 cold rows and 140 warm rows passed their task oracles and keychain checks. The cold lane collects one warmup and five scored samples per cell. The warm lane collects one warmup and five scored samples per cell.
+All 225 cold rows and 180 warm rows are in the manifest. Every matrix arm passed its task oracle and keychain checks; 25 cold and 15 warm own-engine reference task failures are recorded. The cold lane collects one warmup and five scored samples per cell. The warm lane collects one warmup and five scored samples per cell.
 
 All lanes use pinned Chrome for Testing `159.0.8154.112`.
 
@@ -235,13 +235,13 @@ Native fast-path surface: the measured OpenBrowser CLI and MCP rows use the nati
 
 The full Python server remains outside the measured fast path. Without that spec, both entrypoints run the full Python surface, so ordinary user invocations keep the seven-tool, sixteen-context, variable-persisting behavior.
 
-**Cold interactive.** Both OpenBrowser surfaces win 25 of 25 cold p50 groups and 25 of 25 cold p95 groups. Both win 25 of 25 pairs against each of the five comparators. MCP wins the 25-pair head-to-head 17 to 8.
+**Cold interactive.** Over the seven-harness comparator matrix, both OpenBrowser surfaces win 25 of 25 cold p50 groups and 25 of 25 cold p95 groups and 25 of 25 pairs against each of the five matrix comparators. The all-arm count is 27 of 30 with 3 losses to own-engine arms. OpenBrowser CLI wins the 25-pair head-to-head 19 to 6.
 
-**Warm interactive.** Both surfaces win 20 of 20 warm p50 groups and 20 of 20 warm p95 groups, and 20 of 20 pairs against each of the five comparators. MCP wins the 20-pair head-to-head 13 to 7.
+**Warm interactive.** Over the matrix, both surfaces win 20 of 20 warm p50 groups and 20 of 20 warm p95 groups and 20 of 20 pairs against each of the five matrix comparators. The all-arm count is 22 of 25 with 3 losses to own-engine arms. OpenBrowser MCP wins the 20-pair head-to-head 17 to 3.
 
-**Warm resources.** The valid lane covers 140 of 140 observations. Both surfaces win 20 of 20 median groups and 20 of 20 maximum groups for RSS and CPU. OpenBrowser CLI uses `983.5` to `988.5 MiB` warm RSS task medians and `0.07` to `0.21 s` CPU task medians; MCP uses `969.6` to `975.9 MiB` and `0.08` to `0.22 s`. Playwright MCP uses `1,299.5` to `1,311.7 MiB` warm RSS task medians.
+**Warm resources.** The valid lane covers 180 of 180 observations. Over the matrix, both surfaces win 20 of 20 median groups for RSS and CPU. For maximum groups both win 20 of 20 RSS, MCP wins 20 of 20 CPU, and CLI wins 19 of 20 CPU. OpenBrowser CLI uses `955.8` to `964.1 MiB` warm RSS task medians and `0.06` to `0.20 s` CPU task medians; MCP uses `1,000.4` to `1,010.5 MiB` and `0.07` to `0.20 s`.
 
-**Cold resources.** The valid lane covers 175 of 175 observations plus 35 warmup observations. Both surfaces win 25 of 25 median groups and 25 of 25 maximum groups for RSS and CPU, and 25 of 25 pairs against each comparator on both metrics. OpenBrowser CLI uses `999.8` to `1,026.8 MiB` cold RSS task medians and `1.35` to `2.01 s` CPU task medians; MCP uses `1,007.0` to `1,071.4 MiB` and `1.38` to `2.07 s`.
+**Cold resources.** The valid lane covers 225 of 225 observations plus 45 warmup observations. Over the matrix, both surfaces win 25 of 25 median groups and 25 of 25 maximum groups for RSS and CPU and 25 of 25 pairs against each matrix comparator on both metrics. OpenBrowser CLI uses `974.5` to `1,025.2 MiB` cold RSS task medians and `1.30` to `1.99 s` CPU task medians; MCP uses `997.3` to `1,029.3 MiB` and `1.33` to `1.92 s`. Own-engine arms lead cold memory on four of five tasks.
 
 OpenBrowser reuses its daemon and MCP context between warm tasks. Code execution batches browser actions and returns text or structured values. These lanes do not ablate session reuse or request granularity.
 
@@ -265,7 +265,7 @@ The fast search chain has a `2.02 s` median and zero zero-result runs in the con
 
 Use `openbrowser-ai web-search "your query"` to search with the package-native DDGS client and a relevance-checked, deadline-bounded provider fallback plus a headless Bing fallback when keyless providers miss, honoring region and safe search. The fast path is browserless. The command runs the package DDGS client in process. Use `--json` for a JSON array or `--urls-only` for one URL per line. Search snippets are discovery previews. Scrape and read source pages before you cite them.
 
-OpenBrowser `0.1.267` provides `openbrowser-ai web-search`. To make it available in your shell, run `uv tool install --upgrade openbrowser-ai`. For a one-off run, use `uvx openbrowser-ai web-search "OpenBrowser MCP docs"`.
+OpenBrowser `0.1.268` provides `openbrowser-ai web-search`. To make it available in your shell, run `uv tool install --upgrade openbrowser-ai`. For a one-off run, use `uvx openbrowser-ai web-search "OpenBrowser MCP docs"`.
 
 ```bash
 openbrowser-ai web-search "OpenBrowser MCP docs" --json --output web-search-results.json

@@ -9,7 +9,7 @@ import runpy
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MANIFEST = ROOT / "benchmarks/public_numbers/openbrowser-0.1.263.json"
+MANIFEST = ROOT / "benchmarks/public_numbers/openbrowser-0.1.268.json"
 SCRIPT = ROOT / "scripts/build_public_numbers.py"
 PUBLIC_SURFACES = (
     ROOT / "README.md",
@@ -30,21 +30,55 @@ def test_manifest_matches_the_raw_artifacts() -> None:
     assert expected == MANIFEST.read_text(encoding="utf-8")
     manifest = _manifest()
     assert manifest["schema"] == "openbrowser-public-numbers-v1"
-    assert manifest["release_version"] == "0.1.263"
-    assert manifest["measured_source_commit"] == "2a8cfd2776a46f2b414f711f6990e91608ced73d"
-    assert manifest["release_source_commit"] == "afbbd320"
-    assert manifest["measured_dist_version"] == "0.1.263"
-    assert manifest["native_dist_version"] == "0.1.263"
-    assert manifest["native_binary_sha256"] == "cdfdcd85625182471828886e0e3585d339d9d81da7f05daaa39e753c94517fc0"
-    assert manifest["native_wheel_sha256"] == "d8bd6317b0194579bd85903cc80d677356e277816a57e776b3ed6e80ec5aca17"
+    assert manifest["release_version"] == "0.1.268"
+    assert manifest["measured_source_commit"] == "5cbb5269864e689add60bf4ada954b01b282fb0e"
+    assert manifest["release_source_commit"] == "5cbb5269864e689add60bf4ada954b01b282fb0e"
+    assert manifest["measured_dist_version"] == "0.1.268.dev214+g5cbb52698"
+    assert manifest["native_dist_version"] == "0.1.268.dev214+g5cbb52698"
+    assert manifest["native_binary_sha256"] == "f2e5887ba3b467e307e2a5da54c966696dcb2e9b7f3fd96acd131b12fa2ec0b7"
+    assert "native_wheel_sha256" not in manifest
     assert manifest["browser"] == "Google Chrome for Testing 159.0.8154.112"
+    assert manifest["excluded_lanes"] == {}
     assert manifest["artifact_hashes"]
     for name, relative in manifest["artifacts"].items():
         path = ROOT / relative
         assert hashlib.sha256(path.read_bytes()).hexdigest() == manifest["artifact_hashes"][name]
+    gate = manifest["gate"]
+    assert gate["scope"] == "matrix"
+    assert gate["required_p50_wins"] == 14
+    assert gate["required_cold_resource_memory_wins"] == 5
+    assert gate["matrix_p50_wins"] == 14
+    assert gate["matrix_p95_wins"] == 14
+    assert gate["matrix_p99_wins"] == 14
+    assert gate["matrix_cold_resource_memory_wins"] == 5
+    assert gate["all_arm_p50_wins"] == 8
+    assert gate["all_arm_p95_wins"] == 7
+    assert gate["all_arm_p99_wins"] == 7
+    assert gate["all_arm_cold_resource_memory_wins"] == 1
+    assert gate["winner_gate"] is True
+    assert gate["cold_resource_gate"] is True
+    assert gate["matrix_interactive_comparators"] == [
+        "agent-browser",
+        "browser-use",
+        "chrome-devtools-mcp",
+        "playwright-cli",
+        "playwright-mcp",
+    ]
+    assert gate["matrix_scrape_comparators"] == [
+        "firecrawl-local",
+        "lightpanda",
+        "playwright-cli",
+        "playwright-mcp",
+    ]
+    assert gate["own_engine_comparators"] == ["blood-browser", "bareweb"]
+    reference = gate["own_engine_reference_faster"]
+    assert len(reference) == 11
+    assert {entry["arm"] for entry in reference} == {"blood-browser", "bareweb"}
+    assert sum(entry["metric"] == "p50_ms" for entry in reference) == 6
+    assert sum(entry["metric"] == "median_rss_mib" for entry in reference) == 5
 
 
-def test_manifest_is_the_seven_arm_cohort_without_ego_lite() -> None:
+def test_manifest_is_the_nine_arm_cohort_without_ego_lite() -> None:
     raw = MANIFEST.read_text(encoding="utf-8").lower()
     assert "ego-lite" not in raw
     assert "ego lite" not in raw
@@ -56,7 +90,19 @@ def test_manifest_is_the_seven_arm_cohort_without_ego_lite() -> None:
     assert manifest["comparators"]["playwright-mcp"] == "Version 0.0.88"
     assert manifest["comparators"]["firecrawl-local"] == "firecrawl-local 0.1.1"
     assert manifest["comparators"]["lightpanda"] == "lightpanda 1.0.11"
+    assert manifest["comparators"]["blood-browser"] == "blood-browser 0.1.12"
+    assert manifest["comparators"]["bareweb"] == "bareweb 0.1.0"
+    assert manifest["comparators"]["openbrowser-fast"] == "0.1.268.dev214+g5cbb52698"
+    assert manifest["comparators"]["openbrowser-mcp-fast"] == "0.1.268.dev214+g5cbb52698"
     assert manifest["load"]["threshold_1min"] == 4.0
+    assert manifest["load"]["peaks"] == {
+        "cold": 1.796,
+        "cold_resources": 2.81,
+        "scrape_latency": 2.12060546875,
+        "scrape_resources": 2.6572265625,
+        "warm": 1.191,
+        "warm_resources": 1.19,
+    }
     assert max(manifest["load"]["peaks"].values()) <= 4.0
 
 
@@ -64,14 +110,26 @@ def test_interactive_claims_match_the_manifest() -> None:
     manifest = _manifest()
     cold = manifest["interactive"]["cold"]
     warm = manifest["interactive"]["warm"]
-    assert cold["collected_rows"] == 175
-    assert cold["scored_rows"] == 175
+    assert cold["collected_rows"] == 225
+    assert cold["scored_rows"] == 225
     assert cold["scored_samples"] == 5
     assert cold["all_collected_ok"] is True
-    assert warm["collected_rows"] == 140
-    assert warm["scored_rows"] == 140
+    assert warm["collected_rows"] == 180
+    assert warm["scored_rows"] == 180
     assert warm["scored_samples"] == 5
     assert warm["all_collected_ok"] is True
+    assert len(cold["task_failures"]) == 25
+    assert len(warm["task_failures"]) == 15
+    cold_failed = {(entry["task"], entry["arm"]) for entry in cold["task_failures"]}
+    assert cold_failed == {
+        ("wizard", "bareweb"),
+        ("download", "bareweb"),
+        ("tabs", "bareweb"),
+        ("auth", "bareweb"),
+        ("auth", "blood-browser"),
+    }
+    warm_failed = {(entry["task"], entry["arm"]) for entry in warm["task_failures"]}
+    assert warm_failed == {("wizard", "bareweb"), ("download", "bareweb"), ("tabs", "bareweb")}
     for arm in ("openbrowser-fast", "openbrowser-mcp-fast"):
         assert cold["group_wins"][arm]["p50_ms"] == {"wins": 25, "losses": 0, "groups": 25}
         assert cold["group_wins"][arm]["p95_ms"] == {"wins": 25, "losses": 0, "groups": 25}
@@ -81,10 +139,64 @@ def test_interactive_claims_match_the_manifest() -> None:
         for comparator in ("agent-browser", "browser-use", "chrome-devtools-mcp", "playwright-cli", "playwright-mcp"):
             assert cold["pair_wins"][arm][comparator] == {"wins": 25, "pairs": 25}
             assert warm["pair_wins"][arm][comparator] == {"wins": 20, "pairs": 20}
-    assert cold["pair_wins"]["openbrowser-fast"]["openbrowser-mcp-fast"] == {"wins": 8, "pairs": 25}
-    assert cold["pair_wins"]["openbrowser-mcp-fast"]["openbrowser-fast"] == {"wins": 17, "pairs": 25}
-    assert warm["pair_wins"]["openbrowser-fast"]["openbrowser-mcp-fast"] == {"wins": 7, "pairs": 20}
-    assert warm["pair_wins"]["openbrowser-mcp-fast"]["openbrowser-fast"] == {"wins": 13, "pairs": 20}
+        # Own-engine reference bars stay in the pair table; bareweb only completed modal.
+        assert cold["pair_wins"][arm]["bareweb"] == {"wins": 0, "pairs": 5}
+        assert warm["pair_wins"][arm]["bareweb"] == {"wins": 0, "pairs": 5}
+        assert cold["pair_wins"][arm]["blood-browser"] == {"wins": 10, "pairs": 20}
+        assert warm["pair_wins"][arm]["blood-browser"] == {"wins": 10, "pairs": 20}
+    assert cold["pair_wins"]["openbrowser-fast"]["openbrowser-mcp-fast"] == {"wins": 19, "pairs": 25}
+    assert cold["pair_wins"]["openbrowser-mcp-fast"]["openbrowser-fast"] == {"wins": 6, "pairs": 25}
+    assert warm["pair_wins"]["openbrowser-fast"]["openbrowser-mcp-fast"] == {"wins": 3, "pairs": 20}
+    assert warm["pair_wins"]["openbrowser-mcp-fast"]["openbrowser-fast"] == {"wins": 17, "pairs": 20}
+    assert cold["winners"] == {
+        "auth:p50_ms": "openbrowser-mcp-fast",
+        "auth:p95_ms": "openbrowser-fast",
+        "download:p50_ms": "blood-browser",
+        "download:p95_ms": "blood-browser",
+        "modal:p50_ms": "bareweb",
+        "modal:p95_ms": "bareweb",
+        "tabs:p50_ms": "openbrowser-fast",
+        "tabs:p95_ms": "openbrowser-fast",
+        "wizard:p50_ms": "blood-browser",
+        "wizard:p95_ms": "blood-browser",
+    }
+    assert cold["matrix_winners"] == {
+        "auth:p50_ms": "openbrowser-mcp-fast",
+        "auth:p95_ms": "openbrowser-fast",
+        "download:p50_ms": "openbrowser-fast",
+        "download:p95_ms": "openbrowser-fast",
+        "modal:p50_ms": "openbrowser-fast",
+        "modal:p95_ms": "openbrowser-mcp-fast",
+        "tabs:p50_ms": "openbrowser-fast",
+        "tabs:p95_ms": "openbrowser-fast",
+        "wizard:p50_ms": "openbrowser-fast",
+        "wizard:p95_ms": "openbrowser-mcp-fast",
+    }
+    assert warm["winners"] == {
+        "download:p50_ms": "blood-browser",
+        "download:p95_ms": "blood-browser",
+        "modal:p50_ms": "bareweb",
+        "modal:p95_ms": "bareweb",
+        "tabs:p50_ms": "openbrowser-mcp-fast",
+        "tabs:p95_ms": "openbrowser-mcp-fast",
+        "wizard:p50_ms": "blood-browser",
+        "wizard:p95_ms": "blood-browser",
+    }
+    assert warm["matrix_winners"] == {
+        "download:p50_ms": "openbrowser-mcp-fast",
+        "download:p95_ms": "openbrowser-mcp-fast",
+        "modal:p50_ms": "openbrowser-mcp-fast",
+        "modal:p95_ms": "openbrowser-mcp-fast",
+        "tabs:p50_ms": "openbrowser-mcp-fast",
+        "tabs:p95_ms": "openbrowser-mcp-fast",
+        "wizard:p50_ms": "openbrowser-mcp-fast",
+        "wizard:p95_ms": "openbrowser-fast",
+    }
+    for arm in ("openbrowser-fast", "openbrowser-mcp-fast"):
+        assert cold["all_arm_group_wins"][arm]["p50_ms"] == {"wins": 27, "losses": 3, "groups": 30}
+        assert cold["all_arm_group_wins"][arm]["p95_ms"] == {"wins": 27, "losses": 3, "groups": 30}
+        assert warm["all_arm_group_wins"][arm]["p50_ms"] == {"wins": 22, "losses": 3, "groups": 25}
+        assert warm["all_arm_group_wins"][arm]["p95_ms"] == {"wins": 22, "losses": 3, "groups": 25}
     assert set(cold["winners"]) == {f"{task}:{stat}" for task in cold["latency"] for stat in ("p50_ms", "p95_ms")}
     assert set(warm["winners"]) == {f"{task}:{stat}" for task in warm["latency"] for stat in ("p50_ms", "p95_ms")}
 
@@ -92,49 +204,151 @@ def test_interactive_claims_match_the_manifest() -> None:
 def test_resource_and_scraping_claims_match_the_manifest() -> None:
     manifest = _manifest()
     cold_resources = manifest["interactive"]["cold_resources"]
-    assert cold_resources["observations"] == 175
-    assert cold_resources["warmup_observations"] == 35
+    assert cold_resources["observations"] == 225
+    assert cold_resources["warmup_observations"] == 45
     assert cold_resources["terminal"] == {
         "valid": True,
         "cleanup_verified": True,
         "provenance_verified": True,
         "failures": 0,
-        "warmup_observations": 35,
+        "warmup_observations": 45,
     }
     warm_resources = manifest["interactive"]["warm_resources"]
-    assert warm_resources["observations"] == 140
-    for lane in (cold_resources, warm_resources):
+    assert warm_resources["observations"] == 180
+    assert warm_resources["warmup_observations"] == 0
+    assert warm_resources["terminal"] == {
+        "valid": True,
+        "cleanup_verified": True,
+        "provenance_verified": True,
+        "failures": 0,
+        "warmup_observations": None,
+    }
+    for lane, groups in ((cold_resources, 25), (warm_resources, 20)):
         for metric in ("rss_mib", "cpu_seconds"):
             for arm in ("openbrowser-fast", "openbrowser-mcp-fast"):
-                assert lane["median_group_wins"][metric][arm]["losses"] == 0
-                assert (
-                    lane["median_group_wins"][metric][arm]["wins"] == lane["median_group_wins"][metric][arm]["groups"]
-                )
-    for arm in ("openbrowser-fast", "openbrowser-mcp-fast"):
-        assert cold_resources["ranges"][arm]["rss_mib"]["median_min"] > 0
-        assert warm_resources["ranges"][arm]["rss_mib"]["median_min"] > 0
+                assert lane["median_group_wins"][metric][arm] == {"wins": groups, "losses": 0, "groups": groups}
+    assert cold_resources["ranges"]["openbrowser-fast"]["rss_mib"] == {
+        "maximum": 1106.5703125,
+        "median_max": 1025.15234375,
+        "median_min": 974.45703125,
+    }
+    assert warm_resources["ranges"]["openbrowser-fast"]["rss_mib"] == {
+        "maximum": 970.171875,
+        "median_max": 964.1015625,
+        "median_min": 955.8125,
+    }
     assert "footprint_mib" not in cold_resources["summaries"]
     assert "footprint_mib" not in warm_resources["summaries"]
+    assert sorted(cold_resources["summaries"]["rss_mib"]["auth"]) == [
+        "agent-browser",
+        "browser-use",
+        "chrome-devtools-mcp",
+        "openbrowser-fast",
+        "openbrowser-mcp-fast",
+        "playwright-cli",
+        "playwright-mcp",
+    ]
+    assert len(cold_resources["summaries"]["rss_mib"]["modal"]) == 9
 
     scraping = manifest["scraping"]
-    assert scraping["latency"]["rows"] == 175
+    assert scraping["latency"]["rows"] == 225
     assert scraping["latency"]["all_ok"] is True
     assert scraping["latency"]["samples"] == 5
     assert scraping["latency"]["warmups"] == 1
+    assert scraping["latency"]["winners"] == {
+        "asset_heavy:p50_ms": "openbrowser-lightweight",
+        "asset_heavy:p95_ms": "openbrowser-full",
+        "js_list:p50_ms": "openbrowser-lightweight",
+        "js_list:p95_ms": "bareweb",
+        "pagination:p50_ms": "openbrowser-full",
+        "pagination:p95_ms": "openbrowser-lightweight",
+        "static_article:p50_ms": "openbrowser-lightweight",
+        "static_article:p95_ms": "openbrowser-full",
+        "table:p50_ms": "openbrowser-full",
+        "table:p95_ms": "openbrowser-full",
+    }
+    assert scraping["latency"]["matrix_winners"] == {
+        "asset_heavy:p50_ms": "openbrowser-lightweight",
+        "asset_heavy:p95_ms": "openbrowser-full",
+        "js_list:p50_ms": "openbrowser-lightweight",
+        "js_list:p95_ms": "openbrowser-full",
+        "pagination:p50_ms": "openbrowser-full",
+        "pagination:p95_ms": "openbrowser-lightweight",
+        "static_article:p50_ms": "openbrowser-lightweight",
+        "static_article:p95_ms": "openbrowser-full",
+        "table:p50_ms": "openbrowser-full",
+        "table:p95_ms": "openbrowser-full",
+    }
     for arm in ("openbrowser-full", "openbrowser-lightweight", "openbrowser-no-render"):
         for comparator in ("firecrawl-local", "lightpanda", "playwright-cli", "playwright-mcp"):
-            assert scraping["latency"]["pair_wins"][arm][comparator] == {"wins": 25, "pairs": 25}
+            expected_wins = 24 if (arm, comparator) == ("openbrowser-no-render", "firecrawl-local") else 25
+            assert scraping["latency"]["pair_wins"][arm][comparator] == {
+                "wins": expected_wins,
+                "pairs": 25,
+            }
         assert scraping["latency"]["group_wins"][arm]["p50_ms"] == {"wins": 20, "losses": 0, "groups": 20}
         assert scraping["latency"]["group_wins"][arm]["p95_ms"] == {"wins": 20, "losses": 0, "groups": 20}
-    assert scraping["resources"]["rows"] == 175
+        assert scraping["latency"]["all_arm_group_wins"][arm]["p50_ms"] == {"wins": 30, "losses": 0, "groups": 30}
+    assert scraping["latency"]["pair_wins"]["openbrowser-full"]["bareweb"] == {"wins": 23, "pairs": 25}
+    assert scraping["latency"]["pair_wins"]["openbrowser-full"]["blood-browser"] == {"wins": 25, "pairs": 25}
+    assert scraping["latency"]["pair_wins"]["openbrowser-lightweight"]["bareweb"] == {"wins": 23, "pairs": 25}
+    assert scraping["latency"]["pair_wins"]["openbrowser-lightweight"]["blood-browser"] == {"wins": 23, "pairs": 25}
+    assert scraping["latency"]["pair_wins"]["openbrowser-no-render"]["bareweb"] == {"wins": 22, "pairs": 25}
+    assert scraping["latency"]["pair_wins"]["openbrowser-no-render"]["blood-browser"] == {"wins": 23, "pairs": 25}
+    assert scraping["latency"]["pair_wins"]["openbrowser-no-render"]["firecrawl-local"] == {"wins": 24, "pairs": 25}
+    assert scraping["latency"]["all_arm_group_wins"]["openbrowser-full"]["p95_ms"] == {
+        "wins": 29,
+        "losses": 1,
+        "groups": 30,
+    }
+    assert scraping["latency"]["all_arm_group_wins"]["openbrowser-lightweight"]["p95_ms"] == {
+        "wins": 28,
+        "losses": 2,
+        "groups": 30,
+    }
+    assert scraping["latency"]["all_arm_group_wins"]["openbrowser-no-render"]["p95_ms"] == {
+        "wins": 28,
+        "losses": 2,
+        "groups": 30,
+    }
+    assert scraping["resources"]["rows"] == 225
     assert scraping["resources"]["all_ok"] is True
     assert scraping["resources"]["scoreboard_counts"] == {
-        "cells": 240,
-        "wins": 230,
-        "losses": 0,
-        "ties": 10,
+        "cells": 360,
+        "wins": 332,
+        "losses": 13,
+        "ties": 15,
         "unknowns": 0,
         "validation_errors": 0,
+    }
+    assert scraping["resources"]["matrix_scoreboard_counts"] == {
+        "cells": 240,
+        "wins": 229,
+        "losses": 0,
+        "ties": 11,
+        "unknowns": 0,
+        "validation_errors": 0,
+    }
+    assert scraping["resources"]["openbrowser_service_rss_mb"] == {
+        "median_max": 4.594,
+        "median_min": 3.973,
+        "sample_maximum": 4.594,
+    }
+    assert scraping["resources"]["openbrowser_service_cpu_ms"] == {
+        "median_max": 10.0,
+        "median_min": 0.0,
+        "sample_maximum": 10.0,
+    }
+    assert scraping["resources"]["memory"]["asset_heavy"] == {
+        "bareweb": 229.074,
+        "blood-browser": 229.074,
+        "firecrawl-local": 3057.379,
+        "lightpanda": 229.074,
+        "openbrowser-full": 4.594,
+        "openbrowser-lightweight": 4.582,
+        "openbrowser-no-render": 4.582,
+        "playwright-cli": 1431.637,
+        "playwright-mcp": 1439.461,
     }
     assert "lightpanda_strict_rss_mb" not in scraping["resources"]
     assert "strict_scoreboard_counts" not in scraping["resources"]
