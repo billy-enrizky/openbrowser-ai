@@ -1,3 +1,4 @@
+use crate::mention_context::{MAX_MENTION_CONTEXT_BLOCK_BYTES, MENTION_CONTEXT_MARKER};
 use sha2::{Digest, Sha256};
 
 pub const RESPONSE_FORMAT_CONTRACT_VERSION: &str = "1";
@@ -45,7 +46,12 @@ pub fn validate_response_format_contract(contract: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn compose_harness_prompt(prompt: &str) -> Result<String, String> {
+/// Composes the prompt the harness receives: the user's prompt, an optional broker-owned
+/// untrusted mention context block, and the fixed response-format contract last.
+pub fn compose_harness_prompt_with_mention_block(
+    prompt: &str,
+    mention_block: Option<&str>,
+) -> Result<String, String> {
     if prompt.trim().is_empty() {
         return Err("prompt is required".into());
     }
@@ -53,9 +59,26 @@ pub fn compose_harness_prompt(prompt: &str) -> Result<String, String> {
         return Err("prompt must not contain NUL bytes".into());
     }
     validate_response_format_contract(RESPONSE_FORMAT_CONTRACT)?;
-    Ok(format!(
-        "{prompt}{RESPONSE_FORMAT_CONTRACT_SEPARATOR}{RESPONSE_FORMAT_CONTRACT}"
-    ))
+    match mention_block {
+        Some(block) if !block.is_empty() => {
+            if block.len() > MAX_MENTION_CONTEXT_BLOCK_BYTES
+                || block.as_bytes().contains(&0)
+                || !block.starts_with(MENTION_CONTEXT_MARKER)
+            {
+                return Err("mention context block is invalid".into());
+            }
+            Ok(format!(
+                "{prompt}{RESPONSE_FORMAT_CONTRACT_SEPARATOR}{block}{RESPONSE_FORMAT_CONTRACT_SEPARATOR}{RESPONSE_FORMAT_CONTRACT}"
+            ))
+        }
+        _ => Ok(format!(
+            "{prompt}{RESPONSE_FORMAT_CONTRACT_SEPARATOR}{RESPONSE_FORMAT_CONTRACT}"
+        )),
+    }
+}
+
+pub fn compose_harness_prompt(prompt: &str) -> Result<String, String> {
+    compose_harness_prompt_with_mention_block(prompt, None)
 }
 
 #[cfg(test)]
@@ -110,6 +133,39 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn mention_block_sits_between_the_prompt_and_the_contract() {
+        let prompt = "tell me about @tab:7";
+        let block = format!("{MENTION_CONTEXT_MARKER}\nnonce: abc\nTab 7 is not shared.");
+        let composed = compose_harness_prompt_with_mention_block(prompt, Some(&block)).unwrap();
+        assert!(composed.starts_with(&format!(
+            "{prompt}{RESPONSE_FORMAT_CONTRACT_SEPARATOR}{block}"
+        )));
+        assert!(composed.ends_with(RESPONSE_FORMAT_CONTRACT));
+        assert_eq!(composed.matches(RESPONSE_FORMAT_CONTRACT_MARKER).count(), 1);
+        assert_eq!(composed.matches(MENTION_CONTEXT_MARKER).count(), 1);
+        assert_eq!(
+            composed.len(),
+            prompt.len()
+                + 2 * RESPONSE_FORMAT_CONTRACT_SEPARATOR.len()
+                + block.len()
+                + RESPONSE_FORMAT_CONTRACT.len()
+        );
+        assert_eq!(
+            compose_harness_prompt_with_mention_block(prompt, None).unwrap(),
+            compose_harness_prompt(prompt).unwrap()
+        );
+        let bad_prefix = "not a broker block";
+        assert!(compose_harness_prompt_with_mention_block(prompt, Some(bad_prefix)).is_err());
+        let with_nul = format!("{MENTION_CONTEXT_MARKER}\0");
+        assert!(compose_harness_prompt_with_mention_block(prompt, Some(&with_nul)).is_err());
+        let oversized = format!(
+            "{MENTION_CONTEXT_MARKER}{}",
+            "x".repeat(MAX_MENTION_CONTEXT_BLOCK_BYTES)
+        );
+        assert!(compose_harness_prompt_with_mention_block(prompt, Some(&oversized)).is_err());
     }
 
     #[test]

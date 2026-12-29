@@ -120,8 +120,8 @@ function makeRun(usage: Record<string, unknown>): AgentRun {
 
 function chromeTabs() {
   return [
-    { id: 1, windowId: 1, title: "Release checklist", url: "https://example.com/private/checklist?token=secret", active: false, index: 0, pinned: false, mutedInfo: { muted: false }, audible: false, discarded: false, groupId: -1, status: "complete" },
-    { id: 2, windowId: 1, title: "Guide", url: "https://docs.example.com/guide?token=secret#frag", active: true, index: 1, pinned: false, mutedInfo: { muted: false }, audible: false, discarded: false, groupId: -1, status: "complete" },
+    { id: 1, windowId: 1, title: "Release checklist", url: "https://example.com/private/checklist?token=secret", active: false, index: 0, pinned: false, mutedInfo: { muted: false }, audible: false, discarded: false, groupId: -1, status: "complete", documentId: "document-a" },
+    { id: 2, windowId: 1, title: "Guide", url: "https://docs.example.com/guide?token=secret#frag", active: true, index: 1, pinned: false, mutedInfo: { muted: false }, audible: false, discarded: false, groupId: -1, status: "complete", documentId: "document-a" },
   ] as unknown as chrome.tabs.Tab[];
 }
 
@@ -136,13 +136,21 @@ function installChrome() {
       delete values[key];
     }),
   };
+  const sendMessage = vi.fn(async (_message: any): Promise<any> => ({ ok: true, grants: [] }));
   vi.stubGlobal("chrome", {
     storage: { local },
-    tabs: { query: vi.fn(async () => chromeTabs()) },
+    tabs: {
+      query: vi.fn(async () => chromeTabs()),
+      get: vi.fn(async (id: number) => {
+        const found = chromeTabs().find((tab) => tab.id === id);
+        if (!found) throw new Error("Tab not found");
+        return found;
+      }),
+    },
     windows: { getAll: vi.fn(async () => [{ id: 1, focused: true, type: "normal" }]) },
-    runtime: { getURL: (path: string) => `chrome-extension://testextension/${path}`, sendMessage: vi.fn(async () => ({ ok: true, grants: [] })) },
+    runtime: { getURL: (path: string) => `chrome-extension://testextension/${path}`, sendMessage },
   });
-  return { values, local };
+  return { values, local, sendMessage };
 }
 
 function baseStoreState() {
@@ -228,8 +236,145 @@ describe("composer @ tab mentions and run defaults", () => {
     expect(start?.params?.timeout_seconds).toBe(0);
     expect((start?.params?.provenance as any)?.mentioned_tab_count).toBe(1);
     expect((start?.params?.provenance as any)?.mentioned_tabs).toBe("tab:2@https://docs.example.com#not-scoped");
+    expect((start?.params as any)?.mention_context).toEqual([{ tab_id: 2, scope: "not-scoped" }]);
     expect(JSON.stringify(start?.params)).not.toContain("guide?token");
     expect(JSON.stringify(start?.params)).not.toContain("#frag");
+  });
+
+  it("attaches a bounded page snapshot for a shared tab mention while keeping provenance sanitized", async () => {
+    const { sendMessage } = installChrome();
+    sendMessage.mockImplementation(async (message: any) => {
+      if (message?.type === "debugger.attach") return { ok: true };
+      if (message?.type === "debugger.page_snapshot") {
+        return {
+          ok: true,
+          result: { title: "Guide page", url: "https://docs.example.com", text: "Visible page text", truncated: false },
+        };
+      }
+      if (message?.type === "debugger.detach") return { ok: true };
+      return { ok: true, grants: [] };
+    });
+    const grant = {
+      tab_id: 2,
+      window_id: 1,
+      origin: "https://docs.example.com",
+      document_id: "document-a",
+      url: "https://docs.example.com/guide?token=secret#frag",
+    };
+    useWorkspaceStore.setState({
+      scope: new Map([[2, grant]]),
+      preferences: { agent_browser_access: true },
+      tabs: [{
+        tab_id: 2,
+        window_id: 1,
+        title: "Guide",
+        url: grant.url,
+        active: true,
+        in_scope: true,
+        index: 0,
+        pinned: false,
+        muted: false,
+        audible: false,
+        discarded: false,
+        group_id: -1,
+        status: "complete",
+        document_id: "document-a",
+        scope_grant: grant,
+      }],
+    });
+    const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    const broker = makeMockBroker(async (method, params) => {
+      calls.push({ method, params });
+      if (method === "thread.get") return { messages: [], queue: null };
+      if (method === "run.list") return { runs: [] };
+      if (method === "audit.list") return { events: [] };
+      if (method === "thread.queue.list") return { queue: null };
+      if (method === "run.start") return makeRun({});
+      return {};
+    });
+    act(() => {
+      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+    });
+    await settle();
+    const textarea = container.querySelector("#thread-composer") as HTMLTextAreaElement;
+    await act(async () => {
+      setNativeValue(textarea, "Summarize @tab:2");
+    });
+    await settle(20);
+    await act(async () => {
+      (container.querySelector("[data-testid=send-message]") as HTMLButtonElement).click();
+    });
+    await settle(40);
+
+    const start = calls.find((call) => call.method === "run.start");
+    expect((start?.params as any)?.mention_context).toEqual([{
+      tab_id: 2,
+      scope: "in-scope",
+      title: "Guide page",
+      url: "https://docs.example.com",
+      text: "Visible page text",
+      truncated: false,
+    }]);
+    expect((start?.params?.provenance as any)?.mentioned_tabs).toBe("tab:2@https://docs.example.com#in-scope");
+    expect(JSON.stringify(start?.params?.provenance)).not.toContain("token=secret");
+    expect(JSON.stringify(start?.params?.provenance)).not.toContain("#frag");
+    expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: "debugger.attach",
+      tabId: 2,
+      origin: "https://docs.example.com",
+      consent: true,
+    }));
+    expect(sendMessage).toHaveBeenCalledWith({ type: "debugger.page_snapshot", tabId: 2 });
+    expect(sendMessage).toHaveBeenCalledWith({ type: "debugger.detach", tabId: 2 });
+  });
+
+  it("offers a Share action for an unshared mentioned tab and updates its chip", async () => {
+    installChrome();
+    useWorkspaceStore.setState({
+      scope: new Map(),
+      preferences: { agent_browser_access: true },
+      tabs: [{
+        tab_id: 2,
+        window_id: 1,
+        title: "Guide",
+        url: "https://docs.example.com/guide?token=secret#frag",
+        active: true,
+        in_scope: false,
+        index: 1,
+        pinned: false,
+        muted: false,
+        audible: false,
+        discarded: false,
+        group_id: -1,
+        status: "complete",
+        document_id: "document-a",
+      }],
+    });
+    const broker = makeMockBroker(async (method) => {
+      if (method === "thread.get") return { messages: [], queue: null };
+      if (method === "run.list") return { runs: [] };
+      if (method === "audit.list") return { events: [] };
+      if (method === "thread.queue.list") return { queue: null };
+      return {};
+    });
+    act(() => {
+      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+    });
+    await settle();
+    const textarea = container.querySelector("#thread-composer") as HTMLTextAreaElement;
+    await act(async () => {
+      setNativeValue(textarea, "Check @tab:2");
+    });
+    await settle(20);
+    expect(container.querySelector("[data-testid=composer-tab-mention-chip-2]")?.textContent).toContain("Not shared");
+    const share = container.querySelector("[data-testid=composer-tab-mention-share-2]") as HTMLButtonElement;
+    expect(share).not.toBeNull();
+    await act(async () => {
+      share.click();
+    });
+    await settle(30);
+    expect(container.querySelector("[data-testid=composer-tab-mention-share-2]")).toBeNull();
+    expect(container.querySelector("[data-testid=composer-tab-mention-chip-2]")?.textContent).toContain("Shared");
   });
 
   it("fills and focuses the composer when a worker follow-up asks for a draft", async () => {

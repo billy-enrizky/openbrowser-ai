@@ -63,7 +63,7 @@ export function TabMentionPicker({
           </button>
         ))}
       </div>
-      <p className="tab-mention-hint">Up and Down to move, Enter to mention, Esc to close. Only the tab id, origin, and scope state are attached to the run.</p>
+      <p className="tab-mention-hint">Up and Down to move, Enter to mention, Esc to close. Shared tabs attach a bounded snapshot of title, origin, and visible text when you send. Unshared tabs attach their id and scope only.</p>
     </div>
   );
 }

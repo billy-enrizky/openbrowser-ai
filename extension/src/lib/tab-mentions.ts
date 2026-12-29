@@ -1,4 +1,10 @@
-import { tabOrigin, type BrowserTab } from "./chrome";
+import {
+  PAGE_SNAPSHOT_TEXT_LIMIT,
+  PAGE_SNAPSHOT_TITLE_LIMIT,
+  tabOrigin,
+  type BrowserTab,
+  type PageSnapshot,
+} from "./chrome";
 
 export const MAX_MENTIONED_TABS = 16;
 const MENTION_RE = /@tab:(\d+)\b/g;
@@ -12,6 +18,17 @@ export interface ActiveTabMention {
 export interface TabMentionProvenance {
   mentioned_tab_count: number;
   mentioned_tabs?: string;
+}
+
+export type TabMentionContextScope = "in-scope" | "not-scoped" | "missing" | "disabled";
+
+export interface TabMentionContextEntry {
+  tab_id: number;
+  scope: TabMentionContextScope;
+  title?: string;
+  url?: string;
+  text?: string;
+  truncated?: boolean;
 }
 
 export function tabMentionLabel(tab: BrowserTab): string {
@@ -104,4 +121,81 @@ export function buildTabMentionProvenance(text: string, tabs: BrowserTab[]): Tab
   return entries.length > 0
     ? { mentioned_tab_count: ids.length, mentioned_tabs: entries.join(",") }
     : { mentioned_tab_count: ids.length };
+}
+
+function clipMentionText(value: string | undefined, limit: number): { text?: string; truncated: boolean } {
+  if (typeof value !== "string") return { truncated: false };
+  const clean = value.split("\u0000").join("");
+  const chars = Array.from(clean);
+  const clipped = chars.slice(0, limit).join("");
+  return { text: clipped.length > 0 ? clipped : undefined, truncated: chars.length > limit };
+}
+
+/**
+ * Builds the bounded broker mention context for tabs mentioned with @tab:<id>.
+ * Only tabs already in scope are read, and every read is a bounded page snapshot.
+ * Mentions never grant scope.
+ */
+export async function buildTabMentionContext(
+  text: string,
+  tabs: BrowserTab[],
+  options: {
+    agentBrowserAccess?: boolean;
+    snapshot?: (tab: BrowserTab) => Promise<PageSnapshot>;
+  } = {},
+): Promise<TabMentionContextEntry[]> {
+  const ids = parseTabMentionIds(text);
+  if (ids.length === 0) return [];
+  const byId = new Map(tabs.map((tab) => [tab.tab_id, tab]));
+  const entries: TabMentionContextEntry[] = [];
+  for (const id of ids) {
+    const tab = byId.get(id);
+    if (!tab) {
+      entries.push({ tab_id: id, scope: "missing" });
+      continue;
+    }
+    if (options.agentBrowserAccess === false) {
+      entries.push({ tab_id: id, scope: "disabled" });
+      continue;
+    }
+    if (!tab.in_scope) {
+      entries.push({ tab_id: id, scope: "not-scoped" });
+      continue;
+    }
+    const origin = tabOrigin(tab.url) ?? undefined;
+    const fallbackTitle = clipMentionText(tabMentionLabel(tab), PAGE_SNAPSHOT_TITLE_LIMIT).text;
+    if (!options.snapshot) {
+      entries.push({
+        tab_id: id,
+        scope: "in-scope",
+        ...(fallbackTitle ? { title: fallbackTitle } : {}),
+        ...(origin ? { url: origin } : {}),
+        truncated: false,
+      });
+      continue;
+    }
+    try {
+      const snapshot = await options.snapshot(tab);
+      const title = clipMentionText(snapshot.title || fallbackTitle, PAGE_SNAPSHOT_TITLE_LIMIT);
+      const snapshotOrigin = tabOrigin(snapshot.url) ?? origin;
+      const body = clipMentionText(snapshot.text, PAGE_SNAPSHOT_TEXT_LIMIT);
+      entries.push({
+        tab_id: id,
+        scope: "in-scope",
+        ...(title.text ? { title: title.text } : {}),
+        ...(snapshotOrigin ? { url: snapshotOrigin } : {}),
+        ...(body.text ? { text: body.text } : {}),
+        truncated: snapshot.truncated === true || body.truncated,
+      });
+    } catch {
+      entries.push({
+        tab_id: id,
+        scope: "in-scope",
+        ...(fallbackTitle ? { title: fallbackTitle } : {}),
+        ...(origin ? { url: origin } : {}),
+        truncated: false,
+      });
+    }
+  }
+  return entries;
 }

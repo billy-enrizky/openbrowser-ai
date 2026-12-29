@@ -1,5 +1,11 @@
 import { nativeHostFailure } from "./lib/native-host";
-import { createTabScopeGrant, tabMatchesScopeGrant, type BrowserScopeGrant } from "./lib/chrome";
+import {
+  createTabScopeGrant,
+  PAGE_SNAPSHOT_TEXT_LIMIT,
+  PAGE_SNAPSHOT_TITLE_LIMIT,
+  tabMatchesScopeGrant,
+  type BrowserScopeGrant,
+} from "./lib/chrome";
 
 interface DebuggerGrant extends BrowserScopeGrant {
   attachedAt: number;
@@ -14,6 +20,31 @@ const attaching = new Set<number>();
 const attachCancelled = new Set<number>();
 let debuggerQueue: Promise<void> = Promise.resolve();
 let inFlightNativeBootstrap: Promise<Record<string, unknown>> | null = null;
+
+const PAGE_SNAPSHOT_EXPRESSION = `(() => {
+  const limit = ${PAGE_SNAPSHOT_TEXT_LIMIT};
+  const titleLimit = ${PAGE_SNAPSHOT_TITLE_LIMIT};
+  const body = document.body;
+  const raw = String(body ? (body.innerText || body.textContent || "") : "").replace(/\\u0000/g, "");
+  const windowText = raw.slice(0, limit * 2);
+  const chars = Array.from(windowText);
+  const truncated = raw.length > windowText.length || chars.length > limit;
+  const title = String(document.title || "").replace(/\\u0000/g, "");
+  const titleChars = Array.from(title.slice(0, titleLimit * 2));
+  return {
+    title: titleChars.slice(0, titleLimit).join(""),
+    text: chars.slice(0, limit).join(""),
+    truncated,
+  };
+})()`;
+
+function clipPageData(value: unknown, limit: number): { text: string; truncated: boolean } {
+  if (typeof value !== "string") return { text: "", truncated: false };
+  const clean = value.split("\u0000").join("");
+  const chars = Array.from(clean);
+  if (chars.length <= limit) return { text: clean, truncated: false };
+  return { text: chars.slice(0, limit).join(""), truncated: true };
+}
 
 function ensureRuntimeViaNativeHost(preferredUrl?: string): Promise<Record<string, unknown>> {
   if (inFlightNativeBootstrap) return inFlightNativeBootstrap;
@@ -309,6 +340,59 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({ ok: true, result: result ?? {} });
       } catch (error) {
         sendResponse({ ok: false, error: error instanceof Error ? error.message : "CDP command failed." });
+      }
+    }).catch(() => undefined);
+    return true;
+  }
+  if (message?.type === "debugger.page_snapshot") {
+    void serializeDebugger(async () => {
+      const tabId = Number(message.tabId);
+      const grant = grants.get(tabId);
+      if (!grant) {
+        sendResponse({ ok: false, error: "Tab has no active debugger grant." });
+        return;
+      }
+      try {
+        let current: chrome.tabs.Tab;
+        try {
+          current = await chrome.tabs.get(tabId);
+        } catch {
+          throw new Error("Tab is no longer available.");
+        }
+        if (!tabMatchesScopeGrant(current, grant)) {
+          throw new Error("Tab changed after debugger attachment. The debugger was detached.");
+        }
+        if (!chrome.debugger?.sendCommand) throw new Error("Debugger permission is not granted.");
+        const result = await chrome.debugger.sendCommand({ tabId }, "Runtime.evaluate", {
+          expression: PAGE_SNAPSHOT_EXPRESSION,
+          returnByValue: true,
+          awaitPromise: false,
+          userGesture: false,
+        });
+        const after = await chrome.tabs.get(tabId);
+        if (!tabMatchesScopeGrant(after, grant)) {
+          throw new Error("Tab changed while reading page data. The debugger was detached.");
+        }
+        const raw = (result as { result?: { value?: unknown } } | undefined)?.result?.value;
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          throw new Error("Page snapshot returned no data.");
+        }
+        const rawRecord = raw as Record<string, unknown>;
+        const title = clipPageData(rawRecord.title, PAGE_SNAPSHOT_TITLE_LIMIT);
+        const text = clipPageData(rawRecord.text, PAGE_SNAPSHOT_TEXT_LIMIT);
+        sendResponse({
+          ok: true,
+          result: {
+            title: title.text,
+            url: grant.origin,
+            text: text.text,
+            truncated: rawRecord.truncated === true || text.truncated,
+          },
+        });
+      } catch (error) {
+        sendResponse({ ok: false, error: error instanceof Error ? error.message : "CDP page snapshot failed." });
+      } finally {
+        await detachUnlocked(tabId);
       }
     }).catch(() => undefined);
     return true;

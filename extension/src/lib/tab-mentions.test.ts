@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { BrowserTab } from "./chrome";
 import {
   MAX_MENTIONED_TABS,
+  buildTabMentionContext,
   buildTabMentionProvenance,
   filterTabMentions,
   findActiveTabMention,
@@ -131,5 +132,80 @@ describe("tab mention filtering and provenance", () => {
     });
     expect(buildTabMentionProvenance("@tab:3", tabs).mentioned_tabs).toBe("tab:3@non-web#not-scoped");
     expect(buildTabMentionProvenance("no mentions", tabs)).toEqual({ mentioned_tab_count: 0 });
+  });
+
+  it("attaches a bounded snapshot only for in-scope mentions and keeps origins sanitized", async () => {
+    const scoped = [
+      tab({ tab_id: 1, title: "GitHub pull request", url: "https://github.com/a/b/pull/1?token=secret#frag", in_scope: true }),
+      tab({ tab_id: 2, title: "Docs", url: "https://docs.example.com/runbook", in_scope: false }),
+    ];
+    const snapshot = vi.fn(async () => ({
+      title: "Pull request page",
+      url: "https://github.com/a/b/pull/1?token=secret",
+      text: "Visible body",
+      truncated: false,
+    }));
+    const context = await buildTabMentionContext("@tab:1 @tab:2 @tab:99", scoped, {
+      agentBrowserAccess: true,
+      snapshot,
+    });
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    expect(context).toEqual([
+      {
+        tab_id: 1,
+        scope: "in-scope",
+        title: "Pull request page",
+        url: "https://github.com",
+        text: "Visible body",
+        truncated: false,
+      },
+      { tab_id: 2, scope: "not-scoped" },
+      { tab_id: 99, scope: "missing" },
+    ]);
+    const serialized = JSON.stringify(context);
+    expect(serialized).not.toContain("/a/b/pull/1");
+    expect(serialized).not.toContain("token=secret");
+    expect(serialized).not.toContain("#frag");
+  });
+
+  it("marks mentions disabled when agent browser access is off and never reads them", async () => {
+    const snapshot = vi.fn();
+    const context = await buildTabMentionContext(
+      "@tab:1 @tab:99",
+      [tab({ tab_id: 1, in_scope: true })],
+      { agentBrowserAccess: false, snapshot },
+    );
+    expect(snapshot).not.toHaveBeenCalled();
+    expect(context).toEqual([
+      { tab_id: 1, scope: "disabled" },
+      { tab_id: 99, scope: "missing" },
+    ]);
+  });
+
+  it("falls back to in-scope metadata when a snapshot fails and clips oversized fields", async () => {
+    const failed = await buildTabMentionContext(
+      "@tab:1",
+      [tab({ tab_id: 1, title: "Example", url: "https://example.com/private", in_scope: true })],
+      { snapshot: vi.fn(async () => { throw new Error("debugger unavailable"); }) },
+    );
+    expect(failed).toEqual([
+      { tab_id: 1, scope: "in-scope", title: "Example", url: "https://example.com", truncated: false },
+    ]);
+
+    const clipped = await buildTabMentionContext(
+      "@tab:1",
+      [tab({ tab_id: 1, in_scope: true })],
+      {
+        snapshot: vi.fn(async () => ({
+          title: "t".repeat(400),
+          url: "https://example.com",
+          text: "x".repeat(5000),
+          truncated: false,
+        })),
+      },
+    );
+    expect(clipped[0].title).toHaveLength(300);
+    expect(clipped[0].text).toHaveLength(4000);
+    expect(clipped[0].truncated).toBe(true);
   });
 });

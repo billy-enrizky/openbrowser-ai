@@ -104,6 +104,16 @@ fn a_whole_run_fits_in_one_message_whatever_the_agent_prints() {
 }
 
 #[test]
+fn run_revision_advances_within_one_millisecond() {
+    let mut run = run("r1", "streaming");
+    run["updated_at_ms"] = json!(9_000_000_000_000i64);
+    apply(&mut run, &[delta("a")]);
+    assert_eq!(run["updated_at_ms"], json!(9_000_000_000_001i64));
+    apply(&mut run, &[delta("b")]);
+    assert_eq!(run["updated_at_ms"], json!(9_000_000_000_002i64));
+}
+
+#[test]
 fn usage_is_read_from_every_known_form() {
     for (usage, cost, expected) in [
         (
