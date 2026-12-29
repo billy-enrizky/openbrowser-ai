@@ -226,6 +226,138 @@ def _daemon_help_fast_path(argv: list[str]) -> bool:
     return True
 
 
+_DAEMON_CONNECT_TIMEOUT = 10.0
+_DAEMON_STATUS_TIMEOUT = 5.0
+_DAEMON_WINDOWS_PORT = 19222
+_DAEMON_UNIX_SOCKET_LIMIT = 100
+
+
+def _daemon_socket_path() -> str:
+    """Return the daemon socket path without importing the daemon package."""
+    import os
+
+    override = os.environ.get("OPENBROWSER_SOCKET")
+    if override:
+        return os.path.expanduser(override)
+    path = os.path.join(os.path.expanduser("~"), ".openbrowser", "daemon.sock")
+    if len(path.encode("utf-8")) <= _DAEMON_UNIX_SOCKET_LIMIT:
+        return path
+    import hashlib
+    import tempfile
+
+    digest = hashlib.sha256(path.encode("utf-8")).hexdigest()[:12]
+    getuid = getattr(os, "getuid", None)
+    uid = str(getuid()) if callable(getuid) else "user"
+    roots: list[str] = []
+    for base in (tempfile.gettempdir(), "/tmp"):
+        root = os.path.join(base, f"openbrowser-{uid}")
+        if root not in roots:
+            roots.append(root)
+    candidates = [os.path.join(root, f"{digest}.sock") for root in roots]
+    for candidate in candidates:
+        if len(candidate.encode("utf-8")) <= _DAEMON_UNIX_SOCKET_LIMIT:
+            return candidate
+    return candidates[-1]
+
+
+def _read_daemon_status_line(sock, timeout: float) -> bytes:
+    """Read one newline-terminated daemon response, or return empty on EOF."""
+    import time
+
+    deadline = time.monotonic() + timeout
+    buffer = bytearray()
+    while not buffer.endswith(b"\n"):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        sock.settimeout(remaining)
+        chunk = sock.recv(65536)
+        if not chunk:
+            return bytes(buffer)
+        buffer.extend(chunk)
+    return bytes(buffer)
+
+
+def _print_daemon_response_failure(
+    output: str,
+    error: str | None,
+    error_code: str | None,
+    hint: str | None,
+) -> NoReturn:
+    print(output or error, file=sys.stderr)
+    if error_code:
+        print(f"Error code: {error_code}", file=sys.stderr)
+    if hint:
+        print(f"Hint: {hint}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+def _daemon_status_fast_path(argv: list[str]) -> bool:
+    """Print daemon status without importing asyncio or the Click tree."""
+    if argv[1:] not in (["daemon"], ["daemon", "status"]):
+        return False
+    _load_dotenv_if_present()
+    import json
+    import os
+    import socket
+
+    if os.name == "nt":
+        address: str | tuple[str, int] = ("127.0.0.1", _DAEMON_WINDOWS_PORT)
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    else:
+        address = _daemon_socket_path()
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(_DAEMON_CONNECT_TIMEOUT)
+    try:
+        sock.connect(address)
+    except OSError:
+        sock.close()
+        _print_daemon_response_failure("", "Daemon not running", "daemon_not_running", None)
+    request = json.dumps({"id": 1, "action": "status"}).encode() + b"\n"
+    try:
+        sock.settimeout(_DAEMON_STATUS_TIMEOUT)
+        sock.sendall(request)
+        raw = _read_daemon_status_line(sock, _DAEMON_STATUS_TIMEOUT)
+        if not raw:
+            raise ConnectionResetError("Daemon closed the connection without responding")
+    except TimeoutError:
+        _print_daemon_response_failure(
+            "",
+            f"Daemon did not respond within {_DAEMON_STATUS_TIMEOUT:g}s",
+            "daemon_timeout",
+            "Run `openbrowser-ai daemon status` or `openbrowser-ai daemon doctor`.",
+        )
+    except OSError as error:
+        _print_daemon_response_failure(
+            "",
+            f"Daemon connection lost: {error}",
+            "daemon_connection_lost",
+            "The request may have started. Check `openbrowser-ai daemon status` before retrying.",
+        )
+    finally:
+        sock.close()
+    try:
+        payload = json.loads(raw.decode())
+    except ValueError as error:
+        _print_daemon_response_failure("", f"Invalid daemon response: {error}", "daemon_invalid_response", None)
+    if not isinstance(payload, dict):
+        _print_daemon_response_failure(
+            "",
+            "Invalid daemon response: Daemon returned a non-object response",
+            "daemon_invalid_response",
+            None,
+        )
+    if not payload.get("success", False):
+        _print_daemon_response_failure(
+            str(payload.get("output") or ""),
+            payload.get("error"),
+            payload.get("error_code"),
+            payload.get("hint"),
+        )
+    print(str(payload.get("output") or ""))
+    return True
+
+
 def _warm_fast_path(argv: list[str]) -> bool:
     """Warm the daemon without importing the Click command tree."""
     args = argv[1:]
@@ -489,14 +621,17 @@ _SCRAPE_RENDER_MODES = {"full", "lightweight", "no-render"}
 
 def _find_dotenv_path() -> str | None:
     """Find a .env in the working directory or its parents without importing dotenv."""
-    from pathlib import Path
+    import os
 
-    cwd = Path.cwd()
-    for directory in (cwd, *cwd.parents):
-        candidate = directory / ".env"
-        if candidate.is_file():
-            return str(candidate)
-    return None
+    directory = os.getcwd()
+    while True:
+        candidate = os.path.join(directory, ".env")
+        if os.path.isfile(candidate):
+            return candidate
+        parent = os.path.dirname(directory)
+        if parent == directory:
+            return None
+        directory = parent
 
 
 def _load_dotenv_if_present() -> None:
@@ -756,6 +891,8 @@ def cli() -> None:
     if _mcp_fast_path(sys.argv):
         return
     if _daemon_help_fast_path(sys.argv):
+        return
+    if _daemon_status_fast_path(sys.argv):
         return
     if _daemon_stop_fast_path(sys.argv):
         return
