@@ -20,6 +20,7 @@ import {
   Pin,
   PinOff,
   Server,
+  ShieldCheck,
   Square,
   Terminal,
   Users,
@@ -32,6 +33,7 @@ import { RichText } from "../components/RichText";
 import { isRichText } from "../lib/rich-text";
 import { activeProfileForHarness, defaultSelectionForHarness, GIT_NETWORK_TIMEOUT_MS, MAX_ATTACHMENT_CONTENT_CHARS, modelsForProfile, PICK_FOLDER_TIMEOUT_MS, profilesForHarness, selectionForProfile, usageBreakdown, userErrorMessage, type BrokerClient, type Capabilities, type Selection } from "../lib/protocol";
 import { useWorkspaceStore } from "../state/store";
+import { capturePageSnapshot, type BrowserTab } from "../lib/chrome";
 import { activeSubagents, isActiveSubagent, mergeSubagent, mergeSubagentList, subagentStatusLabel } from "../lib/subagents";
 import { eventLabel, type AgentRun, type Automation, type Connector, type ImportedHarness, type ImportedSession, type ImportStatus, type Project, type RunSubagent, type Worktree, type RunTool, type SkillInventory, type Thread, type ThreadMessage, type ThreadQueueState } from "../lib/workspace-types";
 import { SessionMessages } from "./SessionMessages";
@@ -41,6 +43,7 @@ import { TabMentionPicker } from "./TabMentionPicker";
 import { TabActivityPanel } from "./TabActivityPanel";
 import { listDecoratedTabs } from "../lib/tab-aliases";
 import {
+  buildTabMentionContext,
   buildTabMentionProvenance,
   filterTabMentions,
   findActiveTabMention,
@@ -1104,6 +1107,11 @@ export function ThreadsView({
     setSending(true);
     try {
       if (canRun && selection) {
+        const state = useWorkspaceStore.getState();
+        const mentionContext = await buildTabMentionContext(prompt, state.tabs, {
+          agentBrowserAccess: state.preferences.agent_browser_access !== false,
+          snapshot: capturePageSnapshot,
+        });
         const run = (await broker.request("run.start", {
           thread_id: thread.thread_id,
           prompt,
@@ -1115,6 +1123,7 @@ export function ThreadsView({
             surface: "thread-composer",
             ...buildTabMentionProvenance(prompt, useWorkspaceStore.getState().tabs),
           },
+          ...(mentionContext.length > 0 ? { mention_context: mentionContext } : {}),
         })) as AgentRun;
         applyRunRecord(run);
         onRunChange?.(run);
@@ -1172,6 +1181,15 @@ export function ThreadsView({
       toast.error(userErrorMessage(error, "Stop failed"));
     } finally {
       setStopping(false);
+    }
+  };
+
+  const shareMentionedTab = async (tab: BrowserTab) => {
+    try {
+      await useWorkspaceStore.getState().toggleScope(tab);
+      toast.success(`Shared ${tabMentionLabel(tab)} with the workspace`);
+    } catch (error) {
+      toast.error(userErrorMessage(error, "Could not share tab"));
     }
   };
 
@@ -1590,24 +1608,54 @@ export function ThreadsView({
           <div className="composer-mention-chips" data-testid="composer-tab-mentions" aria-label="Mentioned browser tabs">
             {mentionedTabIds.map((tabId) => {
               const tab = tabsById.get(tabId);
-              const label = tab ? tabMentionLabel(tab) : "Tab not loaded";
+              const label = tab ? tabMentionLabel(tab) : "Tab not open";
+              const disabled = store.preferences.agent_browser_access === false;
+              const status = !tab ? "missing" : disabled ? "disabled" : tab.in_scope ? "shared" : "not-shared";
+              const statusLabel = status === "shared"
+                ? "Shared"
+                : status === "not-shared"
+                  ? "Not shared"
+                  : status === "disabled"
+                    ? "Access off"
+                    : "Not open";
+              const statusTitle = status === "shared"
+                ? "The next run attaches a bounded snapshot of this tab"
+                : status === "not-shared"
+                  ? "Click Share to include this tab before sending, or send without its page content"
+                  : status === "disabled"
+                    ? "Agent browser access is disabled in Settings"
+                    : "This tab is not open in this browser";
               return (
-                <button
-                  key={tabId}
-                  type="button"
-                  className="composer-mention-chip"
-                  data-testid={`composer-tab-mention-chip-${tabId}`}
-                  aria-label={`Remove tab mention ${tabId}: ${label}`}
-                  title={`Tab ${tabId}: ${label}`}
-                  onClick={() => {
-                    setDraft((current) => removeTabMention(current, tabId));
-                    window.requestAnimationFrame(() => composerRef.current?.focus());
-                  }}
-                >
-                  <AtSign size={12} aria-hidden="true" />
-                  <span>{label}</span>
-                  <X size={11} aria-hidden="true" />
-                </button>
+                <span className="composer-mention-item" key={tabId} data-testid={`composer-tab-mention-item-${tabId}`}>
+                  <button
+                    type="button"
+                    className={`composer-mention-chip composer-mention-chip-${status}`}
+                    data-testid={`composer-tab-mention-chip-${tabId}`}
+                    aria-label={`Remove tab mention ${tabId}: ${label}`}
+                    title={`Tab ${tabId}: ${label}. ${statusTitle}.`}
+                    onClick={() => {
+                      setDraft((current) => removeTabMention(current, tabId));
+                      window.requestAnimationFrame(() => composerRef.current?.focus());
+                    }}
+                  >
+                    <AtSign size={12} aria-hidden="true" />
+                    <span>{label}</span>
+                    <span className="composer-mention-status" title={statusTitle}>{statusLabel}</span>
+                    <X size={11} aria-hidden="true" />
+                  </button>
+                  {status === "not-shared" && tab ? (
+                    <button
+                      type="button"
+                      className="composer-mention-share"
+                      data-testid={`composer-tab-mention-share-${tabId}`}
+                      title={statusTitle}
+                      onClick={() => void shareMentionedTab(tab)}
+                    >
+                      <ShieldCheck size={11} aria-hidden="true" />
+                      Share
+                    </button>
+                  ) : null}
+                </span>
               );
             })}
           </div>
@@ -1728,7 +1776,7 @@ export function ThreadsView({
         {canRun && activeRun ? <p className="composer-note">Press Esc to stop the run. Runs have no automatic timeout by default.</p> : null}
         {canRun && queuePausedWithPending ? <p className="composer-note" data-testid="queue-paused-note">Queued messages are paused after stop. Resume or cancel them before sending a new message.</p> : null}
         {canRun && selectedHarness?.experimental ? <p className="composer-note">Experimental adapter: CLI help and parser are verified; an authenticated end-to-end run is not yet verified.</p> : null}
-        {canRun && !activeRun && !selectedHarness?.experimental && !queuePausedWithPending ? <p className="composer-note">Page text stays in this browser. Attachments stay in the thread. Runs have no automatic timeout by default.</p> : null}
+        {canRun && !activeRun && !selectedHarness?.experimental && !queuePausedWithPending ? <p className="composer-note">Shared tabs attach a bounded page snapshot to the next run. Unshared tabs attach their id and scope only. Attachments stay in the thread. Runs have no automatic timeout by default.</p> : null}
       </div>
       <div className="composer-context" aria-label="Workspace context">
         {store.host?.name ? (

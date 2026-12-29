@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   captureTab,
+  capturePageSnapshot,
   closeTab,
   closeUserTab,
   closeUserTabs,
@@ -25,6 +26,7 @@ import {
   readUserTab,
   reloadTab,
   reloadUserTab,
+  PAGE_SNAPSHOT_TEXT_LIMIT,
   tabMatchesScopeGrant,
   type BrowserScopeGrant,
   type BrowserTab,
@@ -198,6 +200,7 @@ describe("browser scope grants", () => {
     await expect(readTab(approved)).rejects.toThrow(/outside|changed/i);
     await expect(focusTab(approved)).rejects.toThrow(/outside|changed/i);
     await expect(captureTab(approved)).rejects.toThrow(/outside|changed/i);
+    await expect(capturePageSnapshot(approved)).rejects.toThrow(/outside|changed/i);
     await expect(closeTab(approved)).rejects.toThrow(/outside|changed/i);
     expect(api.windowsUpdate).not.toHaveBeenCalled();
     expect(api.update).not.toHaveBeenCalled();
@@ -230,6 +233,38 @@ describe("browser scope grants", () => {
     expect(api.update).toHaveBeenCalledWith(1, { active: true });
     await closeTab(approved);
     expect(api.remove).toHaveBeenCalledWith(1);
+  });
+
+  it("captures a bounded page snapshot through attach, the fixed snapshot message, and detach", async () => {
+    const grant = createTabScopeGrant(chromeTab({ documentId: "document-a" } as any))!;
+    const approved = approvedTab(grant);
+    const current = chromeTab({ url: "https://example.com/private?token=secret", documentId: "document-a" } as any);
+    const api = installTabApi(current);
+    api.sendMessage.mockImplementation(async (message: any) => {
+      if (message.type === "debugger.attach") return { ok: true };
+      if (message.type === "debugger.page_snapshot") {
+        return {
+          ok: true,
+          result: { title: "Title", url: "https://example.com", text: "body", truncated: false },
+        };
+      }
+      if (message.type === "debugger.detach") return { ok: true };
+      return { ok: true };
+    });
+    await expect(capturePageSnapshot(approved)).resolves.toEqual({
+      title: "Title",
+      url: "https://example.com",
+      text: "body",
+      truncated: false,
+    });
+    expect(api.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: "debugger.attach",
+      tabId: 1,
+      origin: "https://example.com",
+      consent: true,
+    }));
+    expect(api.sendMessage).toHaveBeenCalledWith({ type: "debugger.page_snapshot", tabId: 1 });
+    expect(api.sendMessage).toHaveBeenCalledWith({ type: "debugger.detach", tabId: 1 });
   });
 });
 
@@ -483,6 +518,57 @@ describe("background debugger hardening", () => {
       "Page.captureScreenshot",
       { format: "png", fromSurface: true },
     );
+  });
+
+  it("returns a bounded page snapshot through a fixed expression and always detaches", async () => {
+    const { debuggerApi, dispatch } = await setupBackground([backgroundTab()]);
+    debuggerApi.sendCommand.mockResolvedValueOnce({
+      result: {
+        type: "object",
+        value: {
+          title: "Example\u0000",
+          text: `${"a".repeat(PAGE_SNAPSHOT_TEXT_LIMIT + 10)}\u0000`,
+          truncated: false,
+        },
+      },
+    });
+    await dispatch(attachMessage());
+    const response = await dispatch({ type: "debugger.page_snapshot", tabId: 7 });
+    expect(response.ok).toBe(true);
+    expect(response.result).toEqual({
+      title: "Example",
+      url: "https://example.com",
+      text: "a".repeat(PAGE_SNAPSHOT_TEXT_LIMIT),
+      truncated: true,
+    });
+    const call = debuggerApi.sendCommand.mock.calls.at(-1);
+    expect(call?.[0]).toEqual({ tabId: 7 });
+    expect(call?.[1]).toBe("Runtime.evaluate");
+    expect(call?.[2]).toMatchObject({
+      returnByValue: true,
+      awaitPromise: false,
+      userGesture: false,
+    });
+    expect(String(call?.[2]?.expression)).toContain("document.body");
+    expect(debuggerApi.detach).toHaveBeenCalledWith({ tabId: 7 });
+  });
+
+  it("refuses page snapshots without a debugger grant", async () => {
+    const { debuggerApi, dispatch } = await setupBackground([backgroundTab()]);
+    const response = await dispatch({ type: "debugger.page_snapshot", tabId: 7 });
+    expect(response.ok).toBe(false);
+    expect(response.error).toMatch(/no active debugger grant/i);
+    expect(debuggerApi.sendCommand).not.toHaveBeenCalled();
+  });
+
+  it("detaches before a page snapshot when the tab document changed", async () => {
+    const { tabs, debuggerApi, dispatch } = await setupBackground([backgroundTab()]);
+    await dispatch(attachMessage());
+    tabs.set(7, backgroundTab({ documentId: "document-b" }));
+    const response = await dispatch({ type: "debugger.page_snapshot", tabId: 7 });
+    expect(response.ok).toBe(false);
+    expect(debuggerApi.sendCommand).not.toHaveBeenCalled();
+    expect(debuggerApi.detach).toHaveBeenCalledWith({ tabId: 7 });
   });
 
   it("detaches on navigation and same-origin document replacement", async () => {

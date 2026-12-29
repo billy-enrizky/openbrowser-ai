@@ -21,7 +21,7 @@ import { isWasmCoreReady, wasmAtomicHarnessSwitchSync } from "./lib/wasm-core";
 
 const TERMINAL_COMMAND = "echo openbrowser-broker-ok; sleep 30";
 const DATA_FLOW_NOTICE =
-  "Page text stays in this browser and is not sent to a model or local harness run. Screenshots are captured locally, cross the authenticated loopback broker only for this workspace, and are not persisted in broker records or sent to models. Attachments are thread notes and are not sent to local harness runs.";
+  "Page text stays in this browser unless you share an included tab and mention it with @tab:. Then a bounded snapshot of the tab title, origin, and visible text crosses the authenticated loopback broker to the selected local harness for that run only, is redacted for known secret patterns, and is not saved in broker run records. Mentions never grant access. Screenshots are captured locally, cross the authenticated loopback broker only for this workspace, and are not persisted in broker records or sent to models. Attachments are thread notes and are not sent to local harness runs.";
 
 function modelFor(models: ModelCapability[], modelId: string): ModelCapability | undefined {
   return models.find((model) => model.id === modelId);

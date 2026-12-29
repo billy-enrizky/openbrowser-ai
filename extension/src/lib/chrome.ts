@@ -33,6 +33,16 @@ export interface BrowserWindow {
   type: string;
 }
 
+export interface PageSnapshot {
+  title: string;
+  url: string;
+  text: string;
+  truncated: boolean;
+}
+
+export const PAGE_SNAPSHOT_TEXT_LIMIT = 4000;
+export const PAGE_SNAPSHOT_TITLE_LIMIT = 300;
+
 type TabWithDocument = chrome.tabs.Tab & { documentId?: string };
 
 type TabLike = chrome.tabs.Tab | BrowserTab;
@@ -271,6 +281,26 @@ export async function readTab(tab: BrowserTab): Promise<{ tab_id: number; window
 async function captureWithDebugger(tab: BrowserTab): Promise<string> {
   const { tab: current, grant } = await requireCurrentScope(tab);
   if (current.id === undefined) throw new Error("Tab not found.");
+  try {
+    const attached = await attachDebugger(current, grant);
+    if (!attached.ok) throw new Error(attached.error);
+    const response = await chrome.runtime.sendMessage({
+      type: "debugger.send",
+      tabId: current.id,
+      method: "Page.captureScreenshot",
+      params: { format: "png", fromSurface: true },
+    });
+    if (!response?.ok) throw new Error(response?.error || "CDP screenshot failed.");
+    return `data:image/png;base64,${response.result.data}`;
+  } finally {
+    await chrome.runtime.sendMessage({ type: "debugger.detach", tabId: current.id });
+  }
+}
+
+async function attachDebugger(
+  current: chrome.tabs.Tab,
+  grant: BrowserScopeGrant,
+): Promise<{ ok: true } | { ok: false; error: string }> {
   const url = current.url || grant.url;
   const attached = await chrome.runtime.sendMessage({
     type: "debugger.attach",
@@ -281,16 +311,40 @@ async function captureWithDebugger(tab: BrowserTab): Promise<string> {
     url,
     consent: true,
   });
-  if (!attached?.ok) throw new Error(attached?.error || "Debugger attach failed.");
+  if (!attached?.ok) return { ok: false, error: attached?.error || "Debugger attach failed." };
+  return { ok: true };
+}
+
+function clipSnapshotText(value: unknown, limit: number): { text: string; truncated: boolean } {
+  if (typeof value !== "string") return { text: "", truncated: false };
+  const clean = value.split("\u0000").join("");
+  const chars = Array.from(clean);
+  if (chars.length <= limit) return { text: clean, truncated: false };
+  return { text: chars.slice(0, limit).join(""), truncated: true };
+}
+
+/** Reads a bounded page snapshot through a fixed, read-only debugger expression. */
+export async function capturePageSnapshot(tab: BrowserTab): Promise<PageSnapshot> {
+  const { tab: current, grant } = await requireCurrentScope(tab);
+  if (current.id === undefined) throw new Error("Tab not found.");
   try {
+    const attached = await attachDebugger(current, grant);
+    if (!attached.ok) throw new Error(attached.error);
     const response = await chrome.runtime.sendMessage({
-      type: "debugger.send",
+      type: "debugger.page_snapshot",
       tabId: current.id,
-      method: "Page.captureScreenshot",
-      params: { format: "png", fromSurface: true },
     });
-    if (!response?.ok) throw new Error(response?.error || "CDP screenshot failed.");
-    return `data:image/png;base64,${response.result.data}`;
+    if (!response?.ok) throw new Error(response?.error || "CDP page snapshot failed.");
+    const result = response.result;
+    if (!result || typeof result !== "object") throw new Error("CDP page snapshot returned no data.");
+    const title = clipSnapshotText(result.title, PAGE_SNAPSHOT_TITLE_LIMIT);
+    const text = clipSnapshotText(result.text, PAGE_SNAPSHOT_TEXT_LIMIT);
+    return {
+      title: title.text,
+      url: grant.origin,
+      text: text.text,
+      truncated: result.truncated === true || text.truncated,
+    };
   } finally {
     await chrome.runtime.sendMessage({ type: "debugger.detach", tabId: current.id });
   }

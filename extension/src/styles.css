@@ -8267,6 +8267,14 @@ body {
   min-width: 0;
 }
 
+.composer-mention-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  min-width: 0;
+}
+
 .composer-mention-chip {
   display: inline-flex;
   align-items: center;
@@ -8292,6 +8300,60 @@ body {
 
 .composer-mention-chip:hover {
   border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+}
+
+.composer-mention-chip-not-shared {
+  border-color: color-mix(in srgb, var(--warning) 45%, var(--border));
+  background: color-mix(in srgb, var(--warning) 10%, transparent);
+}
+
+.composer-mention-chip-disabled,
+.composer-mention-chip-missing {
+  border-color: var(--border);
+  background: var(--surface);
+  color: var(--muted);
+}
+
+.composer-mention-chip .composer-mention-status {
+  flex: 0 1 auto;
+  max-width: 72px;
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.composer-mention-chip-shared .composer-mention-status {
+  color: var(--accent);
+}
+
+.composer-mention-chip-not-shared .composer-mention-status {
+  color: var(--warning);
+}
+
+.composer-mention-share {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 24px;
+  padding: 2px 6px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--text);
+  font: inherit;
+  font-size: 9px;
+  cursor: pointer;
+}
+
+.composer-mention-share:hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.composer-mention-share:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
 }
 
 .composer-mention-chip:focus-visible {
