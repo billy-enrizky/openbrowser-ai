@@ -102,6 +102,7 @@ The first connection with a real home folder prepares the workspace once:
 - Locally bundled Rust WebAssembly policy module (`assets/openbrowser_core.wasm`) compiled from `rust/crates/openbrowser-wasm` under MV3 CSP (`'wasm-unsafe-eval'`), alongside the Rust broker (`rust/crates/openbrowser-broker`) and origin-pinned Rust native messaging host (`rust/crates/openbrowser-native-host`).
 - Capability-driven harness, model, effort, and permission-mode pickers. A harness switch replaces the model catalog and resolves the new model, effort, provider, and permission mode together.
 - Broker-owned local Codex, Claude Code, OpenCode, and Cursor execution with normalized streaming, tool activity, stop, and process-group receipts.
+- Streamed assistant replies render headings, emphasis, highlight marks, safe links, nested bullets with hierarchical numbering, task lists, aligned tables, fenced code, charts, interactive blocks, and locally bundled KaTeX inline or display math. Invalid or oversized LaTeX falls back to source text, and math trust stays disabled.
 - Collapsible thread and inspector sidebars, with a keyboard-resizable thread sidebar, persisted width, and a right inspector whose inactive tabs are icon-only while the active tab shows icon plus label.
 - First-page setup for installing OpenBrowser and the agents it runs, signing in or saving a company account, choosing a project, and a four-stop tour of the workspace that runs once and can be shown again from Settings, General.
 - OAuth Authorization Code with PKCE or API-key sign-in.

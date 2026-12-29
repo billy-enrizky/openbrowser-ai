@@ -8762,6 +8762,50 @@ body {
   font-size: 11px;
 }
 
+.rich-math {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+  overflow-wrap: normal;
+}
+
+.rich-math-block {
+  display: block;
+  margin: 10px 0;
+  padding: 2px 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-radius: var(--radius-control);
+}
+
+.rich-math-block:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.rich-math .katex {
+  color: inherit;
+  font-size: 1.08em;
+}
+
+.rich-math-block .katex-display {
+  margin: 0.4em 0;
+}
+
+.rich-math-fallback {
+  display: inline-block;
+  max-width: 100%;
+  padding: 1px 5px;
+  border: 1px solid color-mix(in srgb, var(--warning) 42%, var(--border));
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--warning) 12%, var(--surface));
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .rich-chart,
 .rich-ui {
   display: grid;
