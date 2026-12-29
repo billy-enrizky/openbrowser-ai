@@ -2,10 +2,11 @@
 
 Click wraps help at ``max(min(terminal columns, 80) - 2, 50)`` characters, so
 every terminal at least 80 columns wide renders the same 78-column text.
-These snapshots let the console entry answer canonical help invocations before
-importing Click, pydantic, dotenv, asyncio, or ``openbrowser.cli``. Narrower
-terminals keep the Click path because the wrapping depends on their width, and
-an unsupported Click release keeps the Click path so the text always matches.
+These snapshots let the console and module entries answer canonical help
+invocations before importing Click, pydantic, dotenv, asyncio, shutil, or
+``openbrowser.cli``. Narrower terminals keep the Click path because the
+wrapping depends on their width, and an unsupported Click release keeps the
+Click path so the text always matches.
 Click 8.5 brackets the optional root command as ``[COMMAND] [ARGS]...``; the
 root snapshot follows the installed minor so the fast path matches Click.
 
@@ -16,7 +17,6 @@ the live Click output at width 78 and pins the compatible Click range.
 from __future__ import annotations
 
 import os
-import shutil
 import sys
 
 MIN_TERMINAL_COLUMNS = 80
@@ -384,6 +384,38 @@ def program_name() -> str | None:
     return os.path.basename(sys.argv[0])
 
 
+def _terminal_columns() -> int:
+    """Return ``shutil.get_terminal_size().columns`` without importing shutil."""
+    try:
+        columns = int(os.environ.get("COLUMNS", ""))
+    except ValueError:
+        columns = 0
+    if columns > 0:
+        return columns
+    try:
+        columns = os.get_terminal_size(sys.__stdout__.fileno()).columns
+    except (AttributeError, ValueError, OSError):
+        return 80
+    return columns or 80
+
+
+def _with_program(text: str, program: str) -> str:
+    if program == PROGRAM_NAME:
+        return text
+    return text.replace(f"Usage: {PROGRAM_NAME}", f"Usage: {program}", 1)
+
+
+def _static_help_shape(args: list[str]) -> tuple[bool, str | None] | None:
+    if len(args) == 1 and args[0] == HELP_FLAG:
+        return True, None
+    if len(args) == 2 and args[1] == HELP_FLAG:
+        text = SUBCOMMAND_HELP.get(args[0])
+        if text is None:
+            return None
+        return False, text
+    return None
+
+
 def static_help_text(
     args: list[str],
     columns: int | None = None,
@@ -391,23 +423,53 @@ def static_help_text(
     click_version: tuple[int, int] | None = None,
 ) -> str | None:
     """Return static help for a canonical help invocation, or None."""
+    shape = _static_help_shape(args)
+    if shape is None:
+        return None
+    root, subcommand_help = shape
     if columns is None:
-        columns = shutil.get_terminal_size(fallback=(80, 24)).columns
+        columns = _terminal_columns()
     if columns < MIN_TERMINAL_COLUMNS:
         return None
     if program is None:
         program = program_name()
         if program is None:
             return None
-    if len(args) == 1 and args[0] == HELP_FLAG:
+    if root:
         version = click_version if click_version is not None else _click_major_minor()
         text = ROOT_HELP_OPTIONAL if version is not None and version >= (8, 5) else ROOT_HELP
-    elif len(args) == 2 and args[1] == HELP_FLAG:
-        text = SUBCOMMAND_HELP.get(args[0])
+    else:
+        text = subcommand_help
         if text is None:
             return None
-    else:
+    return _with_program(text, program)
+
+
+def installed_static_help_text(
+    args: list[str],
+    columns: int | None = None,
+    program: str | None = None,
+) -> str | None:
+    """Return static help only when the installed Click release is pinned."""
+    shape = _static_help_shape(args)
+    if shape is None:
         return None
-    if program == PROGRAM_NAME:
-        return text
-    return text.replace(f"Usage: {PROGRAM_NAME}", f"Usage: {program}", 1)
+    root, subcommand_help = shape
+    if columns is None:
+        columns = _terminal_columns()
+    if columns < MIN_TERMINAL_COLUMNS:
+        return None
+    if program is None:
+        program = program_name()
+        if program is None:
+            return None
+    version = _click_major_minor()
+    if version not in SUPPORTED_CLICK_MINORS:
+        return None
+    if root:
+        text = ROOT_HELP_OPTIONAL if version >= (8, 5) else ROOT_HELP
+    else:
+        text = subcommand_help
+        if text is None:
+            return None
+    return _with_program(text, program)

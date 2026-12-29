@@ -31,7 +31,7 @@ HEAVY_PROBE = (
     "    rc = error.code\n"
     "heavy = sorted(\n"
     "    name for name in sys.modules\n"
-    "    if name.split('.')[0] in {'asyncio', 'click', 'dotenv', 'pydantic'}\n"
+    "    if name.split('.')[0] in {'asyncio', 'click', 'dotenv', 'pydantic', 'shutil', 'pathlib', 'hashlib'}\n"
     "    or name.startswith((\n"
     "        'openbrowser.config',\n"
     "        'openbrowser.telemetry',\n"
@@ -305,17 +305,22 @@ def test_click_help_supported_unknown_versions_decline(monkeypatch, version):
     assert cli_help_text.click_help_supported() is False
 
 
+def _bound_help_module_globals():
+    from openbrowser import cli_entry
+
+    return cli_entry._static_help_fast_path.__globals__["installed_static_help_text"].__globals__
+
+
 def test_unsupported_click_declines_console_static_help(monkeypatch):
     from openbrowser import cli_entry
 
     monkeypatch.setenv("COLUMNS", "80")
     monkeypatch.setitem(sys.modules, "__main__", types.SimpleNamespace(__package__=None))
     monkeypatch.setattr(sys, "argv", ["openbrowser-ai"])
-    module = sys.modules[cli_entry._static_help_fast_path.__globals__["click_help_supported"].__module__]
-    monkeypatch.setattr(module, "_click_major_minor", lambda: (8, 6))
+    monkeypatch.setitem(_bound_help_module_globals(), "_click_major_minor", lambda: (8, 6))
 
-    assert module.click_help_supported() is False
     assert cli_entry._static_help_fast_path(["openbrowser-ai", "--help"]) is False
+    assert cli_entry._static_help_fast_path(["openbrowser-ai", "scrape", "--help"]) is False
 
 
 def test_root_group_uses_click_default_subcommand_metavar():
@@ -335,9 +340,60 @@ def test_supported_click_8_5_console_static_help_uses_optional_usage(monkeypatch
     monkeypatch.setenv("COLUMNS", "80")
     monkeypatch.setitem(sys.modules, "__main__", types.SimpleNamespace(__package__=None))
     monkeypatch.setattr(sys, "argv", ["openbrowser-ai"])
-    module = sys.modules[cli_entry._static_help_fast_path.__globals__["click_help_supported"].__module__]
-    monkeypatch.setattr(module, "_click_major_minor", lambda: (8, 5))
+    monkeypatch.setitem(_bound_help_module_globals(), "_click_major_minor", lambda: (8, 5))
 
     assert cli_entry._static_help_fast_path(["openbrowser-ai", "--help"]) is True
     output = capsys.readouterr().out
     assert output.splitlines()[0] == "Usage: openbrowser-ai [OPTIONS] [COMMAND] [ARGS]..."
+
+
+def test_static_help_fast_path_detects_click_version_once(monkeypatch, capsys):
+    from openbrowser import cli_entry
+
+    monkeypatch.setenv("COLUMNS", "80")
+    monkeypatch.setitem(sys.modules, "__main__", types.SimpleNamespace(__package__=None))
+    monkeypatch.setattr(sys, "argv", ["openbrowser-ai"])
+    calls: list[int] = []
+
+    def detect():
+        calls.append(1)
+        return (8, 5)
+
+    monkeypatch.setitem(_bound_help_module_globals(), "_click_major_minor", detect)
+    assert cli_entry._static_help_fast_path(["openbrowser-ai", "--help"]) is True
+    assert cli_entry._static_help_fast_path(["openbrowser-ai", "scrape", "--help"]) is True
+    assert len(calls) == 2
+    capsys.readouterr()
+
+
+def test_static_help_fast_path_skips_click_detection_for_non_help(monkeypatch):
+    from openbrowser import cli_entry
+
+    monkeypatch.setenv("COLUMNS", "80")
+    monkeypatch.setitem(sys.modules, "__main__", types.SimpleNamespace(__package__=None))
+    monkeypatch.setattr(sys, "argv", ["openbrowser-ai"])
+    calls: list[int] = []
+
+    def detect():
+        calls.append(1)
+        return (8, 5)
+
+    monkeypatch.setitem(_bound_help_module_globals(), "_click_major_minor", detect)
+    assert cli_entry._static_help_fast_path(["openbrowser-ai", "scrape", "https://example.com"]) is False
+    assert cli_entry._static_help_fast_path(["openbrowser-ai"]) is False
+    assert calls == []
+
+
+def test_terminal_columns_matches_shutil(monkeypatch):
+    import shutil
+    from io import StringIO
+
+    from openbrowser import cli_help_text
+
+    monkeypatch.setattr(sys, "__stdout__", StringIO())
+    for columns in (None, "0", "60", "79", "80", "140", "bogus"):
+        if columns is None:
+            monkeypatch.delenv("COLUMNS", raising=False)
+        else:
+            monkeypatch.setenv("COLUMNS", columns)
+        assert cli_help_text._terminal_columns() == shutil.get_terminal_size().columns
