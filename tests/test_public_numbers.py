@@ -173,8 +173,16 @@ def test_interactive_claims_match_the_manifest() -> None:
     for lane in (cold, warm):
         for task, cells in lane["latency"].items():
             assert "ego-lite" in cells, (task, "ego lite missing")
-    assert cold["latency"]["wizard"]["ego-lite"] == {"p50_ms": 3330.138792, "p95_ms": 3816.898875, "p99_ms": 3816.898875}
-    assert warm["latency"]["wizard"]["ego-lite"] == {"p50_ms": 1492.875042, "p95_ms": 1856.997709, "p99_ms": 1856.997709}
+    assert cold["latency"]["wizard"]["ego-lite"] == {
+        "p50_ms": 3330.138792,
+        "p95_ms": 3816.898875,
+        "p99_ms": 3816.898875,
+    }
+    assert warm["latency"]["wizard"]["ego-lite"] == {
+        "p50_ms": 1492.875042,
+        "p95_ms": 1856.997709,
+        "p99_ms": 1856.997709,
+    }
 
 
 def test_resource_and_scraping_claims_match_the_manifest() -> None:

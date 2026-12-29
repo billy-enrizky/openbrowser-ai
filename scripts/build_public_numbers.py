@@ -82,9 +82,9 @@ PAIRED_SCRAPE_COMPARATORS = ("firecrawl-local", "lightpanda", "playwright-cli", 
 # Arms from the nine-arm measurement run that are not part of this publication.
 UNPUBLISHED_ARMS = ("blood-browser", "bareweb")
 # ego lite joins the published comparator set as an ordinary vendor.
-INTERACTIVE_COMPARATORS = PAIRED_INTERACTIVE_COMPARATORS + (EGO_LITE_ARM,)
+INTERACTIVE_COMPARATORS = (*PAIRED_INTERACTIVE_COMPARATORS, EGO_LITE_ARM)
 SCRAPING_OPENBROWSER_ARMS = ("openbrowser-full", "openbrowser-lightweight", "openbrowser-no-render")
-SCRAPING_COMPARATORS = PAIRED_SCRAPE_COMPARATORS + (EGO_LITE_ARM,)
+SCRAPING_COMPARATORS = (*PAIRED_SCRAPE_COMPARATORS, EGO_LITE_ARM)
 INTERACTIVE_ARMS = OPENBROWSER_ARMS + INTERACTIVE_COMPARATORS
 SCRAPING_ARMS = SCRAPING_OPENBROWSER_ARMS + SCRAPING_COMPARATORS
 PAIRED_INTERACTIVE_ARMS = OPENBROWSER_ARMS + PAIRED_INTERACTIVE_COMPARATORS
@@ -134,11 +134,17 @@ def _ego_lite() -> dict[str, Any]:
     scraping = prior["scraping"]
     return {
         "cold_latency": {
-            task: {key: float(interactive["cold"]["latency"][task][EGO_LITE_ARM][key]) for key in ("p50_ms", "p95_ms", "p99_ms")}
+            task: {
+                key: float(interactive["cold"]["latency"][task][EGO_LITE_ARM][key])
+                for key in ("p50_ms", "p95_ms", "p99_ms")
+            }
             for task in COLD_TASKS
         },
         "warm_latency": {
-            task: {key: float(interactive["warm"]["latency"][task][EGO_LITE_ARM][key]) for key in ("p50_ms", "p95_ms", "p99_ms")}
+            task: {
+                key: float(interactive["warm"]["latency"][task][EGO_LITE_ARM][key])
+                for key in ("p50_ms", "p95_ms", "p99_ms")
+            }
             for task in WARM_TASKS
         },
         "warm_resources": {
@@ -203,7 +209,9 @@ def _latency_lane(
         latency[task] = task_latency
     if retained_latency is not None:
         for task in tasks:
-            latency[task][EGO_LITE_ARM] = {key: float(retained_latency[task][key]) for key in ("p50_ms", "p95_ms", "p99_ms")}
+            latency[task][EGO_LITE_ARM] = {
+                key: float(retained_latency[task][key]) for key in ("p50_ms", "p95_ms", "p99_ms")
+            }
 
     latency_by_key = {
         (str(row["task"]), str(row["arm"]), int(row["sample"])): float(row["latency_ms"]) for row in scored
@@ -298,9 +306,7 @@ def _resource_lane(
         if row.get("record_type") in (None, "sample") and str(row.get("arm")) not in UNPUBLISHED_ARMS
     ]
     warmups = [
-        row
-        for row in lines
-        if row.get("record_type") == "warmup" and str(row.get("arm")) not in UNPUBLISHED_ARMS
+        row for row in lines if row.get("record_type") == "warmup" and str(row.get("arm")) not in UNPUBLISHED_ARMS
     ]
     run = next((row for row in lines if row.get("record_type") == "run"), None)
     terminal = next((row for row in lines if row.get("record_type") == "end"), None)
@@ -501,11 +507,7 @@ def _host_binding() -> dict[str, dict[str, str]]:
 
 def _scraping_latency(ego: dict[str, Any]) -> dict[str, Any]:
     raw = _jsonl(ARTIFACTS["scraping_latency_raw"])
-    samples = [
-        row
-        for row in raw
-        if row.get("record_type") == "sample" and str(row.get("arm")) not in UNPUBLISHED_ARMS
-    ]
+    samples = [row for row in raw if row.get("record_type") == "sample" and str(row.get("arm")) not in UNPUBLISHED_ARMS]
     assert len(samples) == SCRAPE_SAMPLES * len(SCRAPING_TASKS) * len(PAIRED_SCRAPE_ARMS), len(samples)
     assert all(row.get("ok") is True for row in samples)
     run = next(row for row in raw if row.get("record_type") == "run")
@@ -731,11 +733,7 @@ def _gate_block(
                 counts[stat] += best.startswith("openbrowser-")
     for task in SCRAPING_TASKS:
         for stat in ("p50_ms", "p95_ms", "p99_ms"):
-            candidates = {
-                arm: values
-                for arm, values in scraping_latency["latency"][task].items()
-                if stat in values
-            }
+            candidates = {arm: values for arm, values in scraping_latency["latency"][task].items() if stat in values}
             best = min(candidates.items(), key=lambda item: item[1][stat])[0]
             counts[stat] += best.startswith("openbrowser-")
 
