@@ -7,14 +7,22 @@ import { Button, Input, ShowMore } from "../components/ui";
 import { ExternalLink } from "../components/ExternalLink";
 import { clampThreadSidebarWidth, THREAD_SIDEBAR_MAX, THREAD_SIDEBAR_MIN } from "../state/store";
 
-const GROUPS: Array<{ id: string; label: string; test: (thread: Thread) => boolean }> = [
-  { id: "pinned", label: "Pinned", test: (thread) => thread.pinned && !thread.archived },
-  { id: "active", label: "Active", test: (thread) => !thread.pinned && thread.status === "active" && !thread.archived },
-  { id: "working", label: "Working", test: (thread) => !thread.pinned && thread.status === "working" && !thread.archived },
-  { id: "settled", label: "Settled", test: (thread) => !thread.pinned && thread.status === "settled" && !thread.archived },
-  { id: "snoozed", label: "Snoozed", test: (thread) => !thread.pinned && thread.status === "snoozed" && !thread.archived },
-  { id: "archived", label: "Archived", test: (thread) => thread.archived || thread.status === "archived" },
-];
+interface ProjectThreadGroup {
+  id: string;
+  label: string;
+  project: string | null;
+  archived: boolean;
+  latest: number;
+  threads: Thread[];
+}
+
+function threadStatusRank(thread: Thread): number {
+  if (thread.pinned) return 0;
+  if (thread.status === "working") return 1;
+  if (thread.status === "active") return 2;
+  if (thread.status === "snoozed") return 3;
+  return 4;
+}
 
 function animateFold(update: () => void) {
   const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -76,10 +84,47 @@ export function ThreadList({
   capabilities?: Capabilities | null;
   workerCounts?: Map<string, number> | null;
 }) {
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({ archived: true });
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [limits, setLimits] = useState<Record<string, number>>({});
   const drag = useRef<{ pointerId: number; startX: number; startWidth: number; latest: number } | null>(null);
   const visible = useMemo(() => threads, [threads]);
+  const groupedThreads = useMemo<ProjectThreadGroup[]>(() => {
+    const current = visible.filter((thread) => !(thread.archived || thread.status === "archived"));
+    const archived = visible.filter((thread) => thread.archived || thread.status === "archived");
+    const sortThreads = (items: Thread[]) =>
+      items.slice().sort((a, b) => threadStatusRank(a) - threadStatusRank(b) || b.updated_at_ms - a.updated_at_ms);
+    const byProject = new Map<string, Thread[]>();
+    for (const thread of current) {
+      const project = (thread.project ?? "").trim();
+      const items = byProject.get(project) ?? [];
+      items.push(thread);
+      byProject.set(project, items);
+    }
+    const groups: ProjectThreadGroup[] = [...byProject.entries()].map(([project, items]) => ({
+      id: `project:${project || "__none__"}`,
+      label: project || "No project",
+      project: project || null,
+      archived: false,
+      latest: Math.max(...items.map((thread) => thread.updated_at_ms)),
+      threads: sortThreads(items),
+    }));
+    groups.sort((a, b) => {
+      if (!a.project && b.project) return 1;
+      if (a.project && !b.project) return -1;
+      return b.latest - a.latest;
+    });
+    if (archived.length > 0) {
+      groups.push({
+        id: "archived",
+        label: "Archived",
+        project: null,
+        archived: true,
+        latest: Math.max(...archived.map((thread) => thread.updated_at_ms)),
+        threads: archived.slice().sort((a, b) => b.updated_at_ms - a.updated_at_ms),
+      });
+    }
+    return groups;
+  }, [visible]);
   const searchText = query.trim();
   const showEmpty = !loading && !error && visible.length === 0;
 
@@ -192,22 +237,29 @@ export function ThreadList({
         )
       ) : null}
 
-      {visible.length > 0 ? (
-        <div className="thread-groups" role="list" aria-label="Thread groups">
-          {GROUPS.map((group) => {
-            const items = visible.filter(group.test);
-            if (items.length === 0) return null;
-            const isCollapsed = collapsed[group.id];
+      {groupedThreads.length > 0 ? (
+        <div className="thread-groups" role="list" aria-label="Projects and threads">
+          {groupedThreads.map((group) => {
+            const items = group.threads;
+            const isCollapsed = collapsed[group.id] ?? group.archived;
             const limit = limits[group.id] ?? 5;
             return (
-              <section key={group.id} className="thread-group" aria-label={group.label}>
+              <section
+                key={group.id}
+                className="thread-group"
+                aria-label={group.label}
+                data-testid={group.archived ? "thread-archived-group" : "thread-project-group"}
+                data-project={group.project ?? undefined}
+              >
                 <button
                   className="group-heading"
                   aria-expanded={!isCollapsed}
-                  onClick={() => animateFold(() => setCollapsed((state) => ({ ...state, [group.id]: !state[group.id] })))}
+                  onClick={() => animateFold(() => setCollapsed((state) => ({ ...state, [group.id]: !isCollapsed })))}
                 >
                   {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-                  <span>{group.label}</span>
+                  {group.project ? <FolderGit2 size={12} aria-hidden="true" /> : null}
+                  <span className="group-label" title={group.project ?? undefined}>{group.label}</span>
+                  <span className="group-count">{group.threads.length}</span>
                 </button>
                 {!isCollapsed ? (
                   <div className="thread-group-items">
@@ -258,11 +310,17 @@ export function ThreadList({
                               {needsApproval ? <CircleAlert className="thread-row-alert" size={13} aria-label="Approval needed" /> : null}
                               <p className="thread-title">{thread.title}</p>
                             </div>
-                            <div className="thread-meta">
-                              <FolderGit2 size={11} aria-hidden="true" />
-                              <span>{thread.project || "No project"}</span>
-                              {thread.branch ? <span className="thread-branch-text">{thread.branch}</span> : null}
-                            </div>
+                            {thread.archived || thread.status === "archived" ? (
+                              <div className="thread-meta">
+                                <FolderGit2 size={11} aria-hidden="true" />
+                                <span>{thread.project || "No project"}</span>
+                                {thread.branch ? <span className="thread-branch-text">{thread.branch}</span> : null}
+                              </div>
+                            ) : thread.branch ? (
+                              <div className="thread-meta">
+                                <span className="thread-branch-text">{thread.branch}</span>
+                              </div>
+                            ) : null}
                             {thread.worktree ? (
                               <div className="thread-meta thread-worktree-meta">
                                 <span title={thread.worktree}>{thread.worktree}</span>
