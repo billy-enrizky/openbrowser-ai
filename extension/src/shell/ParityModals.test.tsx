@@ -1703,6 +1703,48 @@ describe("Parity modals and workbench surfaces", () => {
     expect(archived.querySelector("[data-testid=thread-row]")?.textContent).toContain("openbrowser");
   });
 
+  it("shows readable project names for absolute paths and keeps the full project identity", async () => {
+    const posix = "/Users/test/work/harbor";
+    const windows = "C:\\work\\booking-desk-application";
+    const threads = [
+      makeThread({ thread_id: "t-posix", project: posix, title: "Harbor task", updated_at_ms: 300 }),
+      makeThread({ thread_id: "t-windows", project: windows, title: "Desk task", updated_at_ms: 200 }),
+      makeThread({ thread_id: "t-archived", project: posix, title: "Old harbor task", archived: true, updated_at_ms: 100 }),
+    ];
+    await act(async () => {
+      root.render(
+        <ThreadList
+          threads={threads}
+          activeThreadId={null}
+          query=""
+          onSelect={vi.fn()}
+          onCreate={vi.fn()}
+          onSearch={vi.fn()}
+          onTogglePin={vi.fn()}
+          onDropFile={vi.fn()}
+          approvalThreadIds={new Set<string>()}
+          hidden={false}
+          width={280}
+          onWidthChange={vi.fn()}
+        />,
+      );
+    });
+    const groups = [...container.querySelectorAll("[data-testid=thread-project-group]")];
+    expect(groups.map((group) => group.getAttribute("data-project"))).toEqual([posix, windows]);
+    expect(groups.map((group) => group.querySelector(".group-label")?.textContent)).toEqual([
+      "harbor",
+      "booking-desk-application",
+    ]);
+    expect(groups.map((group) => group.querySelector(".group-label")?.getAttribute("title"))).toEqual([posix, windows]);
+    const archived = container.querySelector("[data-testid=thread-archived-group]") as HTMLElement;
+    await act(async () => {
+      (archived.querySelector(".group-heading") as HTMLButtonElement).click();
+    });
+    const archivedProject = archived.querySelector("[data-testid=thread-row] .thread-meta span") as HTMLElement;
+    expect(archivedProject.textContent).toBe("harbor");
+    expect(archivedProject.getAttribute("title")).toBe(posix);
+  });
+
   it("renders the thread queue panel, blocks send while paused, and resumes or cancels queued messages (T3-SB-03)", async () => {
     useWorkspaceStore.setState({
       status: "connected",

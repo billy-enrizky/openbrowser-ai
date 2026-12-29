@@ -31,6 +31,7 @@ import { Badge, Button, Card, CardHeader, EmptyState, Field, InlineMeta, Input, 
 import { ExternalLink } from "../components/ExternalLink";
 import { RichText } from "../components/RichText";
 import { isRichText } from "../lib/rich-text";
+import { projectDisplayLabel } from "../lib/project-label";
 import { activeProfileForHarness, defaultSelectionForHarness, GIT_NETWORK_TIMEOUT_MS, MAX_ATTACHMENT_CONTENT_CHARS, modelsForProfile, PICK_FOLDER_TIMEOUT_MS, profilesForHarness, selectionForProfile, usageBreakdown, userErrorMessage, type BrokerClient, type Capabilities, type Selection } from "../lib/protocol";
 import { useWorkspaceStore } from "../state/store";
 import { capturePageSnapshot, type BrowserTab } from "../lib/chrome";
@@ -1315,7 +1316,7 @@ export function ThreadsView({
       <h1 className="sr-only">{thread.title || "Thread conversation"}</h1>
       <header className="thread-topline">
         <div className="thread-breadcrumb">
-          <span>{thread.project || "No project"}</span>
+          <span title={thread.project || "No project"}>{projectDisplayLabel(thread.project)}</span>
           <span aria-hidden="true">/</span>
           <strong title={thread.title}>{thread.title}</strong>
           {thread.branch ? <span className="thread-branch"><GitBranch size={12} aria-hidden="true" /> {thread.branch}</span> : null}
@@ -1800,7 +1801,7 @@ export function ThreadsView({
             <span className="context-sep" aria-hidden="true">/</span>
           </>
         ) : null}
-        <span title={thread.project || "No project"}><FolderGit2 size={11} aria-hidden="true" /> {thread.project || "No project"}</span>
+        <span title={thread.project || "No project"}><FolderGit2 size={11} aria-hidden="true" /> {projectDisplayLabel(thread.project)}</span>
         {thread.branch ? (
           <>
             <span className="context-sep" aria-hidden="true">/</span>
@@ -2642,7 +2643,7 @@ export function SearchView({ broker, query, onQueryChange, onOpenThread }: { bro
           {foundThreads.length ? (
             <Card>
               <CardHeader title="Threads" />
-              {foundThreads.slice(0, limits.threads).map((thread: Thread) => <button key={thread.thread_id} className="search-result" onClick={() => onOpenThread(thread.thread_id)}>{thread.title}<span>{thread.branch || thread.project}</span></button>)}
+              {foundThreads.slice(0, limits.threads).map((thread: Thread) => <button key={thread.thread_id} className="search-result" onClick={() => onOpenThread(thread.thread_id)}>{thread.title}<span title={thread.project || undefined}>{thread.branch || projectDisplayLabel(thread.project)}</span></button>)}
               {limits.threads < foundThreads.length ? <ShowMore onClick={() => setLimits((value) => ({ ...value, threads: value.threads + 5 }))} /> : null}
             </Card>
           ) : null}

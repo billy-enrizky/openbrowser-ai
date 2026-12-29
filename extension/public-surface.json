@@ -56,6 +56,21 @@
       "required": true
     },
     {
+      "path": "extension/store/screenshot-1280x800-intelligent-ui-dark.png",
+      "kind": "store-screenshot",
+      "required": true
+    },
+    {
+      "path": "extension/store/screenshot-1280x800-charts-dark.png",
+      "kind": "store-screenshot",
+      "required": true
+    },
+    {
+      "path": "extension/store/screenshot-1280x800-workers-dark.png",
+      "kind": "store-screenshot",
+      "required": true
+    },
+    {
       "path": "extension/store/promo-440x280.png",
       "kind": "store-promo",
       "required": true

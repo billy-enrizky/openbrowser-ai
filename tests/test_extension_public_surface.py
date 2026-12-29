@@ -69,8 +69,15 @@ def test_readme_privacy_permissions_and_store_listing_are_complete() -> None:
     assert "https://openbrowser.me/privacy" in listing
     summary = listing.split("## 2. Summary", 1)[1].split("## 3.", 1)[0].strip()
     assert 0 < len(summary) <= 132, len(summary)
-    assert "extension/store/screenshot-1280x800-dark.png" in listing
-    assert "extension/store/promo-440x280.png" in listing
+    for asset in (
+        "extension/store/screenshot-1280x800-dark.png",
+        "extension/store/screenshot-1280x800-light.png",
+        "extension/store/screenshot-1280x800-intelligent-ui-dark.png",
+        "extension/store/screenshot-1280x800-charts-dark.png",
+        "extension/store/screenshot-1280x800-workers-dark.png",
+        "extension/store/promo-440x280.png",
+    ):
+        assert asset in listing, asset
     assert "No host permissions are declared" in justifications
     assert "alarms" not in justifications
     assert "Optional host permissions" not in justifications
@@ -180,6 +187,9 @@ def test_store_images_have_required_dimensions() -> None:
     expected = {
         "screenshot-1280x800-dark.png": (1280, 800),
         "screenshot-1280x800-light.png": (1280, 800),
+        "screenshot-1280x800-intelligent-ui-dark.png": (1280, 800),
+        "screenshot-1280x800-charts-dark.png": (1280, 800),
+        "screenshot-1280x800-workers-dark.png": (1280, 800),
         "promo-440x280.png": (440, 280),
     }
     for name, dimensions in expected.items():

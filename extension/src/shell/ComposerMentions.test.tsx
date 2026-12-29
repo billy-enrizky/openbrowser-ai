@@ -189,6 +189,26 @@ describe("composer @ tab mentions and run defaults", () => {
     vi.restoreAllMocks();
   });
 
+  it("shows readable project names in the thread breadcrumb and composer context", async () => {
+    const project = "/Users/test/work/harbor";
+    const broker = makeMockBroker(async (method) => {
+      if (method === "thread.get") return { messages: [], queue: null };
+      if (method === "run.list") return { runs: [] };
+      if (method === "audit.list") return { events: [] };
+      if (method === "thread.queue.list") return { queue: null };
+      return {};
+    });
+    act(() => {
+      root.render(<ThreadsView broker={broker} thread={makeThread({ project })} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+    });
+    await settle();
+    const breadcrumb = container.querySelector(".thread-breadcrumb > span") as HTMLElement;
+    expect(breadcrumb.textContent).toBe("harbor");
+    expect(breadcrumb.getAttribute("title")).toBe(project);
+    const context = container.querySelector(`.composer-context [title="${project}"]`) as HTMLElement;
+    expect(context.textContent).toContain("harbor");
+  });
+
   it("opens a picker on @, selects with the keyboard, chips the mention, and sends safe provenance with no timeout", async () => {
     const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
     const broker = makeMockBroker(async (method, params) => {
