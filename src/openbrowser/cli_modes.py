@@ -45,6 +45,22 @@ _DAEMON_COMMANDS: tuple[tuple[str, str], ...] = (
     ("doctor", "Diagnose daemon connectivity and cleanup."),
 )
 _DAEMON_HELP_FLAGS = frozenset({"--help", "-h"})
+_CONFIG_HELP_FLAGS = frozenset({"--help", "-h"})
+_CONFIG_HELP = (
+    "Usage: openbrowser-ai config [status]\n"
+    "\n"
+    "Print the resolved OpenBrowser configuration.\n"
+    "\n"
+    "Commands:\n"
+    "  status   Print the resolved configuration as JSON.\n"
+)
+
+
+def config_help_text(args: list[str]) -> str | None:
+    """Return static config help for a config help invocation, or None."""
+    if len(args) < 2 or args[0] != "config" or args[1] not in _CONFIG_HELP_FLAGS:
+        return None
+    return _CONFIG_HELP
 
 
 def daemon_help_text(args: list[str]) -> str | None:

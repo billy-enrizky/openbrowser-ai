@@ -7,7 +7,14 @@ import sys
 from collections.abc import Awaitable, Callable
 from typing import Any, Literal, cast
 
-from openbrowser.cli_modes import CliMode, classify_warm_args, daemon_help_text, mcp_command_hint, select_cli_mode
+from openbrowser.cli_modes import (
+	CliMode,
+	classify_warm_args,
+	config_help_text,
+	daemon_help_text,
+	mcp_command_hint,
+	select_cli_mode,
+)
 
 
 def parse_daemon_reset_prewarm(args: list[str]) -> bool:
@@ -344,10 +351,15 @@ if _mode is CliMode.EXECUTE_CODE:
 
 # Check for config subcommand early
 if _mode is CliMode.CONFIG:
-	import json
 	import os
 
 	os.environ['OPENBROWSER_SETUP_LOGGING'] = 'false'
+	_config_help = config_help_text(sys.argv[1:])
+	if _config_help is not None:
+		sys.stdout.write(_config_help)
+		sys.exit(0)
+
+	import json
 	try:
 		from dotenv import load_dotenv
 		load_dotenv()
@@ -357,14 +369,6 @@ if _mode is CliMode.CONFIG:
 	from openbrowser.config import CONFIG
 
 	sub = sys.argv[2] if len(sys.argv) > 2 else 'status'
-	if sub in ('--help', '-h'):
-		print('Usage: openbrowser-ai config [status]')
-		print()
-		print('Print the resolved OpenBrowser configuration.')
-		print()
-		print('Commands:')
-		print('  status   Print the resolved configuration as JSON.')
-		sys.exit(0)
 	if sub == 'status':
 		result = CONFIG.load_result()
 		print(json.dumps(result.snapshot.to_dict(), indent=2))
