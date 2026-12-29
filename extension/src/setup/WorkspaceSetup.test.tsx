@@ -160,11 +160,17 @@ async function connectedShell(next: SetupNext, options: { later?: boolean; proje
 }
 
 describe("WorkspaceShell setup flow", () => {
-  it("shows the setup page on the threads view and keeps all 14 rail icons", async () => {
+  it("shows the setup page on the threads view with two primary rail icons and optional views", async () => {
     await connectedShell("agents");
     const page = setupPage();
     expect(page).not.toBeNull();
     expect(page?.getAttribute("data-step")).toBe("agents");
+    expect(container.querySelectorAll(".activity-rail [data-view]")).toHaveLength(2);
+    const more = container.querySelector("[data-testid=activity-rail-more]") as HTMLButtonElement;
+    expect(more?.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => {
+      more.click();
+    });
     expect(container.querySelectorAll(".activity-rail [data-view]")).toHaveLength(14);
     expect(container.querySelector(".topbar")).toBeNull();
   });

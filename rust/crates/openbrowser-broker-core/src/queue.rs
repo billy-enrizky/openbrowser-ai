@@ -1,5 +1,6 @@
 use crate::capabilities::intersect_permission_mode;
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::collections::VecDeque;
 
 pub const MAX_QUEUED_MESSAGES_PER_THREAD: usize = 64;
@@ -24,6 +25,29 @@ pub struct QueuedMessage {
     pub order_seq: u64,
     pub created_at_ms: i64,
     pub status: String, // queued | running | steered | drained | paused | cancelled | failed
+    /// Broker-validated, redacted page data for tabs mentioned with `@tab:<id>`.
+    /// This stays in durable queue storage until the queued run starts and is never
+    /// part of the client or event projection returned by `public_view`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mention_context: Option<Value>,
+    /// Broker-validated flat provenance retained for the run record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<Value>,
+}
+
+impl QueuedMessage {
+    /// The queue item shape sent to clients and events. Private mention data is never included.
+    pub fn public_view(&self) -> Value {
+        json!({
+            "queue_id": &self.queue_id,
+            "thread_id": &self.thread_id,
+            "prompt": &self.prompt,
+            "permission_mode": &self.permission_mode,
+            "order_seq": self.order_seq,
+            "created_at_ms": self.created_at_ms,
+            "status": &self.status,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -78,6 +102,19 @@ impl ThreadQueueState {
         permission_mode: String,
         now_ms: i64,
     ) -> Result<QueuedMessage, String> {
+        self.enqueue_with_metadata(queue_id, prompt, permission_mode, None, None, now_ms)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_with_metadata(
+        &mut self,
+        queue_id: String,
+        prompt: String,
+        permission_mode: String,
+        mention_context: Option<Value>,
+        provenance: Option<Value>,
+        now_ms: i64,
+    ) -> Result<QueuedMessage, String> {
         if prompt.trim().is_empty() {
             return Err("queued prompt is required".into());
         }
@@ -98,6 +135,8 @@ impl ThreadQueueState {
             } else {
                 "queued".into()
             },
+            mention_context,
+            provenance,
         };
         self.next_order_seq += 1;
         self.queue.push_back(item.clone());
@@ -105,6 +144,21 @@ impl ThreadQueueState {
             self.state = "queued".into();
         }
         Ok(item)
+    }
+
+    /// The public queue shape sent to clients and events. Per-message private context is omitted.
+    pub fn public_view(&self) -> Value {
+        json!({
+            "thread_id": &self.thread_id,
+            "state": &self.state,
+            "active_run_id": &self.active_run_id,
+            "active_permission_mode": &self.active_permission_mode,
+            "paused": self.paused,
+            "next_order_seq": self.next_order_seq,
+            "queue": self.queue.iter().map(QueuedMessage::public_view).collect::<Vec<_>>(),
+            "steers": &self.steers,
+            "draft": &self.draft,
+        })
     }
 
     pub fn start_next(&mut self, run_id: String) -> Result<QueuedMessage, String> {
@@ -487,6 +541,68 @@ mod tests {
         assert_eq!(q.queue.len(), 1);
         assert_eq!(q.queue.front().unwrap().queue_id, "q3");
         assert_eq!(q.queue.front().unwrap().status, "queued");
+    }
+
+    #[test]
+    fn queued_metadata_roundtrips_and_legacy_rows_still_load() {
+        let mut q = ThreadQueueState::new("th-meta");
+        let context = json!([{
+            "tab_id": 2,
+            "scope": "in-scope",
+            "title": "Guide",
+            "url": "https://docs.example.com",
+            "text": "Visible page text",
+            "truncated": false
+        }]);
+        let provenance = json!({
+            "kind": "user",
+            "surface": "thread-composer",
+            "mentioned_tab_count": 1,
+            "mentioned_tabs": "tab:2@https://docs.example.com#in-scope"
+        });
+        let item = q
+            .enqueue_with_metadata(
+                "q-meta".into(),
+                "inspect @tab:2".into(),
+                "supervised".into(),
+                Some(context.clone()),
+                Some(provenance.clone()),
+                100,
+            )
+            .unwrap();
+        assert_eq!(item.mention_context.as_ref(), Some(&context));
+        assert_eq!(item.provenance.as_ref(), Some(&provenance));
+
+        let persisted = serde_json::to_value(&q).unwrap();
+        assert_eq!(persisted["queue"][0]["mention_context"], context);
+        assert_eq!(persisted["queue"][0]["provenance"], provenance);
+        let loaded: ThreadQueueState = serde_json::from_value(persisted).unwrap();
+        assert_eq!(
+            loaded.queue.front().unwrap().mention_context.as_ref(),
+            Some(&context)
+        );
+        assert_eq!(
+            loaded.queue.front().unwrap().provenance.as_ref(),
+            Some(&provenance)
+        );
+
+        let public = q.public_view();
+        assert!(public["queue"][0].get("mention_context").is_none());
+        assert!(public["queue"][0].get("provenance").is_none());
+        assert_eq!(public["queue"][0]["prompt"], "inspect @tab:2");
+
+        let legacy = json!({
+            "queue_id": "q-old",
+            "thread_id": "th-meta",
+            "prompt": "before metadata",
+            "permission_mode": "supervised",
+            "order_seq": 7,
+            "created_at_ms": 99,
+            "status": "queued"
+        });
+        let old: QueuedMessage = serde_json::from_value(legacy).unwrap();
+        assert!(old.mention_context.is_none());
+        assert!(old.provenance.is_none());
     }
 
     #[test]

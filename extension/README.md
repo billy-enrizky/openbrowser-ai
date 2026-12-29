@@ -106,7 +106,7 @@ The command writes a mode-0600 renewal file for the running broker and exits. It
 
 ### 3.1. First setup
 
-The first page of a new install is the setup. It replaces the thread list, the conversation and the inspector, and the sidebar keeps all 14 icons. The state comes from the computer each time, so a closed tab or a restart continues at the right step.
+The first page of a new install is the setup. It replaces the thread list, the conversation and the inspector. The sidebar shows Projects and Threads by default, and More views reveals the other 12 destinations, so all 14 stay one click away. The state comes from the computer each time, so a closed tab or a restart continues at the right step.
 
 1. **Start.** One heading, one sentence, one button, "Get started".
 2. **Install OpenBrowser on this computer.** macOS and Linux show `curl -fsSL https://openbrowser.me/install.sh | bash` with a Copy button and three numbered steps; paste it into Terminal and the page continues by itself. Windows shows Download OpenBrowser, then Open, also with three numbered steps; the `downloads` and `downloads.open` permissions are requested at that click, and a refusal shows a normal download link. No administrator password is asked.

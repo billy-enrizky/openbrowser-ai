@@ -31,9 +31,9 @@ use openbrowser_broker_core::capabilities::{
     intersect_permission_mode, resolve_selection, Selection, MAX_RUN_PROMPT_BYTES,
 };
 use openbrowser_broker_core::mention_context::{
-    compose_mention_context_block, mention_context_summary, parse_mention_context,
-    pick_mention_nonce, redact_mention_context, scan_mention_tab_ids, MentionContextEntry,
-    MentionScope,
+    compose_mention_context_block, mention_context_summary, mention_context_to_value,
+    parse_mention_context, pick_mention_nonce, redact_mention_context, scan_mention_tab_ids,
+    MentionContextEntry, MentionScope,
 };
 use openbrowser_broker_core::output::Format;
 use openbrowser_broker_core::protocol::{
@@ -2377,7 +2377,7 @@ fn named_reply(name: &str, record: &impl serde::Serialize) -> Result<Value, (Str
 fn thread_payload(threads: &ThreadAndQueueStore, id: &str) -> Result<Value, (String, String)> {
     let mut out = named_reply("thread", &threads.row(id))?;
     if let Some(queue) = threads.queues.get(id) {
-        out["queue"] = json!(queue);
+        out["queue"] = queue.public_view();
     }
     Ok(out)
 }
@@ -4290,10 +4290,10 @@ fn spawn_thread_run(
                                 orchestrator_id: None,
                                 worker_id: None,
                                 surface: None,
-                                provenance: None,
+                                provenance: item.provenance.clone(),
                                 retry_of_run_id: None,
                                 several_agents: None,
-                                mention_context: None,
+                                mention_context: item.mention_context.clone(),
                             },
                         )
                         .await;
@@ -6545,7 +6545,6 @@ async fn dispatch_rpc(
             Ok(json!({"discarded": discarded}))
         }
         "thread.queue.add" => {
-            let mut s = state.lock().await;
             let tid = payload["thread_id"].as_str().unwrap_or("").to_string();
             let prompt = payload["prompt"].as_str().unwrap_or("").to_string();
             let perm = payload
@@ -6553,6 +6552,15 @@ async fn dispatch_rpc(
                 .and_then(Value::as_str)
                 .unwrap_or("supervised")
                 .to_string();
+            let mut mention_entries = parse_mention_context(payload.get("mention_context"))?;
+            let provenance = match payload.get("provenance") {
+                Some(value) => Some(validate_run_provenance(Some(value))?),
+                None => None,
+            };
+            let mut s = state.lock().await;
+            redact_mention_context(&mut mention_entries, &s.redactor);
+            let mention_context =
+                (!mention_entries.is_empty()).then(|| mention_context_to_value(&mention_entries));
             let thread = s
                 .threads
                 .threads
@@ -6577,11 +6585,19 @@ async fn dispatch_rpc(
                 .entry(tid.clone())
                 .or_insert_with(|| openbrowser_broker_core::queue::ThreadQueueState::new(&tid));
             let item = q
-                .enqueue(new_id(), prompt, perm, now_ms())
+                .enqueue_with_metadata(
+                    new_id(),
+                    prompt,
+                    perm,
+                    mention_context,
+                    provenance,
+                    now_ms(),
+                )
                 .map_err(map_err)?;
+            let public_item = item.public_view();
             s.threads.save().map_err(map_err)?;
-            let _ = s.emit_event("thread.queued", serde_json::to_value(&item).unwrap());
-            Ok(json!({"queued": item}))
+            let _ = s.emit_event("thread.queued", public_item.clone());
+            Ok(json!({"queued": public_item}))
         }
         "thread.queue.steer" => {
             let mut s = state.lock().await;
@@ -6613,18 +6629,16 @@ async fn dispatch_rpc(
                 .get_mut(tid)
                 .ok_or_else(|| ("invalid_request".into(), "unknown thread queue".into()))?;
             let removed = q.cancel_queued(qid).map_err(map_err)?;
+            let public_removed = removed.public_view();
             s.threads.save().map_err(map_err)?;
-            let _ = s.emit_event(
-                "thread.queue.cancelled",
-                serde_json::to_value(&removed).unwrap(),
-            );
-            Ok(json!({"cancelled": removed}))
+            let _ = s.emit_event("thread.queue.cancelled", public_removed.clone());
+            Ok(json!({"cancelled": public_removed}))
         }
         "thread.queue.list" => {
             let s = state.lock().await;
             let tid = payload["thread_id"].as_str().unwrap_or("");
             let q = s.threads.queues.get(tid);
-            Ok(json!({"queue": q}))
+            Ok(json!({"queue": q.map(|queue| queue.public_view())}))
         }
         "thread.queue.resume" => {
             let tid = payload["thread_id"].as_str().unwrap_or("").to_string();
@@ -6686,10 +6700,10 @@ async fn dispatch_rpc(
                     orchestrator_id: None,
                     worker_id: None,
                     surface: None,
-                    provenance: None,
+                    provenance: item.provenance.clone(),
                     retry_of_run_id: None,
                     several_agents: None,
-                    mention_context: None,
+                    mention_context: item.mention_context.clone(),
                 },
             )
             .await?;

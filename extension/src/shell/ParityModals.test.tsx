@@ -1640,8 +1640,8 @@ describe("Parity modals and workbench surfaces", () => {
     expect(row.getAttribute("data-queue-count")).toBe("2");
     expect(row.getAttribute("data-draft")).toBe("true");
     expect(row.className).toContain("selected");
+    expect(container.querySelector("[data-testid=thread-project-group] .group-heading")?.textContent).toContain("openbrowser");
     const text = row.textContent ?? "";
-    expect(text).toContain("openbrowser");
     expect(text).toContain("feat/queue");
     expect(text).toContain("/tmp/worktrees/queue");
     expect(text).toContain("Codex CLI");
@@ -1658,6 +1658,49 @@ describe("Parity modals and workbench surfaces", () => {
       row.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     });
     expect(onSelect).toHaveBeenCalledTimes(2);
+  });
+
+  it("groups threads under project folders and keeps archived threads separate", async () => {
+    const threads = [
+      makeThread({ thread_id: "t-1", project: "openbrowser", title: "Openbrowser working", updated_at_ms: 300 }),
+      makeThread({ thread_id: "t-2", project: "openbrowser", title: "Openbrowser settled", updated_at_ms: 200, status: "settled" }),
+      makeThread({ thread_id: "t-3", project: "docs-site", title: "Docs task", updated_at_ms: 400 }),
+      makeThread({ thread_id: "t-4", project: "", title: "Loose task", updated_at_ms: 100 }),
+      makeThread({ thread_id: "t-5", project: "openbrowser", title: "Old task", archived: true, updated_at_ms: 50 }),
+    ];
+    await act(async () => {
+      root.render(
+        <ThreadList
+          threads={threads}
+          activeThreadId={null}
+          query=""
+          onSelect={vi.fn()}
+          onCreate={vi.fn()}
+          onSearch={vi.fn()}
+          onTogglePin={vi.fn()}
+          onDropFile={vi.fn()}
+          approvalThreadIds={new Set<string>()}
+          hidden={false}
+          width={280}
+          onWidthChange={vi.fn()}
+        />,
+      );
+    });
+    const groups = [...container.querySelectorAll("[data-testid=thread-project-group]")];
+    expect(groups.map((group) => group.getAttribute("data-project"))).toEqual(["docs-site", "openbrowser", null]);
+    expect(groups.map((group) => group.querySelector(".group-label")?.textContent)).toEqual(["docs-site", "openbrowser", "No project"]);
+    expect(groups.map((group) => group.querySelector(".group-count")?.textContent)).toEqual(["1", "2", "1"]);
+    const openbrowser = groups[1];
+    expect([...openbrowser.querySelectorAll("[data-testid=thread-row]")].map((row) => row.getAttribute("data-thread-id"))).toEqual(["t-1", "t-2"]);
+    const archived = container.querySelector("[data-testid=thread-archived-group]") as HTMLElement;
+    expect(archived.querySelector(".group-heading")?.getAttribute("aria-expanded")).toBe("false");
+    expect(archived.querySelectorAll("[data-testid=thread-row]")).toHaveLength(0);
+    await act(async () => {
+      (archived.querySelector(".group-heading") as HTMLButtonElement).click();
+    });
+    expect(archived.querySelector(".group-heading")?.getAttribute("aria-expanded")).toBe("true");
+    expect(archived.querySelector("[data-testid=thread-row]")?.textContent).toContain("Old task");
+    expect(archived.querySelector("[data-testid=thread-row]")?.textContent).toContain("openbrowser");
   });
 
   it("renders the thread queue panel, blocks send while paused, and resumes or cancels queued messages (T3-SB-03)", async () => {

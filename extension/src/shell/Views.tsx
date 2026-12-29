@@ -1146,6 +1146,11 @@ export function ThreadsView({
     closeMentionPicker();
     const prompt = takeDraft();
     try {
+      const state = useWorkspaceStore.getState();
+      const mentionContext = await buildTabMentionContext(prompt, state.tabs, {
+        agentBrowserAccess: state.preferences.agent_browser_access !== false,
+        snapshot: capturePageSnapshot,
+      });
       await broker.request("thread.queue.add", {
         thread_id: thread.thread_id,
         prompt,
@@ -1153,6 +1158,16 @@ export function ThreadsView({
         model_id: selection?.model_id,
         effort_id: selection?.effort_id,
         permission_mode: selection?.permission_mode ?? "supervised",
+        ...(mentionContext.length > 0
+          ? {
+              provenance: {
+                kind: "user",
+                surface: "thread-composer",
+                ...buildTabMentionProvenance(prompt, state.tabs),
+              },
+              mention_context: mentionContext,
+            }
+          : {}),
       });
       await refreshQueue();
       onRefresh();
@@ -1776,7 +1791,7 @@ export function ThreadsView({
         {canRun && activeRun ? <p className="composer-note">Press Esc to stop the run. Runs have no automatic timeout by default.</p> : null}
         {canRun && queuePausedWithPending ? <p className="composer-note" data-testid="queue-paused-note">Queued messages are paused after stop. Resume or cancel them before sending a new message.</p> : null}
         {canRun && selectedHarness?.experimental ? <p className="composer-note">Experimental adapter: CLI help and parser are verified; an authenticated end-to-end run is not yet verified.</p> : null}
-        {canRun && !activeRun && !selectedHarness?.experimental && !queuePausedWithPending ? <p className="composer-note">Shared tabs attach a bounded page snapshot to the next run. Unshared tabs attach their id and scope only. Attachments stay in the thread. Runs have no automatic timeout by default.</p> : null}
+        {canRun && !activeRun && !selectedHarness?.experimental && !queuePausedWithPending ? <p className="composer-note">Shared tabs attach a bounded page snapshot to the message that uses them, including queued follow-ups. Unshared tabs attach their id and scope only. Attachments stay in the thread. Runs have no automatic timeout by default.</p> : null}
       </div>
       <div className="composer-context" aria-label="Workspace context">
         {store.host?.name ? (

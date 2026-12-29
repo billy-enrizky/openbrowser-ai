@@ -97,20 +97,35 @@ afterEach(async () => {
 });
 
 describe("SetupPage", () => {
-  it("the_sidebar_shows_all_14_icons_in_every_step", async () => {
+  it("the_sidebar_shows_projects_and_threads_by_default_and_offers_all_14_views", async () => {
+    const primary = [
+      ["projects", "Choose Project"],
+      ["threads", "Threads and Tasks"],
+    ];
     const railHost = document.createElement("div");
     const railRoot = createRoot(railHost);
     await act(async () => {
       railRoot.render(<ActivityRail active="threads" onChange={() => undefined} />);
     });
-    const expected = [...railHost.querySelectorAll("[data-view]")].map((el) => [
+    const defaultIcons = [...railHost.querySelectorAll("[data-view]")].map((el) => [
       el.getAttribute("data-view"),
       el.getAttribute("aria-label"),
     ]);
+    expect(defaultIcons).toEqual(primary);
+    const more = railHost.querySelector("[data-testid=activity-rail-more]") as HTMLButtonElement;
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => {
+      more.click();
+    });
+    const allIcons = [...railHost.querySelectorAll("[data-view]")].map((el) => [
+      el.getAttribute("data-view"),
+      el.getAttribute("aria-label"),
+    ]);
+    expect(allIcons).toHaveLength(14);
+    expect(allIcons.slice(0, 2)).toEqual(primary);
     await act(async () => {
       railRoot.unmount();
     });
-    expect(expected).toHaveLength(14);
 
     for (const step of STEPS) {
       await render(<SetupPage setup={makeSetup({ step })} onNavigate={() => undefined} platform="mac" />);
@@ -118,7 +133,8 @@ describe("SetupPage", () => {
         el.getAttribute("data-view"),
         el.getAttribute("aria-label"),
       ]);
-      expect(icons).toEqual(expected);
+      expect(icons).toEqual(primary);
+      expect(container.querySelector("[data-testid=activity-rail-more]")).not.toBeNull();
     }
   });
 
@@ -354,8 +370,8 @@ describe("SetupPage", () => {
   it("has a clear keyboard order and screen reader names", async () => {
     await render(<SetupPage setup={makeSetup({ step: "start" })} onNavigate={() => undefined} platform="mac" />);
     const focusables = [...container.querySelectorAll("button:not([disabled]), a[href], input, select, textarea")];
-    expect(focusables.slice(0, 14).every((el) => el.closest(".activity-rail") !== null)).toBe(true);
-    expect(focusables[14]?.textContent?.trim()).toBe("Get started");
+    expect(focusables.slice(0, 3).every((el) => el.closest(".activity-rail") !== null)).toBe(true);
+    expect(focusables[3]?.textContent?.trim()).toBe("Get started");
     expect(container.querySelector('[role="img"]')?.getAttribute("aria-label")).toBe("Step 1 of 5");
 
     await render(
