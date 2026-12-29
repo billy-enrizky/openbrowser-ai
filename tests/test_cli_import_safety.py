@@ -58,6 +58,8 @@ def test_cli_import_does_not_load_the_browser_stack():
         (['scrape', 'https://a.example', '--engine', 'http'], CliMode.SCRAPE),
         (['scrape', 'https://a.example', '--no-browser', '--engine', 'auto'], CliMode.SCRAPE),
         (['scrape', 'https://a.example'], None),
+        (['config', 'status'], CliMode.CONFIG),
+        (['config', '--help'], CliMode.CONFIG),
         (['install'], CliMode.INSTALL),
         (['init'], CliMode.INIT),
         (['--template', 'default'], CliMode.TEMPLATE),

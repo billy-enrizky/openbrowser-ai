@@ -11,7 +11,7 @@ from __future__ import annotations
 import sys
 from typing import TYPE_CHECKING, NoReturn
 
-from openbrowser.cli_modes import CliMode, daemon_help_text, mcp_command_hint, select_cli_mode
+from openbrowser.cli_modes import CliMode, config_help_text, daemon_help_text, mcp_command_hint, select_cli_mode
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -138,6 +138,21 @@ def _mcp_fast_path(argv: list[str]) -> bool:
 
     logging.disable(logging.CRITICAL)
     asyncio.run(lean_mcp_main())
+    return True
+
+
+def _config_help_fast_path(argv: list[str]) -> bool:
+    """Print config help without importing dotenv, pydantic, or openbrowser.config."""
+    args = argv[1:]
+    if select_cli_mode(args) is not CliMode.CONFIG:
+        return False
+    help_text = config_help_text(args)
+    if help_text is None:
+        return False
+    import os
+
+    os.environ["OPENBROWSER_SETUP_LOGGING"] = "false"
+    sys.stdout.write(help_text)
     return True
 
 
@@ -1041,6 +1056,8 @@ def cli() -> None:
     if mcp_hint is not None:
         sys.stderr.write(mcp_hint)
         raise SystemExit(2)
+    if _config_help_fast_path(sys.argv):
+        return
     if _execute_web_search_fast_path(sys.argv):
         return
     if _mcp_fast_path(sys.argv):
