@@ -266,24 +266,87 @@ def _daemon_stop_fast_path(argv: list[str]) -> bool:
     return True
 
 
+class _DaemonStatusReply:
+    """Minimal DaemonResponse shape for the daemon config-match helpers."""
+
+    __slots__ = ("output", "success")
+
+    def __init__(self, payload: dict) -> None:
+        self.success = bool(payload.get("success", False))
+        self.output = str(payload.get("output") or "")
+
+
+def _daemon_status_probe() -> _DaemonStatusReply | None:
+    """Return a daemon status response, or None when no daemon answered.
+
+    Mirrors DaemonClient.status(): connect 10 s, one JSON line, one response
+    line, status timeout 5 s. Returns None instead of raising on every
+    transport, timeout, or parse failure so ensure falls back to the client.
+    """
+    import json
+    import os
+    import socket
+
+    sock = None
+    raw = b""
+    try:
+        if os.name == "nt":
+            address: str | tuple[str, int] = ("127.0.0.1", _DAEMON_WINDOWS_PORT)
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        else:
+            address = _daemon_socket_path()
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(_DAEMON_CONNECT_TIMEOUT)
+        sock.connect(address)
+        sock.settimeout(_DAEMON_STATUS_TIMEOUT)
+        sock.sendall(json.dumps({"id": 1, "action": "status"}).encode() + b"\n")
+        raw = _read_daemon_status_line(sock, _DAEMON_STATUS_TIMEOUT)
+    except (OSError, TimeoutError):
+        return None
+    finally:
+        if sock is not None:
+            sock.close()
+    if not raw:
+        return None
+    try:
+        payload = json.loads(raw.decode())
+    except ValueError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    return _DaemonStatusReply(payload)
+
+
 def _daemon_ensure_fast_path(argv: list[str]) -> bool:
-    """Ensure a matching daemon without importing the Click command tree."""
+    """Ensure a matching daemon without importing asyncio when it matches."""
     if argv[1:] != ["daemon", "ensure"]:
         return False
 
-    from openbrowser.daemon.client import DaemonClient
-    from openbrowser.daemon.config_match import status_matches_request
-    from openbrowser.daemon.warm import print_daemon_error
+    from openbrowser.daemon.config_match import headed_daemon_notice, status_matches_request
 
     _load_dotenv_if_present()
+    status = _daemon_status_probe()
+    if status is not None and status.success and status_matches_request(status):
+        print("Daemon already matches the requested configuration")
+        notice = headed_daemon_notice(status)
+        if notice:
+            print(f"Warning: {notice}", file=sys.stderr)
+        return True
+
+    from openbrowser.daemon.client import DaemonClient
+    from openbrowser.daemon.warm import print_daemon_error
+
     client = DaemonClient()
 
     async def _ensure() -> None:
-        status = await client.status()
-        if status.success and status_matches_request(status):
+        current = await client.status()
+        if current.success and status_matches_request(current):
             print("Daemon already matches the requested configuration")
+            notice = headed_daemon_notice(current)
+            if notice:
+                print(f"Warning: {notice}", file=sys.stderr)
             return
-        if status.success:
+        if current.success:
             print("Daemon configuration differs; restarting")
             stop = await client.force_stop()
             if not stop.success:
@@ -295,6 +358,13 @@ def _daemon_ensure_fast_path(argv: list[str]) -> bool:
             print(f"Daemon failed to start: {error}", file=sys.stderr)
             raise SystemExit(1) from error
         print("Daemon started")
+        try:
+            started = await client.status()
+        except (TimeoutError, OSError, ValueError):
+            return
+        notice = headed_daemon_notice(started)
+        if notice:
+            print(f"Warning: {notice}", file=sys.stderr)
 
     _run_async(_ensure)
     return True

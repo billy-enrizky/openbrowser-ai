@@ -6,12 +6,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import Protocol
 
 from openbrowser.daemon import get_socket_path
 
-if TYPE_CHECKING:
-    from openbrowser.daemon.client import DaemonResponse
+
+class DaemonStatusResponse(Protocol):
+    success: bool
+    output: str
 
 
 def requested_headless() -> bool | None:
@@ -21,7 +23,7 @@ def requested_headless() -> bool | None:
     return raw.lower() not in ("false", "0", "no")
 
 
-def headed_daemon_notice(resp: DaemonResponse) -> str | None:
+def headed_daemon_notice(resp: DaemonStatusResponse) -> str | None:
     """Return a notice when the running daemon opens a visible browser window."""
     if not resp.success:
         return None
@@ -40,7 +42,7 @@ def headed_daemon_notice(resp: DaemonResponse) -> str | None:
     )
 
 
-def status_matches_request(resp: DaemonResponse) -> bool:
+def status_matches_request(resp: DaemonStatusResponse) -> bool:
     """Return True when a running daemon satisfies the requested environment."""
     if not resp.success:
         return False
