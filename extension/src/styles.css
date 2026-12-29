@@ -1267,6 +1267,7 @@ kbd {
 }
 
 .ide-main {
+  position: relative;
   min-width: 0;
   min-height: 0;
   overflow: auto;
@@ -2572,6 +2573,7 @@ kbd {
 }
 
 .thread-conversation {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow: auto;
@@ -8772,6 +8774,7 @@ body {
 .rich-token-plain { color: inherit; }
 
 .rich-table-wrap {
+  position: relative;
   max-width: 100%;
   margin: 10px 0;
   overflow-x: auto;
