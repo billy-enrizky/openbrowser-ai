@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MANIFEST = ROOT / "benchmarks/public_numbers/openbrowser-0.1.263.json"
+MANIFEST = ROOT / "benchmarks/public_numbers/openbrowser-0.1.268.json"
 
 
 def _measured_versions() -> dict[str, str]:
@@ -47,6 +47,7 @@ def test_docs_comparison_version_sentences_match_the_measured_arms() -> None:
         ("Playwright MCP", "playwright-mcp"),
     ):
         assert f"{label} `{versions[arm]}`" in interactive.group(1), (label, versions[arm])
+    assert "ego lite `0.6.5.36`" in interactive.group(1)
 
     scraping = re.search(
         r"The scraping lanes use OpenBrowser `[^`]+`.*?Scraping comparators are (.*?)\. ",
@@ -61,6 +62,7 @@ def test_docs_comparison_version_sentences_match_the_measured_arms() -> None:
         ("Playwright MCP", "playwright-mcp"),
     ):
         assert f"{label} `{versions[arm]}`" in scraping.group(1), (label, versions[arm])
+    assert "ego lite `0.6.5.36`" in scraping.group(1)
 
 
 def test_current_cohort_version_sentences_match_the_measured_arms() -> None:
@@ -93,11 +95,13 @@ def test_current_cohort_version_sentences_match_the_measured_arms() -> None:
         assert match, (path, "interactive sentence")
         for label, arm in interactive_labels:
             assert f"{label} `{versions[arm]}`" in match.group(1), (path, label)
+        assert "ego lite `0.6.5.36`" in match.group(1), path
     for path, pattern in scraping.items():
         match = re.search(pattern, (ROOT / path).read_text(encoding="utf-8"), re.S)
         assert match, (path, "scraping sentence")
         for label, arm in scraping_labels:
             assert f"{label} `{versions[arm]}`" in match.group(1), (path, label)
+        assert "ego lite `0.6.5.36`" in match.group(1), path
 
 
 def test_interactive_setup_pins_match_the_adapter_pins() -> None:
@@ -111,4 +115,4 @@ def test_interactive_setup_pins_match_the_adapter_pins() -> None:
     assert f"playwright-native-{pwmcp}-{pwcli}" in text
     assert f"@playwright/mcp@{pwmcp} @playwright/cli@{pwcli}" in text
     assert f"The local `chrome-devtools-mcp` binary is the same {cdt} package" in text
-    assert "measured 0.1.263 cohort pins" in text
+    assert "measured 0.1.268 cohort pins" in text

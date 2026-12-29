@@ -13,10 +13,16 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "build_docs_benchmark_data.py"
 OUTPUT = ROOT / "docs" / "snippets" / "benchmark-data.jsx"
+EGO_MANIFEST = ROOT / "benchmarks" / "public_numbers" / "openbrowser-0.1.209.json"
+UNPUBLISHED_ARMS = {"blood-browser", "bareweb"}
 
 
 def module():
     return runpy.run_path(str(SCRIPT))
+
+
+def _ego():
+    return json.loads(EGO_MANIFEST.read_text(encoding="utf-8"))
 
 
 def test_generated_docs_data_matches_its_sources():
@@ -24,32 +30,87 @@ def test_generated_docs_data_matches_its_sources():
     data = generated["build_dataset"]()
     assert generated["render"](data) == OUTPUT.read_text(encoding="utf-8")
     lanes = {lane["id"]: lane for lane in data["lanes"]}
-    expected_arms = {
-        "cold": 7,
-        "warm": 7,
-        "scraping": 7,
+    expected_arms = {"cold": 8, "warm": 8, "scraping": 8}
+    arm_ids_expected = {
+        "cold": {
+            "agent-browser",
+            "browser-use",
+            "chrome-devtools-mcp",
+            "ego-lite",
+            "openbrowser-fast",
+            "openbrowser-mcp-fast",
+            "playwright-cli",
+            "playwright-mcp",
+        },
+    }
+    arm_ids_expected["warm"] = arm_ids_expected["cold"]
+    arm_ids_expected["scraping"] = {
+        "ego-lite",
+        "firecrawl-local",
+        "lightpanda",
+        "openbrowser-full",
+        "openbrowser-lightweight",
+        "openbrowser-no-render",
+        "playwright-cli",
+        "playwright-mcp",
+    }
+    # The 0.1.268 cold-resource run measured the seven Chromium harness arms; ego lite has
+    # no cold-resource row and is absent rather than zero-filled.
+    partial_rows = {
+        "cold": {"memory": 7, "cpu": 7},
+        "warm": {},
+        "scraping": {},
     }
     assert set(lanes) == set(expected_arms)
     for lane in lanes.values():
-        assert len(lane["arms"]) == expected_arms[lane["id"]]
+        assert len(lane["arms"]) == expected_arms[lane["id"]], lane["id"]
+        arm_ids = {arm["id"] for arm in lane["arms"]}
+        assert arm_ids == arm_ids_expected[lane["id"]]
+        assert "blood-browser" not in arm_ids
+        assert "bareweb" not in arm_ids
         assert lane["metrics"]
         for metric in lane["metrics"]:
             assert set(metric["rows"]) == {task["id"] for task in lane["tasks"]}
-            for task_rows in metric["rows"].values():
-                assert len(task_rows) == expected_arms[lane["id"]]
+            for task, task_rows in metric["rows"].items():
+                expected = partial_rows[lane["id"]].get(metric["id"], expected_arms[lane["id"]])
+                assert len(task_rows) == expected, (lane["id"], metric["id"], task, len(task_rows))
+                if lane["id"] == "cold" and metric["id"] in ("memory", "cpu"):
+                    assert "ego-lite" not in task_rows
 
 
-def test_ego_lite_is_excluded_from_the_default_cohort():
+def test_ego_lite_is_an_ordinary_published_vendor():
     generated = module()
     data = generated["build_dataset"]()
     assert [lane["id"] for lane in data["lanes"]] == ["cold", "warm", "scraping"]
     for lane in data["lanes"]:
         arms = [arm["id"] for arm in lane["arms"]]
-        assert "ego-lite" not in arms, lane["id"]
-        assert all("ego lite" not in arm["label"].lower() for arm in lane["arms"]), lane["id"]
-        for task in lane["tasks"]:
-            for metric in lane["metrics"]:
-                assert "ego-lite" not in metric["rows"][task["id"]], (lane["id"], task["id"], metric["id"])
+        assert "ego-lite" in arms, lane["id"]
+        assert not any(name in arms for name in UNPUBLISHED_ARMS), lane["id"]
+        labels = {arm["id"]: arm["label"] for arm in lane["arms"]}
+        assert labels["ego-lite"] == "ego lite"
+    ego = _ego()
+    cold = next(lane for lane in data["lanes"] if lane["id"] == "cold")
+    cold_latency = next(metric for metric in cold["metrics"] if metric["id"] == "latency")
+    for task in ("wizard", "modal", "download", "tabs", "auth"):
+        assert cold_latency["rows"][task]["ego-lite"] == pytest.approx(
+            ego["interactive"]["cold"]["latency"][task]["ego-lite"]["p50_ms"]
+        )
+    warm = next(lane for lane in data["lanes"] if lane["id"] == "warm")
+    warm_memory = next(metric for metric in warm["metrics"] if metric["id"] == "memory")
+    warm_cpu = next(metric for metric in warm["metrics"] if metric["id"] == "cpu")
+    for task in ("wizard", "modal", "download", "tabs"):
+        assert warm_memory["rows"][task]["ego-lite"] == pytest.approx(
+            ego["interactive"]["warm_resources"]["summaries"]["rss_mib"][task]["ego-lite"]["median"]
+        )
+        assert warm_cpu["rows"][task]["ego-lite"] == pytest.approx(
+            ego["interactive"]["warm_resources"]["summaries"]["cpu_seconds"][task]["ego-lite"]["median"]
+        )
+    scraping = next(lane for lane in data["lanes"] if lane["id"] == "scraping")
+    scrape_latency = next(metric for metric in scraping["metrics"] if metric["id"] == "latency")
+    for task in ("static_article", "pagination", "table", "js_list", "asset_heavy"):
+        assert scrape_latency["rows"][task]["ego-lite"] == pytest.approx(
+            ego["scraping"]["latency"]["latency"][task]["ego-lite"]["p50_ms"]
+        )
 
 
 def test_docs_latency_medians_match_the_scored_cold_samples():
@@ -61,6 +122,8 @@ def test_docs_latency_medians_match_the_scored_cold_samples():
     rows = [json.loads(line) for line in generated["COLD_LATENCY"].read_text().splitlines() if line.strip()]
     grouped: dict[tuple[str, str], list[float]] = {}
     for row in rows:
+        if str(row.get("arm")) in UNPUBLISHED_ARMS:
+            continue
         if row.get("record_type") in {"run", "end", "warmup"}:
             continue
         if row.get("ok") is not True:
@@ -101,6 +164,8 @@ def test_docs_resource_medians_match_the_scored_cold_and_warm_samples():
             for row in rows:
                 if row.get("record_type") not in (None, "sample"):
                     continue
+                if str(row.get("arm")) in UNPUBLISHED_ARMS:
+                    continue
                 if row.get("ok") is not True or row.get("resource_ok") is not True:
                     continue
                 value = getter(row, field)
@@ -123,7 +188,9 @@ def test_public_latency_tables_match_the_five_scored_samples():
         "OpenBrowser MCP": "openbrowser-mcp-fast",
         "Playwright CLI": "playwright-cli",
         "Playwright MCP": "playwright-mcp",
+        "ego lite": "ego-lite",
     }
+    ego = _ego()
     for heading, result_path in (
         ("### 2.1. Cold interactive", generated["COLD_LATENCY"]),
         ("### 2.2. Warm interactive", generated["WARM_LATENCY"]),
@@ -132,7 +199,9 @@ def test_public_latency_tables_match_the_five_scored_samples():
         table_start = readme.index("| Task |", start)
         header_end = readme.find("\n", table_start)
         header = [cell.strip() for cell in readme[table_start:header_end].strip().strip("|").split("|")]
-        assert len(header) == 8, (heading, header)
+        assert header[0] == "Task", (heading, header)
+        assert len(header) == 9, (heading, header)
+        assert set(header[1:]) == set(labels), (heading, header)
         rows = []
         cursor = header_end + 1
         cursor = readme.find("\n", cursor) + 1
@@ -144,21 +213,27 @@ def test_public_latency_tables_match_the_five_scored_samples():
             rows.append([cell.strip() for cell in line.strip().strip("|").split("|")])
             cursor = line_end + 1
         raw = [json.loads(line) for line in result_path.read_text().splitlines() if line.strip()]
-        assert len(rows) == len({row["task"] for row in raw}), (heading, len(rows))
+        assert len(rows) == len({row["task"] for row in raw if str(row.get("arm")) not in UNPUBLISHED_ARMS})
         for row in rows:
             task = row[0].strip("`")
             for label, cell in zip(header[1:], row[1:], strict=True):
-                values = sorted(
-                    row["latency_ms"]
-                    for row in raw
-                    if row.get("task") == task
-                    and row.get("arm") == labels[label]
-                    and row.get("ok") is True
-                    and row.get("adapter_ok") is True
-                    and row.get("oracle_ok") is True
-                )
-                p50 = statistics.median(values)
-                p95 = values[round(0.95 * (len(values) - 1))]
+                if labels[label] == "ego-lite":
+                    section = "cold" if "Cold" in heading else "warm"
+                    expected = ego["interactive"][section]["latency"][task]["ego-lite"]
+                    p50, p95 = expected["p50_ms"], expected["p95_ms"]
+                else:
+                    values = sorted(
+                        row["latency_ms"]
+                        for row in raw
+                        if row.get("task") == task
+                        and row.get("arm") == labels[label]
+                        and row.get("ok") is True
+                        and row.get("adapter_ok") is True
+                        and row.get("oracle_ok") is True
+                    )
+                    assert values, (heading, task, label)
+                    p50 = statistics.median(values)
+                    p95 = values[round(0.95 * (len(values) - 1))]
                 match = re.fullmatch(r"(?:\*\*)?(\d+\.\d+) / (\d+\.\d+)(?:\*\*)?", cell)
                 assert match, (heading, task, label, cell)
                 assert float(match.group(1)) == pytest.approx(p50, abs=0.05)

@@ -83,10 +83,10 @@ def default_pins() -> dict[str, Pin]:
             "Version 0.0.88",
         ),
         "ego-lite": Pin("ego-lite", ego_binary, "ego-browser 0.6.5.39"),
-        "blood-browser": Pin("blood-browser", CACHE / "blood-browser-0.1.10" / "blood-browser", "blood-browser 0.1.10"),
+        "blood-browser": Pin("blood-browser", CACHE / "blood-browser-0.1.12" / "blood-browser", "blood-browser 0.1.12"),
         "bareweb": Pin(
             "bareweb",
-            CACHE / "bareweb-0f774591" / "target" / "release" / "bareweb",
+            CACHE / "bareweb-e1a8ffee" / "target" / "release" / "bareweb",
             "bareweb 0.1.0",
         ),
         "firecrawl-local": Pin(

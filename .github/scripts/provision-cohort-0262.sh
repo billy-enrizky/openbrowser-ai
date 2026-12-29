@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Provision the pinned 0.1.263 seven-arm benchmark toolchain on a clean Ubuntu 24.04 runner.
+# Provision the pinned nine-arm benchmark toolchain on a clean Ubuntu 24.04 runner.
+# The OpenBrowser candidate is built from the checked-out commit, not from PyPI.
 # Mirrors the macOS cache layout under ~/.cache/openbrowser-interactive-bench.
 set -euo pipefail
 
@@ -16,7 +17,7 @@ apt_stage() {
     libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 \
     libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 \
     libasound2t64 libxshmfence1 libx11-xcb1 libxcb-dri3-0 libxcursor1 libxi6 libxtst6 \
-    fonts-liberation >/tmp/cohort-apt.log 2>&1
+    libbrotli-dev libssl-dev musl-tools fonts-liberation >/tmp/cohort-apt.log 2>&1
   echo "apt=ok"
 }
 
@@ -39,6 +40,19 @@ uv_stage() {
   curl -LsSf "https://astral.sh/uv/$UV_VERSION/install.sh" -o /tmp/cohort-uv-install.sh
   env UV_INSTALL_DIR="$ROOT/uv" sh /tmp/cohort-uv-install.sh >/tmp/cohort-uv-install.log 2>&1
   "$ROOT/uv/uv" --version
+}
+
+rust_stage() {
+  export CARGO_HOME="$ROOT/cargo" RUSTUP_HOME="$ROOT/rustup"
+  export PATH="$ROOT/cargo/bin:$PATH"
+  if [ ! -x "$CARGO_HOME/bin/cargo" ]; then
+    curl -sSf https://sh.rustup.rs -o /tmp/cohort-rustup.sh
+    sh /tmp/cohort-rustup.sh -y --profile minimal --default-toolchain stable >/tmp/cohort-rustup.log 2>&1
+  fi
+  rustup target add x86_64-unknown-linux-musl >>/tmp/cohort-rustup.log 2>&1
+  cargo --version
+  rustc --version
+  musl-gcc --version | head -1
 }
 
 chrome_stage() {
@@ -76,17 +90,39 @@ npm_stage() {
 }
 
 python_stage() {
-  export PATH="$ROOT/uv:$PATH"
+  export PATH="$ROOT/uv:$ROOT/cargo/bin:$PATH"
+  export CARGO_HOME="$ROOT/cargo" RUSTUP_HOME="$ROOT/rustup"
   if [ ! -x "$ROOT/browser-use-venv/bin/browser-use" ]; then
     "$ROOT/uv/uv" venv --python 3.12 "$ROOT/browser-use-venv" >/tmp/cohort-venv.log 2>&1
     "$ROOT/uv/uv" pip install --python "$ROOT/browser-use-venv/bin/python" browser-use==1.0.12 >>/tmp/cohort-venv.log 2>&1
   fi
-  if [ ! -x "$ROOT/release-0.1.263-venv/bin/openbrowser-ai" ]; then
-    "$ROOT/uv/uv" venv --python 3.12 "$ROOT/release-0.1.263-venv" >>/tmp/cohort-venv.log 2>&1
-    "$ROOT/uv/uv" pip install --python "$ROOT/release-0.1.263-venv/bin/python" "openbrowser-ai[mcp]==0.1.263" >>/tmp/cohort-venv.log 2>&1
+  local candidate_src="${GITHUB_WORKSPACE:-$PWD}"
+  local candidate_sha
+  candidate_sha="$(git -C "$candidate_src" rev-parse HEAD 2>/dev/null || echo unknown)"
+  if [ ! -x "$ROOT/candidate-venv/bin/openbrowser-ai" ]; then
+    "$ROOT/uv/uv" venv --python 3.12 "$ROOT/candidate-venv" >>/tmp/cohort-venv.log 2>&1
+    # The release wheel ships the native CLI as openbrowser-ai. Build the
+    # candidate the same way: OPENBROWSER_BUILD_NATIVE=1 compiles the crate for
+    # the musl target, so the hidden worker and recognizer subcommands exist.
+    (
+      cd "$candidate_src"
+      export OPENBROWSER_BUILD_NATIVE=1
+      export OPENBROWSER_NATIVE_TARGET=x86_64-unknown-linux-musl
+      export CC_x86_64_unknown_linux_musl=musl-gcc
+      export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc
+      "$ROOT/uv/uv" pip install --python "$ROOT/candidate-venv/bin/python" ".[mcp]" >>/tmp/cohort-venv.log 2>&1
+    )
   fi
+  echo "candidate_commit=$candidate_sha"
   "$ROOT/browser-use-venv/bin/browser-use" --version
-  "$ROOT/release-0.1.263-venv/bin/openbrowser-ai" --version
+  "$ROOT/candidate-venv/bin/openbrowser-ai" --version
+  # A pure Python wheel answers this hidden probe with a Click error. Fail the
+  # provisioning step here instead of failing the gates ten minutes later.
+  if ! "$ROOT/candidate-venv/bin/openbrowser-ai" __mcp-catalog | grep -q '"hash"'; then
+    echo "candidate is not the native CLI"
+    exit 1
+  fi
+  echo "candidate_native=ok"
 }
 
 bench_env_stage() {
@@ -121,8 +157,8 @@ firecrawl_stage() {
 }
 
 blood_browser_stage() {
-  local version="0.1.10"
-  local archive_sha="ca9978631a81d82d1b215e20eb1fd1a107f9c2c6b62b557aa9a5fa0f0bb3935f"
+  local version="0.1.12"
+  local archive_sha="8671c280575f8b568869f02c2dc51c84338bcbe4a8cd6ff359641ea9d3a6fd2c"
   mkdir -p "$ROOT/blood-browser-$version"
   if [ ! -x "$ROOT/blood-browser-$version/blood-browser" ]; then
     curl -fsSL "https://github.com/context-dot-dev/blood-browser/releases/download/v$version/blood-browser-linux-x64.gz" -o /tmp/cohort-blood-browser.gz
@@ -134,8 +170,11 @@ blood_browser_stage() {
 }
 
 bareweb_stage() {
-  local commit="0f77459143ef3f8ddbb04d818035109d2e0941e8"
+  local commit="e1a8ffeee69cf729db6dc251e093f73df44aaf2a"
   local src="$ROOT/bareweb-${commit:0:8}"
+  if [ -x "$ROOT/cargo/bin/cargo" ]; then
+    export PATH="$ROOT/cargo/bin:$PATH"
+  fi
   if [ ! -x "$src/target/release/bareweb" ]; then
     if ! command -v cargo >/dev/null 2>&1; then
       curl -sSf https://sh.rustup.rs -o /tmp/cohort-rustup.sh
@@ -149,7 +188,10 @@ bareweb_stage() {
     fi
     git -C "$src" fetch -q --depth 1 origin "$commit"
     git -C "$src" checkout -q --detach FETCH_HEAD
-    (cd "$src" && cargo build --release --locked >>/tmp/cohort-bareweb.log 2>&1)
+    if ! (cd "$src" && cargo build --release >>/tmp/cohort-bareweb.log 2>&1); then
+      tail -40 /tmp/cohort-bareweb.log
+      exit 1
+    fi
   fi
   "$src/target/release/bareweb" --version
 }
@@ -158,6 +200,7 @@ all_stages() {
   apt_stage
   node_stage
   uv_stage
+  rust_stage
   chrome_stage
   npm_stage
   python_stage

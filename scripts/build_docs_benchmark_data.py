@@ -20,13 +20,16 @@ SCRAPING_RESULTS = ROOT / "benchmarks" / "scraping" / "results"
 OUTPUT = ROOT / "docs" / "snippets" / "benchmark-data.jsx"
 MIB = 1024 * 1024
 
-COLD_LATENCY = RESULTS / "results-cold-seven-arm-ob263-native-2026-12-26.jsonl"
-WARM_LATENCY = RESULTS / "results-warm-seven-arm-ob263-native-2026-12-26.jsonl"
-COLD_RESOURCES = RESULTS / "results-cold-resources-seven-arm-ob263-native-n5-2026-12-26.jsonl"
-WARM_RESOURCES = RESULTS / "results-warm-resources-seven-arm-ob263-native-n5-2026-12-26.jsonl"
-SCRAPING_LATENCY = SCRAPING_RESULTS / "results-scraping-latency-seven-arm-ob263-2026-12-26.json"
-SCRAPING_RESOURCES = SCRAPING_RESULTS / "results-scraping-resources-seven-arm-ob263-2026-12-26.json"
-PUBLIC_NUMBERS = ROOT / "benchmarks/public_numbers/openbrowser-0.1.263.json"
+COLD_LATENCY = RESULTS / "results-cold-nine-arm-ob263-native-2026-12-29.jsonl"
+WARM_LATENCY = RESULTS / "results-warm-nine-arm-ob263-native-2026-12-29.jsonl"
+COLD_RESOURCES = RESULTS / "results-cold-resources-nine-arm-ob263-native-n5-2026-12-29.jsonl"
+WARM_RESOURCES = RESULTS / "results-warm-resources-nine-arm-ob263-native-n5-2026-12-29.jsonl"
+SCRAPING_LATENCY = SCRAPING_RESULTS / "results-scraping-latency-nine-arm-ob263-2026-12-29.json"
+SCRAPING_RESOURCES = SCRAPING_RESULTS / "results-scraping-resources-nine-arm-ob263-2026-12-29.json"
+PUBLIC_NUMBERS = ROOT / "benchmarks/public_numbers/openbrowser-0.1.268.json"
+RETAINED_EGO_MANIFEST = ROOT / "benchmarks/public_numbers/openbrowser-0.1.209.json"
+UNPUBLISHED_ARMS = frozenset({"blood-browser", "bareweb"})
+EGO_LITE_ARM = "ego-lite"
 
 INTERACTIVE_TASKS = (
     ("wizard", "Form flow"),
@@ -64,6 +67,8 @@ def _scored_latency(path: Path) -> dict[tuple[str, str], tuple[float | None, flo
     for row in _rows(path):
         if row.get("record_type") in {"run", "end", "warmup"}:
             continue
+        if str(row.get("arm")) in UNPUBLISHED_ARMS:
+            continue
         if row.get("ok") is not True:
             continue
         if row.get("adapter_ok") is not True or row.get("oracle_ok") is not True:
@@ -76,6 +81,8 @@ def _scored_resource_median(path: Path, getter) -> dict[tuple[str, str], float |
     grouped: dict[tuple[str, str], list[float]] = {}
     for row in _rows(path):
         if row.get("record_type") not in (None, "sample"):
+            continue
+        if str(row.get("arm")) in UNPUBLISHED_ARMS:
             continue
         if row.get("ok") is not True or row.get("resource_ok") is False:
             continue
@@ -116,7 +123,12 @@ def _metric(rows: dict[tuple[str, str], float | None], tasks, arms, *, kind: str
     }
 
 
+def _retained_ego() -> dict:
+    return json.loads(RETAINED_EGO_MANIFEST.read_text(encoding="utf-8"))
+
+
 def build_dataset() -> dict:
+    ego = _retained_ego()
     cold_scored = _scored_latency(COLD_LATENCY)
     warm_scored = _scored_latency(WARM_LATENCY)
     cold_latency = {key: value[0] for key, value in cold_scored.items()}
@@ -134,6 +146,18 @@ def build_dataset() -> dict:
     warm_footprint = _scored_resource_median(WARM_RESOURCES, lambda row: row.get("warm_peak_child_footprint_bytes"))
     warm_cpu = _scored_resource_median(WARM_RESOURCES, lambda row: row.get("warm_task_tree_cpu_delta_seconds"))
 
+    for task, _label in INTERACTIVE_TASKS:
+        cell = ego["interactive"]["cold"]["latency"][task][EGO_LITE_ARM]
+        cold_latency[(task, EGO_LITE_ARM)] = float(cell["p50_ms"])
+        cold_p95[(task, EGO_LITE_ARM)] = float(cell["p95_ms"])
+    for task, _label in WARM_TASKS:
+        cell = ego["interactive"]["warm"]["latency"][task][EGO_LITE_ARM]
+        warm_latency[(task, EGO_LITE_ARM)] = float(cell["p50_ms"])
+        warm_p95[(task, EGO_LITE_ARM)] = float(cell["p95_ms"])
+        summaries = ego["interactive"]["warm_resources"]["summaries"]
+        warm_memory[(task, EGO_LITE_ARM)] = float(summaries["rss_mib"][task][EGO_LITE_ARM]["median"]) * MIB
+        warm_cpu[(task, EGO_LITE_ARM)] = float(summaries["cpu_seconds"][task][EGO_LITE_ARM]["median"])
+
     cold_arms = _interactive_arms(
         {arm for _, arm in cold_latency} | {arm for _, arm in cold_memory} | {arm for _, arm in cold_cpu}
     )
@@ -143,10 +167,14 @@ def build_dataset() -> dict:
 
     scraping = json.loads(SCRAPING_LATENCY.read_text(encoding="utf-8"))
     scraping_latency = {
-        (group["task"], group["arm"]): group.get("latency", {}).get("p50_ms") for group in scraping["groups"]
+        (group["task"], group["arm"]): group.get("latency", {}).get("p50_ms")
+        for group in scraping["groups"]
+        if str(group.get("arm")) not in UNPUBLISHED_ARMS
     }
     scraping_p95 = {
-        (group["task"], group["arm"]): group.get("latency", {}).get("p95_ms") for group in scraping["groups"]
+        (group["task"], group["arm"]): group.get("latency", {}).get("p95_ms")
+        for group in scraping["groups"]
+        if str(group.get("arm")) not in UNPUBLISHED_ARMS
     }
     scraping_resources = json.loads(SCRAPING_RESOURCES.read_text(encoding="utf-8"))
     scraping_rss = {
@@ -156,6 +184,7 @@ def build_dataset() -> dict:
             else group.get("primary_rss_mb_p50")
         )
         for group in scraping_resources["groups"]
+        if str(group.get("arm")) not in UNPUBLISHED_ARMS
     }
     scraping_cpu = {
         (group["task"], group["arm"]): (
@@ -164,7 +193,14 @@ def build_dataset() -> dict:
             else group.get("live_tree_cpu_ms_p50")
         )
         for group in scraping_resources["groups"]
+        if str(group.get("arm")) not in UNPUBLISHED_ARMS
     }
+    for task, _label in SCRAPING_TASKS:
+        cell = ego["scraping"]["latency"]["latency"][task][EGO_LITE_ARM]
+        scraping_latency[(task, EGO_LITE_ARM)] = float(cell["p50_ms"])
+        scraping_p95[(task, EGO_LITE_ARM)] = float(cell["p95_ms"])
+        scraping_rss[(task, EGO_LITE_ARM)] = float(ego["scraping"]["resources"]["memory"][task][EGO_LITE_ARM])
+        scraping_cpu[(task, EGO_LITE_ARM)] = float(ego["scraping"]["resources"]["cpu"][task][EGO_LITE_ARM])
     scraping_arms = _scraping_arms({arm for _, arm in scraping_latency} | {arm for _, arm in scraping_rss})
 
     cold_metrics = [
