@@ -409,19 +409,35 @@ def test_daemon_force_stop_fast_path_uses_client(monkeypatch):
     assert calls == ["force_stop"]
 
 
-def test_daemon_stop_fast_path_uses_client(monkeypatch):
+def test_daemon_stop_fast_path_uses_socket_helper(monkeypatch, capsys):
     from openbrowser import cli_entry
-    from openbrowser.daemon.client import DaemonClient, DaemonResponse
 
     calls = []
 
-    async def fake_stop(self):
-        calls.append("stop")
-        return DaemonResponse(success=True, output="Daemon stopped", error=None)
+    def fake_request(request, timeout):
+        calls.append((request, timeout))
+        return {"success": True, "output": ""}
 
-    monkeypatch.setattr(DaemonClient, "stop", fake_stop)
+    monkeypatch.setattr(cli_entry, "_daemon_command_request", fake_request)
     assert cli_entry._daemon_stop_fast_path(["openbrowser-ai", "daemon", "stop"]) is True
-    assert calls == ["stop"]
+    assert calls == [({"id": 1, "action": "stop"}, cli_entry._DAEMON_STATUS_TIMEOUT)]
+    assert capsys.readouterr().out.strip() == "Daemon stopped"
+
+
+def test_daemon_reset_fast_path_uses_socket_helper(monkeypatch, capsys):
+    from openbrowser import cli_entry
+
+    calls = []
+
+    def fake_request(request, timeout):
+        calls.append((request, timeout))
+        return {"success": True, "output": ""}
+
+    monkeypatch.setattr(cli_entry, "_daemon_command_request", fake_request)
+    monkeypatch.setattr(cli_entry, "_daemon_read_timeout", lambda: 140.0)
+    assert cli_entry._daemon_stop_fast_path(["openbrowser-ai", "daemon", "reset", "--prewarm"]) is True
+    assert calls == [({"id": 1, "action": "reset", "prewarm": True}, 140.0)]
+    assert capsys.readouterr().out.strip() == "Session reset"
 
 
 def test_daemon_fast_path_skips_other_subcommands():

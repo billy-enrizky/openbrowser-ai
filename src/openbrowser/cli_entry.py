@@ -141,6 +141,80 @@ def _mcp_fast_path(argv: list[str]) -> bool:
     return True
 
 
+def _daemon_read_timeout() -> float:
+    """Return the reset read timeout, matching DaemonClient._read_timeout."""
+    import os
+
+    raw = os.environ.get("OPENBROWSER_READ_TIMEOUT", "")
+    try:
+        return max(1.0, float(raw)) if raw else _DAEMON_RESET_TIMEOUT
+    except ValueError:
+        return _DAEMON_RESET_TIMEOUT
+
+
+def _daemon_command_request(request: dict, timeout: float) -> dict:
+    """Send one daemon request over a fresh socket without importing asyncio.
+
+    Mirrors DaemonClient._send: connect timeout 10 s, one JSON line, one JSON
+    response line. Prints a failure response and exits 1 on every transport,
+    timeout, or parse error; returns the payload dict on success.
+    """
+    import json
+    import os
+    import socket
+
+    sock = None
+    try:
+        if os.name == "nt":
+            address: str | tuple[str, int] = ("127.0.0.1", _DAEMON_WINDOWS_PORT)
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        else:
+            address = _daemon_socket_path()
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(_DAEMON_CONNECT_TIMEOUT)
+        sock.connect(address)
+    except OSError:
+        if sock is not None:
+            sock.close()
+        _print_daemon_response_failure("", "Daemon not running", "daemon_not_running", None)
+    try:
+        sock.settimeout(timeout)
+        sock.sendall(json.dumps(request).encode() + b"\n")
+        raw = _read_daemon_status_line(sock, timeout)
+        if not raw:
+            raise ConnectionResetError("Daemon closed the connection without responding")
+    except TimeoutError:
+        _print_daemon_response_failure(
+            "",
+            f"Daemon did not respond within {timeout:g}s",
+            "daemon_timeout",
+            "Run `openbrowser-ai daemon status` or `openbrowser-ai daemon doctor`.",
+        )
+    except OSError as error:
+        _print_daemon_response_failure(
+            "",
+            f"Daemon connection lost: {error}",
+            "daemon_connection_lost",
+            "The request may have started. Check `openbrowser-ai daemon status` before retrying.",
+        )
+    finally:
+        sock.close()
+    try:
+        payload = json.loads(raw.decode())
+    except ValueError as error:
+        _print_daemon_response_failure(
+            "", f"Invalid daemon response: {error}", "daemon_invalid_response", None
+        )
+    if not isinstance(payload, dict):
+        _print_daemon_response_failure(
+            "",
+            "Invalid daemon response: Daemon returned a non-object response",
+            "daemon_invalid_response",
+            None,
+        )
+    return payload
+
+
 def _daemon_stop_fast_path(argv: list[str]) -> bool:
     """Stop, force-stop, or reset the daemon without importing the Click tree."""
     if select_cli_mode(argv[1:]) is not CliMode.DAEMON:
@@ -152,25 +226,35 @@ def _daemon_stop_fast_path(argv: list[str]) -> bool:
     if not prewarm and args[1] not in {"stop", "force-stop", "reset"}:
         return False
 
+    if args[1] in {"stop", "reset"}:
+        _load_dotenv_if_present()
+        if args[1] == "stop":
+            request = {"id": 1, "action": "stop"}
+            timeout = _DAEMON_STATUS_TIMEOUT
+            default_output = "Daemon stopped"
+        elif prewarm:
+            request = {"id": 1, "action": "reset", "prewarm": True}
+            timeout = _daemon_read_timeout()
+            default_output = "Session reset"
+        else:
+            request = {"id": 1, "action": "reset"}
+            timeout = _daemon_read_timeout()
+            default_output = "Session reset"
+        payload = _daemon_command_request(request, timeout)
+        if not payload.get("success", False):
+            _print_daemon_response_failure(
+                str(payload.get("output") or ""),
+                payload.get("error"),
+                payload.get("error_code"),
+                payload.get("hint"),
+            )
+        print(payload.get("output") or default_output)
+        return True
+
     from openbrowser.daemon.client import DaemonClient
 
     client = DaemonClient()
-    if args[1] == "stop":
-        operation = client.stop
-        default_output = "Daemon stopped"
-    elif args[1] == "force-stop":
-        operation = client.force_stop
-        default_output = "Daemon force-stopped"
-    elif prewarm:
-
-        async def operation():
-            return await client.reset(prewarm=True)
-
-        default_output = "Session reset"
-    else:
-        operation = client.reset
-        default_output = "Session reset"
-    response = _run_async(operation)
+    response = _run_async(client.force_stop)
     if not response.success:
         print(response.output or response.error, file=sys.stderr)
         if response.error_code:
@@ -178,7 +262,7 @@ def _daemon_stop_fast_path(argv: list[str]) -> bool:
         if response.hint:
             print(f"Hint: {response.hint}", file=sys.stderr)
         raise SystemExit(1)
-    print(response.output or default_output)
+    print(response.output or "Daemon force-stopped")
     return True
 
 
@@ -228,6 +312,7 @@ def _daemon_help_fast_path(argv: list[str]) -> bool:
 
 _DAEMON_CONNECT_TIMEOUT = 10.0
 _DAEMON_STATUS_TIMEOUT = 5.0
+_DAEMON_RESET_TIMEOUT = 140.0
 _DAEMON_WINDOWS_PORT = 19222
 _DAEMON_UNIX_SOCKET_LIMIT = 100
 
