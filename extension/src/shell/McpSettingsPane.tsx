@@ -81,11 +81,13 @@ function TargetStatus({ target }: { target: McpTarget }) {
 function ServerRow({
   server,
   disabled,
+  removeLoading,
   onEdit,
   onRemove,
 }: {
   server: McpServerSummary;
   disabled: boolean;
+  removeLoading: boolean;
   onEdit: () => void;
   onRemove: () => void;
 }) {
@@ -127,6 +129,7 @@ function ServerRow({
           size="sm"
           data-testid={`mcp-remove-${server.name}`}
           onClick={onRemove}
+          loading={removeLoading}
           disabled={disabled}
           aria-label={`Remove MCP server ${server.name}`}
         >
@@ -512,6 +515,7 @@ export function McpSettingsPane({ broker, active }: { broker: BrokerClient; acti
                 key={server.name}
                 server={server}
                 disabled={busy !== null}
+                removeLoading={busy === "diff"}
                 onEdit={() => beginEdit(server)}
                 onRemove={() => void previewRemove(server)}
               />

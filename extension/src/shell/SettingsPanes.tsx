@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import type { BrokerClient, ProviderCapability } from "../lib/protocol";
 import { userErrorMessage } from "../lib/protocol";
-import { Badge, Button, Input } from "../components/ui";
+import { Badge, Button, Input, LoadingState } from "../components/ui";
 import type { ViewId } from "./ActivityRail";
 
 function isFiniteNumber(value: unknown): value is number {
@@ -230,9 +230,7 @@ export function ProviderAccountsPane({
   if (loading && !providers) {
     return (
       <div className="settings-pane-stack" data-testid="settings-providers-pane">
-        <div className="settings-note" role="status">
-          Loading provider accounts...
-        </div>
+        <LoadingState className="settings-note">Loading provider accounts...</LoadingState>
       </div>
     );
   }

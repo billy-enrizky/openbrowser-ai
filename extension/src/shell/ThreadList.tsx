@@ -211,7 +211,10 @@ export function ThreadList({
       ) : null}
 
       {loading && !error && visible.length === 0 ? (
-        <div className="thread-list-skeleton" data-testid="thread-list-skeleton" aria-label="Loading threads">
+        <div className="thread-list-skeleton" data-testid="thread-list-skeleton" role="status" aria-live="polite" aria-label="Loading threads">
+          <div className="thread-list-skeleton-head" aria-hidden="true">
+            <span className="spinner" />
+          </div>
           {[0, 1, 2, 3].map((index) => (
             <div className="thread-row-skeleton" key={index} aria-hidden="true">
               <span className="skeleton-line skeleton-title" />

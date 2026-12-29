@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Button, Badge } from "../components/ui";
+import { Button, Badge, LoadingState } from "../components/ui";
 import { saveBlob } from "../lib/download";
 import type { BrokerClient } from "../lib/protocol";
 import { userErrorMessage } from "../lib/protocol";
@@ -388,9 +388,7 @@ export function ArtifactsView({ broker }: { broker: BrokerClient }) {
       </header>
 
       {loading ? (
-        <div className="resource-state" role="status" aria-live="polite">
-          Loading artifacts...
-        </div>
+        <LoadingState className="resource-state">Loading artifacts...</LoadingState>
       ) : loadError ? (
         <div className="resource-state resource-state-error" role="alert" data-testid="artifacts-error">
           <span>{loadError}</span>
@@ -509,7 +507,6 @@ export function ArtifactsView({ broker }: { broker: BrokerClient }) {
               <div className="resource-list">
                 {visibleArtifacts.map((artifact) => {
                   const editing = provenanceDraft?.id === artifact.artifact_id;
-                  const downloadLabel = downloadBusy ? "Preparing..." : "Download";
                   return (
                     <article key={artifact.artifact_id} className="resource-row" data-testid={`artifact-row-${artifact.artifact_id}`}>
                       {editing && provenanceDraft ? (
@@ -602,7 +599,7 @@ export function ArtifactsView({ broker }: { broker: BrokerClient }) {
                                 variant="secondary"
                                 size="sm"
                                 data-testid={`artifact-open-${artifact.artifact_id}`}
-                                disabled={previewBusy}
+                                loading={previewBusy}
                                 onClick={() => void previewArtifact(artifact)}
                               >
                                 Preview
@@ -611,10 +608,10 @@ export function ArtifactsView({ broker }: { broker: BrokerClient }) {
                                 variant="secondary"
                                 size="sm"
                                 data-testid={`artifact-download-${artifact.artifact_id}`}
-                                disabled={downloadBusy}
+                                loading={downloadBusy}
                                 onClick={() => void downloadArtifact(artifact)}
                               >
-                                {downloadLabel}
+                                Download
                               </Button>
                               <Button
                                 variant="ghost"
@@ -649,10 +646,10 @@ export function ArtifactsView({ broker }: { broker: BrokerClient }) {
                     variant="secondary"
                     size="sm"
                     data-testid="artifact-preview-download"
-                    disabled={downloadBusy}
+                    loading={downloadBusy}
                     onClick={() => void downloadArtifact(selectedArtifact)}
                   >
-                    {downloadBusy ? "Preparing..." : "Download"}
+                    Download
                   </Button>
                   <Button
                     variant="ghost"
@@ -676,9 +673,13 @@ export function ArtifactsView({ broker }: { broker: BrokerClient }) {
                 <div><dt>Created</dt><dd>{formatTimestamp(selectedArtifact.created_at_ms) || "unavailable"}</dd></div>
                 <div className="artifact-provenance-wide"><dt>SHA-256</dt><dd className="resource-code">{selectedArtifact.sha256}</dd></div>
               </dl>
-              <pre className="artifact-preview-content" data-testid="artifact-preview-content">
-                {previewText ?? (isTextMime(selectedArtifact.mime_type) ? "Loading preview..." : "[Binary preview unavailable. Download the artifact to inspect it.]")}
-              </pre>
+              {previewText === null && isTextMime(selectedArtifact.mime_type) ? (
+                <LoadingState className="artifact-preview-content" data-testid="artifact-preview-content">Loading preview...</LoadingState>
+              ) : (
+                <pre className="artifact-preview-content" data-testid="artifact-preview-content">
+                  {previewText ?? "[Binary preview unavailable. Download the artifact to inspect it.]"}
+                </pre>
+              )}
             </section>
           ) : null}
         </>

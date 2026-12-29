@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { Badge, Button } from "../components/ui";
+import { Badge, Button, LoadingState } from "../components/ui";
 import type { BrokerClient } from "../lib/protocol";
 import { userErrorMessage } from "../lib/protocol";
 import { isWasmCoreReady, wasmApplyBoardMove, type BoardCard, type BoardState } from "../lib/wasm-core";
@@ -420,9 +420,7 @@ export function BoardsView({ broker }: { broker: BrokerClient }) {
       ) : null}
 
       {loading ? (
-        <div className="resource-state" role="status" aria-live="polite" data-testid="boards-loading">
-          Loading board...
-        </div>
+        <LoadingState className="resource-state" data-testid="boards-loading">Loading board...</LoadingState>
       ) : loadError ? (
         <div className="resource-state resource-state-error" role="alert" data-testid="boards-error">
           <span>{loadError}</span>
@@ -527,6 +525,7 @@ export function BoardsView({ broker }: { broker: BrokerClient }) {
                 size="sm"
                 data-testid="boards-refresh"
                 disabled={!connected || boardBusy}
+                loading={boardBusy}
                 onClick={() => void refresh()}
               >
                 Refresh board

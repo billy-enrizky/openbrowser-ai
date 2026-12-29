@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Badge, Button } from "../components/ui";
+import { Badge, Button, LoadingState } from "../components/ui";
 import { saveBlob } from "../lib/download";
 import type { BrokerClient } from "../lib/protocol";
 import { userErrorMessage } from "../lib/protocol";
@@ -150,6 +150,7 @@ export function PluginsView({ broker, shortcut }: { broker: BrokerClient; shortc
   const [digestBusy, setDigestBusy] = useState(false);
   const [installBusy, setInstallBusy] = useState(false);
   const [busyPluginId, setBusyPluginId] = useState<string | null>(null);
+  const [busyPluginAction, setBusyPluginAction] = useState<"enable" | "disable" | "remove" | null>(null);
   const [removeConfirmId, setRemoveConfirmId] = useState<string | null>(null);
   const [discoveryNotice, setDiscoveryNotice] = useState<{ fileName: string; digest: string } | null>(null);
   const [discoveryError, setDiscoveryError] = useState<string | null>(null);
@@ -376,6 +377,7 @@ export function PluginsView({ broker, shortcut }: { broker: BrokerClient; shortc
     }
     const targetId = plugin.plugin_id;
     setBusyPluginId(targetId);
+    setBusyPluginAction(action);
     setActionError(null);
     try {
       let result: Record<string, any>;
@@ -413,6 +415,7 @@ export function PluginsView({ broker, shortcut }: { broker: BrokerClient; shortc
       }
     } finally {
       setBusyPluginId(null);
+      setBusyPluginAction(null);
     }
   };
 
@@ -472,9 +475,7 @@ export function PluginsView({ broker, shortcut }: { broker: BrokerClient; shortc
       </header>
 
       {loading ? (
-        <div className="resource-state" role="status" aria-live="polite">
-          Loading plugins...
-        </div>
+        <LoadingState className="resource-state">Loading plugins...</LoadingState>
       ) : loadError ? (
         <div className="resource-state resource-state-error" role="alert" data-testid="plugins-error">
           <span>{loadError}</span>
@@ -653,6 +654,7 @@ export function PluginsView({ broker, shortcut }: { broker: BrokerClient; shortc
               <div className="resource-list">
                 {visiblePlugins.map((plugin) => {
                   const busy = busyPluginId === plugin.plugin_id;
+                  const busyAction = busy ? busyPluginAction : null;
                   const confirmingRemove = removeConfirmId === plugin.plugin_id;
                   return (
                     <article key={plugin.plugin_id} className="resource-row" data-testid={`plugin-row-${plugin.plugin_id}`}>
@@ -686,6 +688,7 @@ export function PluginsView({ broker, shortcut }: { broker: BrokerClient; shortc
                             variant="secondary"
                             size="sm"
                             data-testid={`plugin-enable-${plugin.plugin_id}`}
+                            loading={busyAction === "enable"}
                             disabled={busy || plugin.state === "enabled"}
                             onClick={() => void updatePlugin(plugin, "enable")}
                           >
@@ -695,6 +698,7 @@ export function PluginsView({ broker, shortcut }: { broker: BrokerClient; shortc
                             variant="secondary"
                             size="sm"
                             data-testid={`plugin-disable-${plugin.plugin_id}`}
+                            loading={busyAction === "disable"}
                             disabled={busy || plugin.state === "disabled"}
                             onClick={() => void updatePlugin(plugin, "disable")}
                           >
@@ -714,6 +718,7 @@ export function PluginsView({ broker, shortcut }: { broker: BrokerClient; shortc
                                 variant="danger"
                                 size="sm"
                                 data-testid={`plugin-remove-confirm-${plugin.plugin_id}`}
+                                loading={busyAction === "remove"}
                                 disabled={busy}
                                 onClick={() => void updatePlugin(plugin, "remove")}
                               >

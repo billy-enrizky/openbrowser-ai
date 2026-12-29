@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { Button } from "../components/ui";
+import { Button, LoadingState } from "../components/ui";
 import type { BrokerClient } from "../lib/protocol";
 import { userErrorMessage } from "../lib/protocol";
 import { SessionMessages } from "./SessionMessages";
@@ -392,9 +392,7 @@ export function SessionVaultView({
       ) : null}
 
       {loading ? (
-        <div className="resource-state" role="status" aria-live="polite" data-testid="vault-loading">
-          Loading sessions...
-        </div>
+        <LoadingState className="resource-state" data-testid="vault-loading">Loading sessions...</LoadingState>
       ) : loadError ? (
         <div className="resource-state resource-state-error" role="alert" data-testid="vault-error">
           <span>{loadError}</span>
@@ -454,7 +452,7 @@ export function SessionVaultView({
                     </option>
                   ))}
                 </select>
-                <Button variant="secondary" size="sm" data-testid="vault-refresh" disabled={!connected || loading} onClick={() => void load()}>
+                <Button variant="secondary" size="sm" data-testid="vault-refresh" loading={loading} disabled={!connected || loading} onClick={() => void load()}>
                   Refresh
                 </Button>
               </div>
@@ -480,7 +478,7 @@ export function SessionVaultView({
                 </Button>
               </div>
               {detailLoading ? (
-                <div className="resource-state" role="status">Loading detail...</div>
+                <LoadingState className="resource-state">Loading detail...</LoadingState>
               ) : detailError ? (
                 <div className="resource-state resource-state-error" role="alert" data-testid="vault-detail-error">
                   {detailError}

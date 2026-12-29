@@ -93,9 +93,25 @@ export function EmptyState({ title, detail }: { title: string; detail?: string }
   );
 }
 
+export function LoadingState({
+  className,
+  children,
+  ...props
+}: React.HTMLAttributes<HTMLDivElement>) {
+  return (
+    <div className={clsx("loading-state", className)} role="status" aria-live="polite" {...props}>
+      <span className="spinner" aria-hidden="true" />
+      <span>{children}</span>
+    </div>
+  );
+}
+
 export function Skeleton({ rows = 3, label = "Loading" }: { rows?: number; label?: string }) {
   return (
-    <div className="skeleton" role="status" aria-label={label}>
+    <div className="skeleton" role="status" aria-live="polite" aria-label={label}>
+      <div className="skeleton-head" aria-hidden="true">
+        <span className="spinner" />
+      </div>
       {Array.from({ length: rows }, (_, index) => <span key={index} className="skeleton-line" aria-hidden="true" />)}
     </div>
   );

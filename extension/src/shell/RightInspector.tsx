@@ -216,7 +216,8 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
   const [address, setAddress] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
-  const [busyTabId, setBusyTabId] = useState<number | null>(null);
+  const [busyTab, setBusyTab] = useState<{ tabId: number; action: string } | null>(null);
+  const [panelBusy, setPanelBusy] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<number | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [navigatingId, setNavigatingId] = useState<number | null>(null);
@@ -279,19 +280,20 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
 
   const makeTabExecutor = (tab: BrowserTab, action: () => Promise<void>, failure: string) => async () => {
     setError("");
-    setBusyTabId(tab.tab_id);
+    setBusyTab({ tabId: tab.tab_id, action: "menu" });
     try {
       await action();
       await refresh();
     } catch (err) {
       setError(userErrorMessage(err, failure));
     } finally {
-      setBusyTabId(null);
+      setBusyTab(null);
     }
   };
 
   const createTabAction = async () => {
     setError("");
+    setPanelBusy("create");
     try {
       const created = await createAuditedTab(broker);
       useWorkspaceStore.getState().appendBrowserAction({
@@ -309,6 +311,8 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
       await refresh();
     } catch (err) {
       setError(userErrorMessage(err, "Could not create tab"));
+    } finally {
+      setPanelBusy(null);
     }
   };
 
@@ -316,6 +320,7 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
     const target = resolveBrowserAddress(address, store.preferences.search_engine);
     if (!target) return;
     setError("");
+    setPanelBusy("open");
     try {
       const created = await openAuditedAddress(broker, target.intent, target.url);
       useWorkspaceStore.getState().appendBrowserAction({
@@ -334,11 +339,14 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
       await refresh();
     } catch (err) {
       setError(userErrorMessage(err, "Could not open address"));
+    } finally {
+      setPanelBusy(null);
     }
   };
 
   const groupTabAction = async () => {
     setError("");
+    setPanelBusy("group");
     try {
       const grouped = await groupAuditedTabs(broker, useWorkspaceStore.getState().tabs);
       useWorkspaceStore.getState().appendBrowserAction({
@@ -356,12 +364,14 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
       await refresh();
     } catch (err) {
       setError(userErrorMessage(err, "Could not group tabs"));
+    } finally {
+      setPanelBusy(null);
     }
   };
 
   const closeTabAction = async (tab: BrowserTab) => {
     setError("");
-    setBusyTabId(tab.tab_id);
+    setBusyTab({ tabId: tab.tab_id, action: "close" });
     try {
       const result = await closeAuditedTab(broker, tab, `Close tab ${tab.tab_id}?`);
       if (result.closed) {
@@ -382,12 +392,13 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
     } catch (err) {
       setError(userErrorMessage(err, "Could not close tab"));
     } finally {
-      setBusyTabId(null);
+      setBusyTab(null);
     }
   };
 
   const closeOtherTabsAction = async () => {
     setError("");
+    setPanelBusy("close-others");
     try {
       const protectedIds = [
         ...(workspaceTabId === null ? [] : [workspaceTabId]),
@@ -411,31 +422,40 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
       }
     } catch (err) {
       setError(userErrorMessage(err, "Could not close other tabs"));
+    } finally {
+      setPanelBusy(null);
     }
   };
 
   const retryAudit = async () => {
     setError("");
+    setPanelBusy("retry-audit");
     try {
       const result = await flushPendingTabAudits(broker);
       if (result.pending > 0) setError(`${result.pending} tab audit${result.pending === 1 ? "" : "s"} still pending.`);
     } catch (err) {
       setError(userErrorMessage(err, "Could not flush tab audits"));
+    } finally {
+      setPanelBusy(null);
     }
   };
 
   const toggleScope = async (tab: BrowserTab) => {
     setError("");
+    setBusyTab({ tabId: tab.tab_id, action: "scope" });
     try {
       await useWorkspaceStore.getState().toggleScope(tab);
       await refresh();
     } catch (err) {
       setError(userErrorMessage(err, "Could not update tab scope"));
+    } finally {
+      setBusyTab(null);
     }
   };
 
   const focusTabAction = async (tab: BrowserTab) => {
     setError("");
+    setBusyTab({ tabId: tab.tab_id, action: "focus" });
     try {
       await focusUserTab(tab);
       useWorkspaceStore.getState().appendBrowserAction({
@@ -453,11 +473,14 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
       await refresh();
     } catch (err) {
       setError(userErrorMessage(err, "Could not focus tab"));
+    } finally {
+      setBusyTab(null);
     }
   };
 
   const readTabMetadataAction = async (tab: BrowserTab) => {
     setError("");
+    setBusyTab({ tabId: tab.tab_id, action: "read" });
     try {
       const result = await readUserTab(tab);
       setReadResult({ title: result.title, url: result.url });
@@ -475,12 +498,14 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
       });
     } catch (err) {
       setError(userErrorMessage(err, "Could not read tab metadata"));
+    } finally {
+      setBusyTab(null);
     }
   };
 
   const captureTabAction = async (tab: BrowserTab) => {
     setError("");
-    setBusyTabId(tab.tab_id);
+    setBusyTab({ tabId: tab.tab_id, action: "capture" });
     useWorkspaceStore.getState().setDebuggerTabId(tab.tab_id);
     const request = userBrowserRequestParams({ tab_id: tab.tab_id, window_id: tab.window_id });
     try {
@@ -506,13 +531,13 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
     } finally {
       releaseUserBrowserRequestToken(request);
       useWorkspaceStore.getState().setDebuggerTabId(null);
-      setBusyTabId(null);
+      setBusyTab(null);
     }
   };
 
   const renameTabAction = async (tab: BrowserTab) => {
     setError("");
-    setBusyTabId(tab.tab_id);
+    setBusyTab({ tabId: tab.tab_id, action: "rename" });
     try {
       const trimmed = renameValue.trim();
       await renameAuditedTab(broker, tab, renameValue);
@@ -535,7 +560,7 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
     } catch (err) {
       setError(userErrorMessage(err, "Could not rename tab"));
     } finally {
-      setBusyTabId(null);
+      setBusyTab(null);
     }
   };
 
@@ -543,7 +568,7 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
     const target = resolveBrowserAddress(navigateValue, store.preferences.search_engine);
     if (!target) return;
     setError("");
-    setBusyTabId(tab.tab_id);
+    setBusyTab({ tabId: tab.tab_id, action: "navigate" });
     try {
       const updated = await navigateAuditedTab(broker, tab, target.url);
       useWorkspaceStore.getState().appendBrowserAction({
@@ -564,7 +589,7 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
     } catch (err) {
       setError(userErrorMessage(err, "Could not navigate tab"));
     } finally {
-      setBusyTabId(null);
+      setBusyTab(null);
     }
   };
 
@@ -603,19 +628,26 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
           value={address}
           onChange={(event) => setAddress(event.target.value)}
         />
-        <Button data-testid="browser-open-submit" size="sm" variant="secondary" type="submit" disabled={!address.trim()}>
+        <Button
+          data-testid="browser-open-submit"
+          size="sm"
+          variant="secondary"
+          type="submit"
+          loading={panelBusy === "open"}
+          disabled={!address.trim()}
+        >
           Open
         </Button>
       </form>
       <div className="inspector-actions">
-        <Button data-testid="inspector-create-tab" size="sm" variant="secondary" onClick={() => void createTabAction()}>New tab</Button>
-        <Button data-testid="inspector-group-tabs" size="sm" variant="secondary" onClick={() => void groupTabAction()}>Group scope</Button>
-        <Button size="sm" variant="secondary" onClick={() => void refresh()}><RefreshCw size={14} /> Refresh</Button>
-        <Button data-testid="inspector-close-other-tabs" size="sm" variant="ghost" onClick={() => void closeOtherTabsAction()}>
+        <Button data-testid="inspector-create-tab" size="sm" variant="secondary" loading={panelBusy === "create"} onClick={() => void createTabAction()}>New tab</Button>
+        <Button data-testid="inspector-group-tabs" size="sm" variant="secondary" loading={panelBusy === "group"} onClick={() => void groupTabAction()}>Group scope</Button>
+        <Button size="sm" variant="secondary" loading={loading} onClick={() => void refresh()}><RefreshCw size={14} /> Refresh</Button>
+        <Button data-testid="inspector-close-other-tabs" size="sm" variant="ghost" loading={panelBusy === "close-others"} onClick={() => void closeOtherTabsAction()}>
           <Trash2 size={14} /> Close other tabs
         </Button>
         {store.pendingTabAuditCount > 0 ? (
-          <Button data-testid="inspector-retry-tab-audit" size="sm" variant="ghost" onClick={() => void retryAudit()}>
+          <Button data-testid="inspector-retry-tab-audit" size="sm" variant="ghost" loading={panelBusy === "retry-audit"} onClick={() => void retryAudit()}>
             Retry audit ({store.pendingTabAuditCount})
           </Button>
         ) : null}
@@ -646,7 +678,8 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
             {windowTabs.map((tab) => {
               const workspaceTab = isWorkspaceTabUrl(tab.url) || tab.tab_id === workspaceTabId;
               const label = tabMentionLabel(tab);
-              const busy = busyTabId === tab.tab_id;
+              const busy = busyTab?.tabId === tab.tab_id;
+              const busyAction = busy ? busyTab?.action ?? null : null;
               const canMoveLeft = tab.index > 0;
               return (
                 <article key={tab.tab_id} className="inspector-row browser-tab-card" data-testid={`inspector-tab-${tab.tab_id}`} data-workspace-tab={workspaceTab ? "true" : "false"}>
@@ -671,6 +704,7 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
                         data-testid={`inspector-scope-${tab.tab_id}`}
                         size="sm"
                         variant="secondary"
+                        loading={busyAction === "scope"}
                         disabled={busy}
                         onClick={() => void toggleScope(tab)}
                       >
@@ -680,6 +714,7 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
                         data-testid={`inspector-focus-${tab.tab_id}`}
                         size="sm"
                         variant="ghost"
+                        loading={busyAction === "focus"}
                         disabled={busy}
                         onClick={() => void focusTabAction(tab)}
                       >
@@ -689,6 +724,7 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
                         data-testid={`inspector-read-${tab.tab_id}`}
                         size="sm"
                         variant="ghost"
+                        loading={busyAction === "read"}
                         disabled={busy}
                         onClick={() => void readTabMetadataAction(tab)}
                       >
@@ -698,6 +734,7 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
                         data-testid={`inspector-capture-${tab.tab_id}`}
                         size="sm"
                         variant="ghost"
+                        loading={busyAction === "capture"}
                         disabled={busy || !tab.in_scope || !browserAccess}
                         title={!tab.in_scope ? "Include this tab in scope before capturing it" : undefined}
                         onClick={() => void captureTabAction(tab)}
@@ -803,6 +840,7 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
                         size="sm"
                         variant="ghost"
                         className="browser-tab-close"
+                        loading={busyAction === "close"}
                         disabled={busy || workspaceTab}
                         title={workspaceTab ? "The OpenBrowser workspace tab stays open" : undefined}
                         onClick={() => void closeTabAction(tab)}
@@ -829,7 +867,7 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
                         onChange={(event) => setRenameValue(event.target.value)}
                         autoFocus
                       />
-                      <Button data-testid={`inspector-rename-save-${tab.tab_id}`} size="sm" variant="primary" type="submit" loading={busy}>Save</Button>
+                      <Button data-testid={`inspector-rename-save-${tab.tab_id}`} size="sm" variant="primary" type="submit" loading={busyAction === "rename"}>Save</Button>
                       <Button data-testid={`inspector-rename-cancel-${tab.tab_id}`} size="sm" variant="ghost" type="button" onClick={() => { setRenamingId(null); setRenameValue(""); }}>Cancel</Button>
                       <p className="browser-inline-note">Saved only in this workspace. Chrome does not allow extensions to change the native tab-strip title.</p>
                     </form>
@@ -851,7 +889,7 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
                         onChange={(event) => setNavigateValue(event.target.value)}
                         autoFocus
                       />
-                      <Button data-testid={`inspector-navigate-submit-${tab.tab_id}`} size="sm" variant="primary" type="submit" disabled={!navigateValue.trim()} loading={busy}>Go</Button>
+                      <Button data-testid={`inspector-navigate-submit-${tab.tab_id}`} size="sm" variant="primary" type="submit" disabled={!navigateValue.trim()} loading={busyAction === "navigate"}>Go</Button>
                       <Button data-testid={`inspector-navigate-cancel-${tab.tab_id}`} size="sm" variant="ghost" type="button" onClick={() => { setNavigatingId(null); setNavigateValue(""); }}>Cancel</Button>
                     </form>
                   ) : null}
@@ -1257,7 +1295,7 @@ export function TerminalPanel({ broker, thread }: { broker: BrokerClient; thread
   return (
     <div className="inspector-stack">
       <div className="inspector-actions">
-        <Button size="sm" variant="secondary" onClick={load} data-testid="terminal-refresh">Refresh</Button>
+        <Button size="sm" variant="secondary" loading={loading} onClick={load} data-testid="terminal-refresh">Refresh</Button>
         {split ? (
           <>
             <Button
@@ -1278,7 +1316,7 @@ export function TerminalPanel({ broker, thread }: { broker: BrokerClient; thread
         <div className="resource-state resource-state-error" role="alert" data-testid="terminal-error">
           <span>{error.message}</span>
           {error.scope === "list" ? (
-            <Button variant="secondary" size="sm" data-testid="terminal-error-retry" onClick={() => void load()}>Retry</Button>
+            <Button variant="secondary" size="sm" data-testid="terminal-error-retry" loading={loading} onClick={() => void load()}>Retry</Button>
           ) : (
             <Button variant="secondary" size="sm" data-testid="terminal-error-dismiss" onClick={() => setError(null)}>Dismiss</Button>
           )}
@@ -1832,7 +1870,7 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
           {loadError ? (
             <div className="explorer-error" role="alert">
               <span>{loadError}</span>
-              <Button size="sm" variant="secondary" onClick={() => void load(path)}>Try again</Button>
+              <Button size="sm" variant="secondary" loading={loading} onClick={() => void load(path)}>Try again</Button>
             </div>
           ) : null}
           {loading ? <Skeleton rows={6} label="Loading files" /> : null}
@@ -1940,7 +1978,7 @@ export function DiffPanel({ broker, project, initialWorktreeId, onProjectChanged
   const [diff, setDiff] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [commitMessage, setCommitMessage] = useState("");
-  const [gitBusy, setGitBusy] = useState(false);
+  const [gitBusy, setGitBusy] = useState<string | null>(null);
   const [worktrees, setWorktrees] = useState<Worktree[]>(project?.worktrees ?? []);
   const [worktreeId, setWorktreeId] = useState("");
   const [prUrl, setPrUrl] = useState("");
@@ -1974,7 +2012,7 @@ export function DiffPanel({ broker, project, initialWorktreeId, onProjectChanged
   const runGitAction = async (method: "git.stage" | "git.commit" | "git.push" | "git.pr.create", extra: Record<string, unknown> = {}) => {
     if (!project || !selectedWorktree) return;
     if (!window.confirm(`Approve ${method} on ${selectedWorktree.slug} (${selectedWorktree.branch})?`)) return;
-    setGitBusy(true);
+    setGitBusy(method);
     try {
       const operationKey = `${method}:${project.id}:${selectedWorktree.id}:${selectedWorktree.head ?? ""}:${commitMessage.trim()}`;
       const payload = {
@@ -2004,7 +2042,7 @@ export function DiffPanel({ broker, project, initialWorktreeId, onProjectChanged
     } catch (error) {
       toast.error(userErrorMessage(error, `${method} failed`));
     } finally {
-      setGitBusy(false);
+      setGitBusy(null);
     }
   };
   const load = async () => {
@@ -2038,7 +2076,7 @@ export function DiffPanel({ broker, project, initialWorktreeId, onProjectChanged
   return (
     <div className="inspector-stack">
       <div className="inspector-actions">
-        <Button size="sm" variant="secondary" onClick={load}>Refresh diff</Button>
+        <Button size="sm" variant="secondary" loading={loading} onClick={load}>Refresh diff</Button>
         <span className="status-text" data-testid="diff-layout-label">{layout === "split" ? "Split" : "Unified"}</span>
       </div>
       <Field label="Target worktree" htmlFor="diff-worktree">
@@ -2081,10 +2119,10 @@ export function DiffPanel({ broker, project, initialWorktreeId, onProjectChanged
           data-testid="git-commit-message"
           style={{ flex: "1 1 140px", minWidth: 120, padding: "4px 8px", borderRadius: 6, border: "1px solid var(--border)", background: "transparent", color: "inherit", fontSize: 12 }}
         />
-        <Button size="sm" variant="secondary" disabled={gitBusy || !canWrite} data-testid="git-stage-btn" onClick={() => void runGitAction("git.stage", { paths: ["."] })}>Stage</Button>
-        <Button size="sm" variant="secondary" disabled={gitBusy || !canWrite || !commitMessage.trim()} data-testid="git-commit-btn" onClick={() => void runGitAction("git.commit", { message: commitMessage.trim() })}>Commit</Button>
-        <Button size="sm" variant="secondary" disabled={gitBusy || !canWrite} data-testid="git-push-btn" onClick={() => void runGitAction("git.push")}>Push</Button>
-        <Button size="sm" variant="secondary" disabled={gitBusy || !canWrite || !selectedWorktree?.pushed} title={canWrite && !selectedWorktree?.pushed ? "Push the worktree branch first" : undefined} data-testid="git-pr-btn" onClick={() => void runGitAction("git.pr.create", { title: commitMessage.trim() || selectedWorktree?.slug || project.branch })}>Create PR</Button>
+        <Button size="sm" variant="secondary" loading={gitBusy === "git.stage"} disabled={Boolean(gitBusy) || !canWrite} data-testid="git-stage-btn" onClick={() => void runGitAction("git.stage", { paths: ["."] })}>Stage</Button>
+        <Button size="sm" variant="secondary" loading={gitBusy === "git.commit"} disabled={Boolean(gitBusy) || !canWrite || !commitMessage.trim()} data-testid="git-commit-btn" onClick={() => void runGitAction("git.commit", { message: commitMessage.trim() })}>Commit</Button>
+        <Button size="sm" variant="secondary" loading={gitBusy === "git.push"} disabled={Boolean(gitBusy) || !canWrite} data-testid="git-push-btn" onClick={() => void runGitAction("git.push")}>Push</Button>
+        <Button size="sm" variant="secondary" loading={gitBusy === "git.pr.create"} disabled={Boolean(gitBusy) || !canWrite || !selectedWorktree?.pushed} title={canWrite && !selectedWorktree?.pushed ? "Push the worktree branch first" : undefined} data-testid="git-pr-btn" onClick={() => void runGitAction("git.pr.create", { title: commitMessage.trim() || selectedWorktree?.slug || project.branch })}>Create PR</Button>
       </div>
       {prUrl ? (
         <p className="status-text" data-testid="git-pr-url">Pull request: <ExternalLink broker={broker} href={prUrl}>{prUrl}</ExternalLink></p>
@@ -2194,7 +2232,7 @@ export function PullRequestPanel({ broker, project, initialWorktreeId }: { broke
   };
   return (
     <div className="inspector-stack">
-      <div className="inspector-actions"><Button size="sm" variant="secondary" onClick={load}>Refresh PR</Button></div>
+      <div className="inspector-actions"><Button size="sm" variant="secondary" loading={loading} onClick={load}>Refresh PR</Button></div>
       {worktrees.length > 0 ? (
         <Field label="Pull request target" htmlFor="pr-worktree">
           <Select id="pr-worktree" data-testid="pr-worktree-select" value={worktreeId} onChange={(event) => setWorktreeId(event.target.value)}>
@@ -2454,7 +2492,7 @@ function SubagentsPanel({ broker, thread, onOpenThread }: { broker: BrokerClient
       {error ? (
         <div className="resource-state resource-state-error" role="alert" data-testid="subagent-error">
           <span>{error}</span>
-          <Button variant="secondary" size="sm" data-testid="subagent-retry" onClick={() => void load(thread.thread_id)}>Retry</Button>
+          <Button variant="secondary" size="sm" data-testid="subagent-retry" loading={loading} onClick={() => void load(thread.thread_id)}>Retry</Button>
         </div>
       ) : null}
       <OrchestratorPanel
@@ -2464,7 +2502,7 @@ function SubagentsPanel({ broker, thread, onOpenThread }: { broker: BrokerClient
         launchSignal={launchSignal}
       />
       <div className="inspector-actions">
-        <Button size="sm" variant="secondary" data-testid="subagents-refresh" onClick={() => void load(thread.thread_id)}>Refresh</Button>
+        <Button size="sm" variant="secondary" data-testid="subagents-refresh" loading={loading} onClick={() => void load(thread.thread_id)}>Refresh</Button>
       </div>
       <div className="worker-panel-section-head">
         <strong>Harness-native workers</strong>
@@ -2671,8 +2709,7 @@ function SubagentWorkDialog({
           )}
         </div>
         <div className="subagent-work-foot">
-          <Button size="sm" variant="secondary" data-testid="subagent-work-refresh" disabled={busy} onClick={() => void refresh()}>
-            {busy ? <LoaderCircle size={13} className="spin" aria-hidden="true" /> : null}
+          <Button size="sm" variant="secondary" data-testid="subagent-work-refresh" loading={busy} disabled={busy} onClick={() => void refresh()}>
             Refresh
           </Button>
         </div>
@@ -2708,7 +2745,10 @@ function ApprovalsPanel({ broker, focusRequestId }: { broker: BrokerClient; focu
     }
   };
   useEffect(() => {
-    if (broker.status !== "connected") return;
+    if (broker.status !== "connected") {
+      setLoading(false);
+      return;
+    }
     void load();
     const unsubscribe = broker.onEvent((event) => {
       if (event.event.startsWith("approval.") || event.event === "automation.fired") void load();
@@ -2741,11 +2781,11 @@ function ApprovalsPanel({ broker, focusRequestId }: { broker: BrokerClient; focu
   const history = approvals.filter((item) => !approvalPending(item));
   return (
     <div className="inspector-stack">
-      <div className="inspector-actions"><Button size="sm" variant="secondary" onClick={load} data-testid="approvals-refresh">Refresh</Button></div>
+      <div className="inspector-actions"><Button size="sm" variant="secondary" loading={loading} onClick={load} data-testid="approvals-refresh">Refresh</Button></div>
       {error ? (
         <div className="resource-state resource-state-error" role="alert" data-testid="approval-error">
           <span>{error}</span>
-          <Button variant="secondary" size="sm" data-testid="approval-error-retry" onClick={() => void load()}>Retry</Button>
+          <Button variant="secondary" size="sm" data-testid="approval-error-retry" loading={loading} onClick={() => void load()}>Retry</Button>
         </div>
       ) : null}
       {loading && approvals.length === 0 ? <Skeleton rows={3} label="Loading approvals" /> : null}
@@ -2836,11 +2876,11 @@ function LogsPanel({ broker }: { broker: BrokerClient }) {
     : "Connect the runtime to load logs.";
   return (
     <div className="inspector-stack">
-      <div className="inspector-actions"><Button size="sm" variant="secondary" onClick={load} data-testid="logs-refresh">Refresh</Button></div>
+      <div className="inspector-actions"><Button size="sm" variant="secondary" loading={loading} onClick={load} data-testid="logs-refresh">Refresh</Button></div>
       {error ? (
         <div className="resource-state resource-state-error" role="alert" data-testid="logs-error">
           <span>{error}</span>
-          <Button variant="secondary" size="sm" data-testid="logs-retry" onClick={() => void load()}>Retry</Button>
+          <Button variant="secondary" size="sm" data-testid="logs-retry" loading={loading} onClick={() => void load()}>Retry</Button>
         </div>
       ) : null}
       {loading && rows.length === 0 ? <Skeleton rows={6} label="Loading logs" /> : null}
@@ -2907,12 +2947,12 @@ function DevicesPanel({ broker }: { broker: BrokerClient }) {
           <span className="machine-text">{store.host?.id ?? ""}</span>
         </InlineMeta>
       </Card>
-      <div className="inspector-actions"><Button size="sm" variant="secondary" data-testid="sessions-refresh" onClick={() => void load()}>Refresh sessions</Button></div>
+      <div className="inspector-actions"><Button size="sm" variant="secondary" data-testid="sessions-refresh" loading={loading} onClick={() => void load()}>Refresh sessions</Button></div>
       {error ? (
         <div className="resource-state resource-state-error" role="alert" data-testid="sessions-error">
           <span>{error.message}</span>
           {error.scope === "list" ? (
-            <Button variant="secondary" size="sm" data-testid="sessions-retry" onClick={() => void load()}>Retry</Button>
+            <Button variant="secondary" size="sm" data-testid="sessions-retry" loading={loading} onClick={() => void load()}>Retry</Button>
           ) : (
             <Button variant="secondary" size="sm" data-testid="sessions-error-dismiss" onClick={() => setError(null)}>Dismiss</Button>
           )}
@@ -3093,7 +3133,7 @@ function SideChatPanel({ broker, thread }: { broker: BrokerClient; thread: Threa
       {error ? (
         <div className="resource-state resource-state-error" role="alert" data-testid="side-chat-error">
           <span>{error}</span>
-          <Button variant="secondary" size="sm" data-testid="side-chat-retry" onClick={() => void load()}>Retry</Button>
+          <Button variant="secondary" size="sm" data-testid="side-chat-retry" loading={loading} onClick={() => void load()}>Retry</Button>
         </div>
       ) : null}
       {!loading && !error && !disconnected && messages.length === 0 && !sideRun ? (

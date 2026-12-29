@@ -512,7 +512,7 @@ export function ThreadsView({
   const composerCardRef = useRef<HTMLDivElement>(null);
   const runDraftRef = useRef<RunDraft | null>(null);
   const [queueState, setQueueState] = useState<ThreadQueueState | null>(null);
-  const [queueBusy, setQueueBusy] = useState(false);
+  const [queueBusy, setQueueBusy] = useState<string | null>(null);
   const [draftStatus, setDraftStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [draftRestored, setDraftRestored] = useState(false);
   const [mentionOpen, setMentionOpen] = useState(false);
@@ -730,7 +730,7 @@ export function ThreadsView({
 
   const cancelQueued = async (queueId: string) => {
     if (!thread || queueBusy) return;
-    setQueueBusy(true);
+    setQueueBusy(`cancel:${queueId}`);
     try {
       await broker.request("thread.queue.cancel", { thread_id: thread.thread_id, queue_id: queueId });
       await refreshQueue();
@@ -739,13 +739,13 @@ export function ThreadsView({
     } catch (error) {
       toast.error(userErrorMessage(error, "Could not cancel queued message"));
     } finally {
-      setQueueBusy(false);
+      setQueueBusy(null);
     }
   };
 
   const resumeQueue = async () => {
     if (!thread || queueBusy) return;
-    setQueueBusy(true);
+    setQueueBusy("resume");
     try {
       const result = (await broker.request("thread.queue.resume", { thread_id: thread.thread_id })) as { resumed?: boolean; run?: AgentRun | null };
       await load();
@@ -755,7 +755,7 @@ export function ThreadsView({
     } catch (error) {
       toast.error(userErrorMessage(error, "Could not resume queue"));
     } finally {
-      setQueueBusy(false);
+      setQueueBusy(null);
     }
   };
 
@@ -1497,7 +1497,7 @@ export function ThreadsView({
             <span className="thread-queue-count">{queueState.queue.length} {queueState.queue.length === 1 ? "message" : "messages"}</span>
             {queueState.paused ? <span className="thread-queue-paused">Paused after stop</span> : null}
             {queueState.paused && queueState.queue.length > 0 ? (
-              <Button data-testid="thread-queue-resume" size="sm" variant="secondary" loading={queueBusy} onClick={() => void resumeQueue()}>
+              <Button data-testid="thread-queue-resume" size="sm" variant="secondary" loading={queueBusy === "resume"} disabled={Boolean(queueBusy)} onClick={() => void resumeQueue()}>
                 Resume
               </Button>
             ) : null}
@@ -1518,7 +1518,8 @@ export function ThreadsView({
                     variant="ghost"
                     aria-label={`Cancel queued message ${item.order_seq}`}
                     title="Cancel queued message"
-                    disabled={queueBusy}
+                    loading={queueBusy === `cancel:${item.queue_id}`}
+                    disabled={Boolean(queueBusy)}
                     onClick={() => void cancelQueued(item.queue_id)}
                   >
                     <X size={13} />
@@ -1840,6 +1841,7 @@ export function ProjectsView({
   const [worktreeBranch, setWorktreeBranch] = useState("");
   const [worktreeTarget, setWorktreeTarget] = useState("");
   const [busyWorktreeId, setBusyWorktreeId] = useState<string | null>(null);
+  const [worktreeBusy, setWorktreeBusy] = useState<string | null>(null);
   const previewSeqRef = useRef(0);
   const loadSeqRef = useRef(0);
 
@@ -2013,6 +2015,39 @@ export function ProjectsView({
       setBusyWorktreeId(null);
     }
   };
+  const cleanupProjectWorktree = async (project: Project) => {
+    if (!window.confirm(`Remove worktree ${project.name}? Dirty work is archived first.`)) return;
+    setWorktreeBusy(`cleanup:${project.path}`);
+    try {
+      const root = worktreeTarget || projects.find((item) => item.is_default)?.path;
+      const operationKey = `worktree.cleanup:${root}:${project.path}`;
+      const result = await broker.requestWithOperation("worktree.cleanup", operationKey, { root, path: project.path });
+      await load();
+      toast.success(result.archive ? `Archived and removed: ${result.archive}` : "Worktree removed");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Worktree cleanup failed");
+    } finally {
+      setWorktreeBusy(null);
+    }
+  };
+  const createWorktree = async () => {
+    setWorktreeBusy("create");
+    try {
+      const payload: Record<string, unknown> = { name: worktreeName, branch: worktreeBranch || undefined, base: "HEAD" };
+      if (selectedProject?.id) payload.project_id = selectedProject.id;
+      if (selectedProject?.path) payload.root = selectedProject.path;
+      if (!payload.project_id && !payload.root) payload.root = worktreeTarget;
+      await broker.request("worktree.create", payload);
+      setWorktreeName("");
+      setWorktreeBranch("");
+      await load();
+      toast.success("Worktree created");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Worktree creation failed");
+    } finally {
+      setWorktreeBusy(null);
+    }
+  };
   const openWorktreeEditor = async (project: Project, worktree: Worktree) => {
     try {
       const info = await broker.request("project.environment", {
@@ -2037,7 +2072,13 @@ export function ProjectsView({
   const canSubmit = Boolean(projectInput.trim()) && !creating && !picking && preview?.valid !== false;
   return (
     <div className="view-stack" data-testid="choose-project-view">
-      <header className="view-header"><h1>Choose a project</h1><Button variant="secondary" onClick={load}>Refresh</Button></header>
+      <header className="view-header">
+        <h1>Choose a project</h1>
+        <Button variant="secondary" onClick={load}>
+          {loading ? <span className="spinner" aria-hidden="true" /> : null}
+          Refresh
+        </Button>
+      </header>
       <Card>
         <div className="choose-project-card" data-testid="choose-project-card">
           <CardHeader title="Open or create a project" />
@@ -2076,7 +2117,12 @@ export function ProjectsView({
             </Button>
           </div>
           {chooseError ? <p className="error-text" role="alert" data-testid="choose-project-error">{chooseError}</p> : null}
-          {!chooseError && validating ? <p className="muted choose-project-preview" data-testid="choose-project-validating">Checking project path...</p> : null}
+          {!chooseError && validating ? (
+            <p className="muted choose-project-preview choose-project-validating" data-testid="choose-project-validating">
+              <span className="spinner" aria-hidden="true" />
+              Checking project path...
+            </p>
+          ) : null}
           {!chooseError && preview?.valid ? (
             <p className="muted choose-project-preview" data-testid="choose-project-preview">
               {preview.will_create
@@ -2132,18 +2178,18 @@ export function ProjectsView({
                 ) : null}
                 <Button size="sm" variant="secondary" onClick={() => onOpenProject(project, "files")}>Files</Button>
                 <Button size="sm" variant="secondary" onClick={() => onOpenProject(project, "diff")}>Diff</Button>
-                {!project.is_default && !project.id && worktrees.length === 0 ? <Button data-testid={`cleanup-${project.name}`} size="sm" variant="danger" onClick={async () => {
-                  if (!window.confirm(`Remove worktree ${project.name}? Dirty work is archived first.`)) return;
-                  try {
-                    const root = worktreeTarget || projects.find((item) => item.is_default)?.path;
-                    const operationKey = `worktree.cleanup:${root}:${project.path}`;
-                    const result = await broker.requestWithOperation("worktree.cleanup", operationKey, { root, path: project.path });
-                    await load();
-                    toast.success(result.archive ? `Archived and removed: ${result.archive}` : "Worktree removed");
-                  } catch (err) {
-                    toast.error(err instanceof Error ? err.message : "Worktree cleanup failed");
-                  }
-                }}>Cleanup</Button> : null}
+                {!project.is_default && !project.id && worktrees.length === 0 ? (
+                  <Button
+                    data-testid={`cleanup-${project.name}`}
+                    size="sm"
+                    variant="danger"
+                    loading={worktreeBusy === `cleanup:${project.path}`}
+                    disabled={Boolean(worktreeBusy)}
+                    onClick={() => void cleanupProjectWorktree(project)}
+                  >
+                    Cleanup
+                  </Button>
+                ) : null}
               </div>
             </Card>
           );
@@ -2156,21 +2202,17 @@ export function ProjectsView({
           <Field label="Worktree name" htmlFor="worktree-name"><Input id="worktree-name" value={worktreeName} onChange={(event) => setWorktreeName(event.target.value)} /></Field>
           <Field label="Branch" htmlFor="worktree-branch"><Input id="worktree-branch" value={worktreeBranch} onChange={(event) => setWorktreeBranch(event.target.value)} placeholder="agent/my-task" /></Field>
         </div>
-        <div className="button-row"><Button data-testid="create-worktree" variant="secondary" disabled={!worktreeTarget || !worktreeName} onClick={async () => {
-          try {
-            const payload: Record<string, unknown> = { name: worktreeName, branch: worktreeBranch || undefined, base: "HEAD" };
-            if (selectedProject?.id) payload.project_id = selectedProject.id;
-            if (selectedProject?.path) payload.root = selectedProject.path;
-            if (!payload.project_id && !payload.root) payload.root = worktreeTarget;
-            await broker.request("worktree.create", payload);
-            setWorktreeName("");
-            setWorktreeBranch("");
-            await load();
-            toast.success("Worktree created");
-          } catch (err) {
-            toast.error(err instanceof Error ? err.message : "Worktree creation failed");
-          }
-        }}>Create worktree</Button></div>
+        <div className="button-row">
+          <Button
+            data-testid="create-worktree"
+            variant="secondary"
+            loading={worktreeBusy === "create"}
+            disabled={!worktreeTarget || !worktreeName || Boolean(worktreeBusy)}
+            onClick={() => void createWorktree()}
+          >
+            Create worktree
+          </Button>
+        </div>
       </Card>
       <section className="view-remote-hosts" aria-label="Remote hosts" data-testid="projects-remote-hosts">
         <header className="view-section-header">

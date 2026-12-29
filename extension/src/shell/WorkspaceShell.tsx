@@ -1,5 +1,5 @@
 import { Activity, ChevronLeft, ChevronRight, Command, FolderPlus, Layers, Moon, PanelRight, Search, SlidersHorizontal, Sun } from "lucide-react";
-import { Component, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ErrorInfo, type ReactNode } from "react";
+import { Component, useCallback, useEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type ErrorInfo, type ReactNode } from "react";
 import { Toaster, toast } from "sonner";
 import { CommandPalette, type CommandAction } from "../components/CommandPalette";
 import { StarPrompt } from "../components/StarPrompt";
@@ -15,6 +15,7 @@ import { initWasmCore } from "../lib/wasm-core";
 import { clampInspectorWidth, clampThreadSidebarWidth, INSPECTOR_DEFAULT, THREAD_SIDEBAR_DEFAULT, useWorkspaceStore } from "../state/store";
 import { approvalPending, eventLabel, terminalOutputText, type Orchestrator, type Project, type Thread, type Worktree } from "../lib/workspace-types";
 import { workerCountsByThread } from "./OrchestratorPanel";
+import { initialOverlayState, overlayBlocksShortcuts, overlayIsOpen, overlayReducer, type WorkspaceOverlay } from "./overlayState";
 import { ActivityRail, type ViewId } from "./ActivityRail";
 import { SetupPage, SetupReminder } from "../setup/SetupPage";
 import { TOUR_STOPS, Tour } from "../setup/Tour";
@@ -231,10 +232,16 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
   const [inspectorWorktreeId, setInspectorWorktreeId] = useState("");
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectsRevision, setProjectsRevision] = useState(0);
-  const [paletteOpen, setPaletteOpen] = useState(false);
-  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
-  const [tourOpen, setTourOpen] = useState(false);
-  const [projectSourceOpen, setProjectSourceOpen] = useState(false);
+  const [overlayState, dispatchOverlay] = useReducer(overlayReducer, undefined, initialOverlayState);
+  const paletteOpen = overlayIsOpen(overlayState, "palette");
+  const settingsModalOpen = overlayIsOpen(overlayState, "settings");
+  const tourOpen = overlayIsOpen(overlayState, "tour");
+  const projectSourceOpen = overlayIsOpen(overlayState, "project-source");
+  const openOverlay = useCallback(
+    (overlay: Exclude<WorkspaceOverlay, "none">) => dispatchOverlay({ type: "open", overlay }),
+    [],
+  );
+  const closeOverlay = useCallback(() => dispatchOverlay({ type: "close" }), []);
   const [workbenchOpen, setWorkbenchOpen] = useState(false);
   const [wasmEngine, setWasmEngine] = useState<string>("loading");
   const [theme, setTheme] = useState<"dark" | "light">("dark");
@@ -871,20 +878,19 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
     }
     if (chosen) setProject(chosen);
     await createThread(chosen, null, { fromSetup: true });
-    if (!setup.tourSeen) setTourOpen(true);
+    if (!setup.tourSeen) openOverlay("tour");
   };
 
   const markTourSeen = setup.markTourSeen;
   const finishTour = useCallback(() => {
-    setTourOpen(false);
+    closeOverlay();
     void markTourSeen();
-  }, [markTourSeen]);
+  }, [closeOverlay, markTourSeen]);
 
   const showTourAgain = useCallback(() => {
-    setSettingsModalOpen(false);
     navigate("threads");
-    setTourOpen(true);
-  }, [navigate]);
+    openOverlay("tour");
+  }, [navigate, openOverlay]);
 
   const dismissStar = useCallback(async () => {
     useWorkspaceStore.getState().setStarDismissed(true);
@@ -958,8 +964,8 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
     { id: "session-vault", label: "Go to Session Vault", shortcut: formatKeybinding(keybindings.openSessionVault), run: () => navigate("session-vault") },
     { id: "search", label: "Search workspace", shortcut: formatKeybinding(keybindings.searchWorkspace), run: () => navigate("search") },
     { id: "notes", label: "Go to Notes and Snapshots", run: () => navigate("notes") },
-    { id: "settings", label: "Open settings", shortcut: formatKeybinding(keybindings.openSettings), run: () => setSettingsModalOpen(true) },
-    { id: "add-project-source", label: "Add project source", run: () => setProjectSourceOpen(true) },
+    { id: "settings", label: "Open settings", shortcut: formatKeybinding(keybindings.openSettings), run: () => openOverlay("settings") },
+    { id: "add-project-source", label: "Add project source", run: () => openOverlay("project-source") },
     { id: "parity-workbench", label: workbenchOpen ? "Hide parity workbench" : "Show parity workbench (Workers, Notes, Ports)", run: () => setWorkbenchOpen((v) => !v) },
     { id: "inspector", label: inspectorOpen ? "Hide inspector" : "Show inspector", run: toggleInspector },
     { id: "threads-panel", label: threadListOpen ? "Hide thread list" : "Show thread list", run: () => setThreadListOpen(!threadListOpen) },
@@ -984,7 +990,18 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
 
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {
-      if (settingsModalOpen || projectSourceOpen) return;
+      if (keybindingMatches(event, keybindings.commandPalette)) {
+        if (paletteOpen) {
+          event.preventDefault();
+          closeOverlay();
+          return;
+        }
+        if (overlayBlocksShortcuts(overlayState)) return;
+        event.preventDefault();
+        openOverlay("palette");
+        return;
+      }
+      if (overlayBlocksShortcuts(overlayState)) return;
       if (keybindingMatches(event, keybindings.newThread)) {
         event.preventDefault();
         void createThread();
@@ -1017,7 +1034,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
       }
       if (keybindingMatches(event, keybindings.openSettings)) {
         event.preventDefault();
-        setSettingsModalOpen(true);
+        openOverlay("settings");
         return;
       }
       if (keybindingMatches(event, keybindings.newBrowserTab)) {
@@ -1042,7 +1059,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
     };
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
-  }, [broker.status, keybindings, navigate, openInspector, project, projectSourceOpen, reviewFirstPending, settingsModalOpen, stopActiveTerminal, createBrowserTab]);
+  }, [broker.status, keybindings, navigate, openInspector, project, overlayState, paletteOpen, closeOverlay, openOverlay, reviewFirstPending, stopActiveTerminal, createBrowserTab]);
 
   const finishSetup = useCallback(async () => {
     await loadCapabilities();
@@ -1061,23 +1078,28 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
   return (
     <div className="ide-shell" data-wasm-engine={wasmEngine} data-density={density} style={{ "--ob-toast-left": `${toastLeft}px` } as CSSProperties}>
       <Toaster position="top-left" offset={{ top: 148, left: toastLeft }} mobileOffset={{ top: 132, left: 12, right: 12 }} richColors closeButton />
-      <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} actions={commandActions} shortcut={keybindings.commandPalette} />
+      <CommandPalette
+        open={paletteOpen}
+        onOpenChange={(open) => (open ? openOverlay("palette") : closeOverlay())}
+        actions={commandActions}
+        shortcut=""
+      />
       <SettingsModal
         open={settingsModalOpen}
-        onClose={() => setSettingsModalOpen(false)}
+        onClose={closeOverlay}
         broker={broker}
         capabilities={store.capabilities}
         theme={theme}
         onThemeChange={setTheme}
         onPreferencesChange={(next) => useWorkspaceStore.getState().setPreferences(next)}
-        onOpenProjectSource={() => { setSettingsModalOpen(false); setProjectSourceOpen(true); }}
-        onOpenView={(view) => { setSettingsModalOpen(false); navigate(view); }}
-        onOpenInspector={(tab) => { setSettingsModalOpen(false); openInspector(tab); }}
+        onOpenProjectSource={() => openOverlay("project-source")}
+        onOpenView={(view) => { closeOverlay(); navigate(view); }}
+        onOpenInspector={(tab) => { closeOverlay(); openInspector(tab); }}
         onShowTour={showTourAgain}
       />
       <ProjectSourceSheet
         open={projectSourceOpen}
-        onClose={() => setProjectSourceOpen(false)}
+        onClose={closeOverlay}
         broker={broker}
         onProjectAdded={(added) => {
           setProjectsRevision((n) => n + 1);
@@ -1100,7 +1122,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
               broker={broker}
               projectId={project ? project.id || project.path : undefined}
               worktreeId={inspectorWorktreeId || undefined}
-              onAddProjectScript={() => setSettingsModalOpen(true)}
+              onAddProjectScript={() => openOverlay("settings")}
             />
           )}
           <Button
@@ -1116,16 +1138,16 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
           >
             {threadListOpen ? <ChevronLeft size={15} /> : <ChevronRight size={15} />}
           </Button>
-          <Button variant="ghost" size="icon" aria-label="Add project source" title="Add project source" data-testid="topbar-add-project" onClick={() => setProjectSourceOpen(true)}>
+          <Button variant="ghost" size="icon" aria-label="Add project source" title="Add project source" data-testid="topbar-add-project" onClick={() => openOverlay("project-source")}>
             <FolderPlus size={15} />
           </Button>
           <Button variant="ghost" size="icon" aria-label="Parity workbench" title="Workers, Notes, Ports" data-testid="topbar-workbench" onClick={() => setWorkbenchOpen((v) => !v)}>
             <Layers size={15} />
           </Button>
-          <Button variant="ghost" size="icon" aria-label="Open settings" title="Settings (Ctrl ,)" data-testid="topbar-settings-modal" onClick={() => setSettingsModalOpen(true)}>
+          <Button variant="ghost" size="icon" aria-label="Open settings" title="Settings (Ctrl ,)" data-testid="topbar-settings-modal" onClick={() => openOverlay("settings")}>
             <SlidersHorizontal size={15} />
           </Button>
-          <Button className="topbar-command" variant="ghost" size="icon" aria-label="Commands" title="Commands (Ctrl K)" onClick={() => setPaletteOpen(true)}>
+          <Button className="topbar-command" variant="ghost" size="icon" aria-label="Commands" title="Commands (Ctrl K)" onClick={() => dispatchOverlay({ type: "toggle-palette" })}>
             <Command size={15} />
           </Button>
           <Button className="topbar-search" variant="ghost" size="icon" aria-label="Search" title="Search workspace" onClick={() => navigate("search")}>
@@ -1193,7 +1215,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
             {activeView === "imports" ? <ImportsView broker={broker} /> : null}
             {activeView === "session-vault" ? <SessionVaultView broker={broker} onOpenThread={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }} /> : null}
             {activeView === "search" ? <SearchView broker={broker} query={searchQuery} onQueryChange={updateSearchQuery} onOpenThread={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }} /> : null}
-            {activeView === "notes" ? <NotesView broker={broker} onOpenSettings={() => setSettingsModalOpen(true)} /> : null}
+            {activeView === "notes" ? <NotesView broker={broker} onOpenSettings={() => openOverlay("settings")} /> : null}
             {activeView === "settings" ? <SettingsView broker={broker} theme={theme} setTheme={setTheme} /> : null}
             {workbenchOpen ? (
               <div style={{ padding: "12px 16px", borderTop: "1px solid var(--border)" }}>
