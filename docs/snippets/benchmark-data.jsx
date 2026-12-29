@@ -210,7 +210,8 @@ export const benchmarkData = {
               "openbrowser-fast": 1025.15234375,
               "openbrowser-mcp-fast": 1027.8671875,
               "playwright-cli": 1425.296875,
-              "playwright-mcp": 1304.33203125
+              "playwright-mcp": 1304.33203125,
+              "ego-lite": 1849.984375
             },
             "modal": {
               "agent-browser": 1718.72265625,
@@ -219,7 +220,8 @@ export const benchmarkData = {
               "openbrowser-fast": 1020.515625,
               "openbrowser-mcp-fast": 1029.3359375,
               "playwright-cli": 1400.13671875,
-              "playwright-mcp": 1291.0390625
+              "playwright-mcp": 1291.0390625,
+              "ego-lite": 1818.90625
             },
             "download": {
               "agent-browser": 1689.4296875,
@@ -228,7 +230,8 @@ export const benchmarkData = {
               "openbrowser-fast": 974.45703125,
               "openbrowser-mcp-fast": 1004.9609375,
               "playwright-cli": 1369.20703125,
-              "playwright-mcp": 1252.86328125
+              "playwright-mcp": 1252.86328125,
+              "ego-lite": 1843.734375
             },
             "tabs": {
               "agent-browser": 1677.0859375,
@@ -237,7 +240,8 @@ export const benchmarkData = {
               "openbrowser-fast": 987.1875,
               "openbrowser-mcp-fast": 1024.38671875,
               "playwright-cli": 1394.8515625,
-              "playwright-mcp": 1275.48046875
+              "playwright-mcp": 1275.48046875,
+              "ego-lite": 1943.46875
             },
             "auth": {
               "agent-browser": 1704.21484375,
@@ -246,7 +250,8 @@ export const benchmarkData = {
               "openbrowser-fast": 1012.75390625,
               "openbrowser-mcp-fast": 997.27734375,
               "playwright-cli": 1416.3828125,
-              "playwright-mcp": 1277.90625
+              "playwright-mcp": 1277.90625,
+              "ego-lite": 1834.140625
             }
           }
         },
@@ -263,7 +268,8 @@ export const benchmarkData = {
               "openbrowser-fast": 1.48,
               "openbrowser-mcp-fast": 1.5,
               "playwright-cli": 3.59,
-              "playwright-mcp": 2.1799999999999997
+              "playwright-mcp": 2.1799999999999997,
+              "ego-lite": 5.95450995
             },
             "modal": {
               "agent-browser": 2.09,
@@ -272,7 +278,8 @@ export const benchmarkData = {
               "openbrowser-fast": 1.39,
               "openbrowser-mcp-fast": 1.39,
               "playwright-cli": 3.26,
-              "playwright-mcp": 1.82
+              "playwright-mcp": 1.82,
+              "ego-lite": 5.785333976
             },
             "download": {
               "agent-browser": 1.93,
@@ -281,7 +288,8 @@ export const benchmarkData = {
               "openbrowser-fast": 1.3,
               "openbrowser-mcp-fast": 1.33,
               "playwright-cli": 3.08,
-              "playwright-mcp": 1.6099999999999999
+              "playwright-mcp": 1.6099999999999999,
+              "ego-lite": 5.745031356
             },
             "tabs": {
               "agent-browser": 2.17,
@@ -290,7 +298,8 @@ export const benchmarkData = {
               "openbrowser-fast": 1.42,
               "openbrowser-mcp-fast": 1.45,
               "playwright-cli": 3.35,
-              "playwright-mcp": 1.89
+              "playwright-mcp": 1.89,
+              "ego-lite": 5.478301903
             },
             "auth": {
               "agent-browser": 3.27,
@@ -299,7 +308,8 @@ export const benchmarkData = {
               "openbrowser-fast": 1.99,
               "openbrowser-mcp-fast": 1.92,
               "playwright-cli": 7.180000000000001,
-              "playwright-mcp": 2.64
+              "playwright-mcp": 2.64,
+              "ego-lite": 5.90194317
             }
           }
         }

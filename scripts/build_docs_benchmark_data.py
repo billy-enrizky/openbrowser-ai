@@ -28,6 +28,7 @@ SCRAPING_LATENCY = SCRAPING_RESULTS / "results-scraping-latency-nine-arm-ob263-2
 SCRAPING_RESOURCES = SCRAPING_RESULTS / "results-scraping-resources-nine-arm-ob263-2026-12-29.json"
 PUBLIC_NUMBERS = ROOT / "benchmarks/public_numbers/openbrowser-0.1.268.json"
 RETAINED_EGO_MANIFEST = ROOT / "benchmarks/public_numbers/openbrowser-0.1.209.json"
+RETAINED_EGO_COLD_RESOURCES = RESULTS / "results-cold-resources-eight-arm-ob209-n5.jsonl"
 UNPUBLISHED_ARMS = frozenset({"blood-browser", "bareweb"})
 EGO_LITE_ARM = "ego-lite"
 
@@ -142,6 +143,12 @@ def build_dataset() -> dict:
     cold_cpu = _scored_resource_median(
         COLD_RESOURCES, lambda row: (row.get("resources") or {}).get("observed_tree_cpu_seconds")
     )
+    ego_cold_memory = _scored_resource_median(
+        RETAINED_EGO_COLD_RESOURCES, lambda row: (row.get("resources") or {}).get("peak_tree_rss_bytes")
+    )
+    ego_cold_cpu = _scored_resource_median(
+        RETAINED_EGO_COLD_RESOURCES, lambda row: (row.get("resources") or {}).get("observed_tree_cpu_seconds")
+    )
     warm_memory = _scored_resource_median(WARM_RESOURCES, lambda row: row.get("warm_peak_tree_rss_bytes"))
     warm_footprint = _scored_resource_median(WARM_RESOURCES, lambda row: row.get("warm_peak_child_footprint_bytes"))
     warm_cpu = _scored_resource_median(WARM_RESOURCES, lambda row: row.get("warm_task_tree_cpu_delta_seconds"))
@@ -150,6 +157,8 @@ def build_dataset() -> dict:
         cell = ego["interactive"]["cold"]["latency"][task][EGO_LITE_ARM]
         cold_latency[(task, EGO_LITE_ARM)] = float(cell["p50_ms"])
         cold_p95[(task, EGO_LITE_ARM)] = float(cell["p95_ms"])
+        cold_memory[(task, EGO_LITE_ARM)] = ego_cold_memory[(task, EGO_LITE_ARM)]
+        cold_cpu[(task, EGO_LITE_ARM)] = ego_cold_cpu[(task, EGO_LITE_ARM)]
     for task, _label in WARM_TASKS:
         cell = ego["interactive"]["warm"]["latency"][task][EGO_LITE_ARM]
         warm_latency[(task, EGO_LITE_ARM)] = float(cell["p50_ms"])

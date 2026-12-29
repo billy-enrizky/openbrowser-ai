@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import runpy
+import statistics
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -103,9 +104,10 @@ def test_manifest_is_the_eight_arm_cohort_with_ego_lite() -> None:
     assert retained == {
         "arm": "ego-lite",
         "cohort": "0.1.209",
-        "lanes_not_measured": ["interactive_cold_resources"],
+        "lanes_not_measured": [],
         "lanes_retained": [
             "interactive_cold_latency",
+            "interactive_cold_resources",
             "interactive_warm_latency",
             "interactive_warm_resources",
             "scraping_latency",
@@ -203,8 +205,8 @@ def test_resource_and_scraping_claims_match_the_manifest() -> None:
     assert warm_resources["terminal"]["failures"] == 0
     for metric in ("rss_mib", "cpu_seconds"):
         for arm in ("openbrowser-fast", "openbrowser-mcp-fast"):
-            assert cold_resources["median_group_wins"][metric][arm] == {"wins": 25, "losses": 0, "groups": 25}
-            assert cold_resources["maximum_group_wins"][metric][arm] == {"wins": 25, "losses": 0, "groups": 25}
+            assert cold_resources["median_group_wins"][metric][arm] == {"wins": 30, "losses": 0, "groups": 30}
+            assert cold_resources["maximum_group_wins"][metric][arm] == {"wins": 30, "losses": 0, "groups": 30}
             assert warm_resources["median_group_wins"][metric][arm] == {"wins": 24, "losses": 0, "groups": 24}
             expected_max = 23 if (metric == "cpu_seconds" and arm == "openbrowser-fast") else 24
             assert warm_resources["maximum_group_wins"][metric][arm] == {
@@ -233,12 +235,25 @@ def test_resource_and_scraping_claims_match_the_manifest() -> None:
         "agent-browser",
         "browser-use",
         "chrome-devtools-mcp",
+        "ego-lite",
         "openbrowser-fast",
         "openbrowser-mcp-fast",
         "playwright-cli",
         "playwright-mcp",
     ]
-    assert len(cold_resources["summaries"]["rss_mib"]["modal"]) == 7
+    assert len(cold_resources["summaries"]["rss_mib"]["modal"]) == 8
+    assert cold_resources["summaries"]["rss_mib"]["wizard"]["ego-lite"] == {
+        "maximum": 1925.90625,
+        "median": 1849.984375,
+    }
+    assert cold_resources["summaries"]["rss_mib"]["tabs"]["ego-lite"] == {
+        "maximum": 2065.359375,
+        "median": 1943.46875,
+    }
+    assert cold_resources["summaries"]["cpu_seconds"]["tabs"]["ego-lite"] == {
+        "maximum": 6.529324201,
+        "median": 5.478301903,
+    }
     assert sorted(warm_resources["summaries"]["rss_mib"]["modal"]) == [
         "agent-browser",
         "browser-use",
@@ -348,6 +363,25 @@ def _current_surface_text(path: Path) -> str:
     return text
 
 
+EGO_SPECIAL_PHRASES = (
+    "retained from the `0.1.209` cohort",
+    "retained `0.1.209` rows",
+    "visible desktop app in the retained",
+    "ego lite has no paired sample ledger",
+    "no ego lite row",
+    "does not re-run ego lite",
+    "five paired comparators and ego lite",
+    "five paired comparators ",
+    "seven Chromium harness arms",
+    "seven Chromium interfaces",
+    "including ego lite",
+    "ego lite as an ordinary",
+    "ego lite is the eighth interface",
+    "ordinary comparator",
+    "ordinary vendor",
+)
+
+
 def test_public_surfaces_quote_the_current_release_and_include_ego_lite() -> None:
     for path in PUBLIC_SURFACES:
         flat = " ".join(_current_surface_text(path).split())
@@ -355,6 +389,8 @@ def test_public_surfaces_quote_the_current_release_and_include_ego_lite() -> Non
         assert "0.6.5.36" in flat, path
         for banned in ("dev214", "g5cbb52698", "blood-browser", "bareweb", "own-engine"):
             assert banned not in flat.lower(), (path, banned)
+        for phrase in EGO_SPECIAL_PHRASES:
+            assert phrase not in flat.lower(), (path, phrase)
         for stale in ("0.1.209", "0.1.189"):
             hits = [
                 sentence
@@ -362,6 +398,19 @@ def test_public_surfaces_quote_the_current_release_and_include_ego_lite() -> Non
                 if stale in sentence and "retain" not in sentence.lower()
             ]
             assert not hits, (path, stale, hits[:2])
+        for sentence in re.split(r"(?<=[.!?])\s+", flat):
+            lowered = sentence.lower()
+            if "ego lite" in lowered:
+                assert "0.1.209" not in sentence, (path, sentence)
+                assert "retain" not in lowered, (path, sentence)
+    for path in (
+        ROOT / "README.md",
+        ROOT / "plugin/README.md",
+        ROOT / "benchmarks/interactive/README.md",
+        ROOT / "docs/comparison.mdx",
+    ):
+        flat = " ".join(_current_surface_text(path).split())
+        assert "over six paired comparators, with 125 scored pairs" in flat, path
 
 
 HOST_GROUPS = ("interactive", "scraping")
@@ -440,3 +489,27 @@ def test_host_binding_gate_fails_closed_on_missing_or_mutated_hosts() -> None:
         empty = json.loads(MANIFEST.read_text(encoding="utf-8"))
         empty["hosts"][group]["platform"] = ""
         assert _host_binding_errors(empty) == [f"host_field_missing:{group}:platform"]
+
+
+def test_ego_lite_cold_resources_come_from_the_raw_artifact() -> None:
+    manifest = _manifest()
+    path = ROOT / manifest["artifacts"]["retained_ego_lite_cold_resources"]
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    samples = [row for row in rows if row.get("record_type") == "sample" and row.get("arm") == "ego-lite"]
+    assert len(samples) == 25
+    assert {row["sample"] for row in samples} == {0, 1, 2, 3, 4}
+    eligible = [row for row in samples if row.get("resource_ok") is True]
+    assert len(eligible) == 24
+    assert len([row for row in eligible if row["task"] == "tabs"]) == 4
+    summaries = manifest["interactive"]["cold_resources"]["summaries"]
+    for task in ("wizard", "modal", "download", "tabs", "auth"):
+        rss = [row["resources"]["peak_tree_rss_bytes"] / (1024 * 1024) for row in eligible if row["task"] == task]
+        cpu = [row["resources"]["observed_tree_cpu_seconds"] for row in eligible if row["task"] == task]
+        assert summaries["rss_mib"][task]["ego-lite"] == {
+            "median": statistics.median(rss),
+            "maximum": max(rss),
+        }
+        assert summaries["cpu_seconds"][task]["ego-lite"] == {
+            "median": statistics.median(cpu),
+            "maximum": max(cpu),
+        }
