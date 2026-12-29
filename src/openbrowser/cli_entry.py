@@ -266,7 +266,7 @@ def _daemon_stop_fast_path(argv: list[str]) -> bool:
     return True
 
 
-class _DaemonStatusProbe:
+class _DaemonStatusReply:
     """Minimal DaemonResponse shape for the daemon config-match helpers."""
 
     __slots__ = ("output", "success")
@@ -276,7 +276,7 @@ class _DaemonStatusProbe:
         self.output = str(payload.get("output") or "")
 
 
-def _daemon_status_probe() -> _DaemonStatusProbe | None:
+def _daemon_status_probe() -> _DaemonStatusReply | None:
     """Return a daemon status response, or None when no daemon answered.
 
     Mirrors DaemonClient.status(): connect 10 s, one JSON line, one response
@@ -314,7 +314,7 @@ def _daemon_status_probe() -> _DaemonStatusProbe | None:
         return None
     if not isinstance(payload, dict):
         return None
-    return _DaemonStatusProbe(payload)
+    return _DaemonStatusReply(payload)
 
 
 def _daemon_ensure_fast_path(argv: list[str]) -> bool:
