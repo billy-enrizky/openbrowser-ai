@@ -4,7 +4,7 @@ use openbrowser_broker_core::capabilities::{
     resolve_selection_with_profile, validate_run_prompt, AtomicHarnessSwitchResult, Effort,
     HarnessCapability, ModelCapability, PermissionMode, ProfileCapability, ProviderCapability,
 };
-use openbrowser_broker_core::response_contract::compose_harness_prompt;
+use openbrowser_broker_core::response_contract::compose_harness_prompt_with_mention_block;
 use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1228,6 +1228,7 @@ impl HarnessRegistry {
         )
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn build_run_argv_with_profile(
         &self,
@@ -1240,8 +1241,34 @@ impl HarnessRegistry {
         continue_session: Option<&str>,
         several_agents: bool,
     ) -> Result<HarnessInvocation, String> {
+        self.build_run_argv_with_profile_and_mention_block(
+            harness_id,
+            profile_id,
+            model_id,
+            effort_id,
+            permission_mode,
+            prompt,
+            None,
+            continue_session,
+            several_agents,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_run_argv_with_profile_and_mention_block(
+        &self,
+        harness_id: &str,
+        profile_id: Option<&str>,
+        model_id: &str,
+        effort_id: &str,
+        permission_mode: &str,
+        prompt: &str,
+        mention_block: Option<&str>,
+        continue_session: Option<&str>,
+        several_agents: bool,
+    ) -> Result<HarnessInvocation, String> {
         validate_run_prompt(prompt)?;
-        let harness_prompt = compose_harness_prompt(prompt)?;
+        let harness_prompt = compose_harness_prompt_with_mention_block(prompt, mention_block)?;
         let resolved = self.resolve_with_profile(
             harness_id,
             profile_id,
@@ -1291,7 +1318,7 @@ impl HarnessRegistry {
         continue_session: Option<&str>,
     ) -> Result<HarnessInvocation, String> {
         validate_run_prompt(prompt)?;
-        let harness_prompt = compose_harness_prompt(prompt)?;
+        let harness_prompt = compose_harness_prompt_with_mention_block(prompt, None)?;
         let providers = BTreeMap::new();
         let resolved = openbrowser_broker_core::capabilities::resolve_selection_with_profile(
             std::slice::from_ref(capability),
@@ -1508,7 +1535,7 @@ mod tests {
         }
         let registry = HarnessRegistry::new(None, home.path().to_path_buf(), true);
         let raw = "Summarize the checkout failures.";
-        let expected = compose_harness_prompt(raw).unwrap();
+        let expected = compose_harness_prompt_with_mention_block(raw, None).unwrap();
         let cases = [
             ("codex", "gpt-5.6-luna", "high", "supervised"),
             ("claude-code", "opus", "xhigh", "auto-accept-edits"),

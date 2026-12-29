@@ -1,5 +1,6 @@
 pub mod capabilities;
 pub mod git_policy;
+pub mod mention_context;
 pub mod native_manifest;
 pub mod orchestrator;
 pub mod output;

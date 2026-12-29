@@ -30,6 +30,11 @@ use openbrowser_broker_core::capabilities::{
     atomic_switch_harness, atomic_switch_harness_with_profile, default_selection_for_harness,
     intersect_permission_mode, resolve_selection, Selection, MAX_RUN_PROMPT_BYTES,
 };
+use openbrowser_broker_core::mention_context::{
+    compose_mention_context_block, mention_context_summary, parse_mention_context,
+    pick_mention_nonce, redact_mention_context, scan_mention_tab_ids, MentionContextEntry,
+    MentionScope,
+};
 use openbrowser_broker_core::output::Format;
 use openbrowser_broker_core::protocol::{
     canonical_json, error_response, is_loopback_host, ok_response, sha256_hex, EVENT_PAGE_BYTES,
@@ -41,6 +46,7 @@ use openbrowser_broker_core::remote_policy::{
     authorize_remote_rpc, remote_proof, validate_remote_permission_mode, verify_remote_proof,
     RemoteAuthParams, REMOTE_PROTOCOL_VERSION,
 };
+use openbrowser_broker_core::response_contract::RESPONSE_FORMAT_CONTRACT_SEPARATOR;
 use openbrowser_broker_core::shell_env::{ShellEnvLoader, ShellEnvSnapshot};
 use openbrowser_broker_core::stream_parser::{
     bounded_json_text, json_char_bytes, json_string_bytes, normalise_subagent_status, tail_chars,
@@ -2204,6 +2210,8 @@ struct RunStartSpec {
     retry_of_run_id: Option<String>,
     /// The thread's "Several agents" switch, when the page sends it with the request.
     several_agents: Option<bool>,
+    /// Broker-validated page data for tabs mentioned with @tab:<id> in the prompt.
+    mention_context: Option<Value>,
 }
 
 /// The agents named in a request, or nothing for all of them. A wrong list must not mean all.
@@ -2221,6 +2229,36 @@ fn chosen_agents(payload: &Value) -> Result<Option<Vec<String>>, (String, String
         return Err(map_err(format!("unknown harness: {unknown}")));
     }
     Ok(Some(ids))
+}
+
+fn mention_context_block(entries: &mut [MentionContextEntry], prompt_ids: &[u64]) -> String {
+    let mut nonce = String::new();
+    for _ in 0..8 {
+        let candidate: String = new_id()
+            .chars()
+            .filter(|ch| ch.is_ascii_alphanumeric())
+            .collect();
+        if let Some(found) = pick_mention_nonce(entries, &[candidate.as_str()]) {
+            nonce.push_str(found);
+            break;
+        }
+    }
+    if nonce.is_empty() {
+        // Page data that cannot be isolated behind a fresh boundary is never shared.
+        for entry in entries.iter_mut() {
+            if entry.scope == MentionScope::InScope {
+                entry.title = None;
+                entry.url = None;
+                entry.text = None;
+                entry.truncated = false;
+            }
+        }
+        nonce = new_id()
+            .chars()
+            .filter(|ch| ch.is_ascii_alphanumeric())
+            .collect();
+    }
+    compose_mention_context_block(entries, prompt_ids, &nonce)
 }
 
 fn optional_bool(payload: &Value, key: &str) -> Result<Option<bool>, (String, String)> {
@@ -2464,6 +2502,10 @@ fn parse_delta_accept(current: &str, text: &str) -> (String, bool) {
     (accepted, accepted_chars < text_chars)
 }
 
+fn next_revision(previous: Option<i64>, now: i64) -> i64 {
+    now.max(previous.unwrap_or(0).saturating_add(1))
+}
+
 fn apply_tool_event(run: &mut Value, item: &Value, now: i64) -> Value {
     let mut entry = json!({
         "name": truncate_chars(
@@ -2500,6 +2542,8 @@ fn apply_tool_event(run: &mut Value, item: &Value, now: i64) -> Value {
     if let Some(cid) = call_id.as_deref() {
         for existing in tools.iter_mut() {
             if existing.get("call_id").and_then(Value::as_str) == Some(cid) {
+                let stamp = next_revision(existing.get("ts").and_then(Value::as_i64), now);
+                entry["ts"] = json!(stamp);
                 *existing = entry.clone();
                 replaced = true;
                 break;
@@ -2721,6 +2765,7 @@ fn merge_subagent(run: &mut Value, item: &Value, now: i64) -> Option<Value> {
         Value::Null
     };
     let permission_mode = run.get("permission_mode").cloned().unwrap_or(Value::Null);
+    let updated_at_ms = next_revision(existing.get("updated_at_ms").and_then(Value::as_i64), now);
     let mut entry = json!({
         "agent_id": agent_id,
         "name": name,
@@ -2733,7 +2778,7 @@ fn merge_subagent(run: &mut Value, item: &Value, now: i64) -> Option<Value> {
         "call_id": call_id,
         "permission_mode": permission_mode,
         "started_at_ms": started_at_ms,
-        "updated_at_ms": now,
+        "updated_at_ms": updated_at_ms,
         "finished_at_ms": finished_value,
     });
     if let Some(steps) = existing.get("steps").and_then(Value::as_array) {
@@ -2940,7 +2985,8 @@ fn append_subagent_step(run: &mut Value, item: &Value, now: i64) -> Option<Value
     if truncated {
         entry["steps_truncated"] = json!(true);
     }
-    entry["updated_at_ms"] = json!(now);
+    let updated_at_ms = next_revision(entry.get("updated_at_ms").and_then(Value::as_i64), now);
+    entry["updated_at_ms"] = json!(updated_at_ms);
     subagents[index] = entry;
     let mut guard = 0usize;
     while subagent_steps_json_bytes(&subagents) > MAX_RUN_SUBAGENT_STEPS_JSON_BYTES
@@ -2980,7 +3026,9 @@ fn finalize_subagents(run: &mut Value, final_status: &str) {
         if active {
             entry["status"] = json!(worker_status);
             entry["finished_at_ms"] = json!(now);
-            entry["updated_at_ms"] = json!(now);
+            let updated_at_ms =
+                next_revision(entry.get("updated_at_ms").and_then(Value::as_i64), now);
+            entry["updated_at_ms"] = json!(updated_at_ms);
         }
     }
 }
@@ -3147,7 +3195,8 @@ fn apply_parser_events(
             _ => {}
         }
     }
-    run["updated_at_ms"] = json!(now_ms());
+    let updated_at_ms = next_revision(run.get("updated_at_ms").and_then(Value::as_i64), now_ms());
+    run["updated_at_ms"] = json!(updated_at_ms);
     outgoing
 }
 
@@ -3184,9 +3233,10 @@ fn finalize_run_record(
         .and_then(Value::as_u64)
         .unwrap_or_else(|| assistant_text.chars().count() as u64);
     let finished = now_ms();
+    let updated_at_ms = next_revision(prior.get("updated_at_ms").and_then(Value::as_i64), finished);
     out["status"] = json!(status);
     out["finished_at_ms"] = json!(finished);
-    out["updated_at_ms"] = json!(finished);
+    out["updated_at_ms"] = json!(updated_at_ms);
     out["assistant_chars"] = json!(assistant_chars);
     out["assistant_sha256"] = if assistant_text.is_empty() {
         Value::Null
@@ -3275,11 +3325,20 @@ fn prompt_with_earlier_messages(
     messages: &[crate::state_stores::ThreadMessage],
     prompt: &str,
     skip_run_id: Option<&str>,
+    reserved_bytes: usize,
 ) -> String {
     let wrapper = "Earlier messages in this conversation:\n\n\n\nNew message from the user:\n";
+    let fixed_overhead = prompt
+        .len()
+        .saturating_add(wrapper.len())
+        .saturating_add(reserved_bytes);
+    if fixed_overhead >= MAX_RUN_PROMPT_BYTES {
+        return prompt.to_string();
+    }
     let room_bytes = MAX_RUN_PROMPT_BYTES
         .saturating_sub(prompt.len())
-        .saturating_sub(wrapper.len());
+        .saturating_sub(wrapper.len())
+        .saturating_sub(reserved_bytes);
     let mut lines: Vec<String> = Vec::new();
     let mut chars_used = 0usize;
     let mut bytes_used = 0usize;
@@ -3345,6 +3404,8 @@ fn spawn_thread_run(
     Box::pin(async move {
         let tid = spec.thread_id.clone();
         let prompt = spec.prompt.clone();
+        let prompt_ids = scan_mention_tab_ids(&prompt);
+        let parsed_mention_entries = parse_mention_context(spec.mention_context.as_ref())?;
         let worker_orchestrator = spec.orchestrator_id.clone();
         let worker_id = spec.worker_id.clone();
         if prompt.trim().is_empty() {
@@ -3374,6 +3435,7 @@ fn spawn_thread_run(
             account_data_dir,
             continue_session,
             several_agents,
+            mention_summary,
         ) = {
             let s = state.lock().await;
             if !s.threads.threads.contains_key(&tid) {
@@ -3461,6 +3523,29 @@ fn spawn_thread_run(
                     continue_session = None;
                 }
             }
+            let mut mention_entries = parsed_mention_entries.clone();
+            redact_mention_context(&mut mention_entries, &s.redactor);
+            let mention_block = if mention_entries.is_empty() && prompt_ids.is_empty() {
+                None
+            } else {
+                Some(mention_context_block(&mut mention_entries, &prompt_ids))
+            };
+            let mention_summary = if mention_entries.is_empty() {
+                Value::Null
+            } else {
+                mention_context_summary(&mention_entries)
+            };
+            let mention_reserved = mention_block.as_ref().map_or(0, |block| {
+                block.len() + 2 * RESPONSE_FORMAT_CONTRACT_SEPARATOR.len()
+            });
+            if prompt.len().saturating_add(mention_reserved) > MAX_RUN_PROMPT_BYTES {
+                return Err((
+                    "invalid_request".into(),
+                    format!(
+                        "prompt and mention context exceed the {MAX_RUN_PROMPT_BYTES}-byte run budget"
+                    ),
+                ));
+            }
             let mut turn_prompt = if continue_session.is_some() || side {
                 prompt.clone()
             } else {
@@ -3475,21 +3560,30 @@ fn spawn_thread_run(
                 } else {
                     None
                 };
-                prompt_with_earlier_messages(messages, &prompt, skip)
+                prompt_with_earlier_messages(messages, &prompt, skip, mention_reserved)
             };
             if several_agents && continue_session.is_none() {
                 turn_prompt.push_str("\n\n");
                 turn_prompt.push_str(SEVERAL_AGENTS_INSTRUCTION);
             }
+            if turn_prompt.len().saturating_add(mention_reserved) > MAX_RUN_PROMPT_BYTES {
+                return Err((
+                    "invalid_request".into(),
+                    format!(
+                        "prompt and mention context exceed the {MAX_RUN_PROMPT_BYTES}-byte run budget"
+                    ),
+                ));
+            }
             let invocation = s
                 .registry
-                .build_run_argv_with_profile(
+                .build_run_argv_with_profile_and_mention_block(
                     &sel.harness_id,
                     sel.profile_id.as_deref(),
                     &sel.model_id,
                     &sel.effort_id,
                     &sel.permission_mode,
                     &turn_prompt,
+                    mention_block.as_deref(),
                     continue_session.as_deref(),
                     several_agents,
                 )
@@ -3507,6 +3601,7 @@ fn spawn_thread_run(
                 s.config.data_dir.clone(),
                 continue_session,
                 several_agents,
+                mention_summary,
             )
         };
 
@@ -3676,6 +3771,7 @@ fn spawn_thread_run(
                 obj.insert("session_retry".into(), json!(retry));
                 obj.insert("retry_of_run_id".into(), json!(retry_of_run_id));
                 obj.insert("several_agents".into(), json!(several_agents));
+                obj.insert("mention_context".into(), mention_summary);
             }
             s.domain.runs.insert(run_id.clone(), run_rec.clone());
             let forgotten = forget_old_runs(&mut s.domain.runs);
@@ -4055,6 +4151,7 @@ fn spawn_thread_run(
                                 several_agents: prior
                                     .get("several_agents")
                                     .and_then(Value::as_bool),
+                                mention_context: None,
                             });
                         }
                         s.domain.runs.insert(r2.clone(), final_rec.clone());
@@ -4196,6 +4293,7 @@ fn spawn_thread_run(
                                 provenance: None,
                                 retry_of_run_id: None,
                                 several_agents: None,
+                                mention_context: None,
                             },
                         )
                         .await;
@@ -4999,6 +5097,7 @@ async fn start_orchestrator(
                 provenance: None,
                 retry_of_run_id: None,
                 several_agents: None,
+                mention_context: None,
             },
         )
         .await;
@@ -6590,6 +6689,7 @@ async fn dispatch_rpc(
                     provenance: None,
                     retry_of_run_id: None,
                     several_agents: None,
+                    mention_context: None,
                 },
             )
             .await?;
@@ -6662,6 +6762,7 @@ async fn dispatch_rpc(
                     provenance: None,
                     retry_of_run_id: None,
                     several_agents: None,
+                    mention_context: payload.get("mention_context").cloned(),
                 },
             )
             .await
@@ -6688,6 +6789,7 @@ async fn dispatch_rpc(
                     provenance: payload.get("provenance").cloned(),
                     retry_of_run_id: None,
                     several_agents: optional_bool(&payload, "several_agents")?,
+                    mention_context: payload.get("mention_context").cloned(),
                 },
             )
             .await
@@ -9210,6 +9312,54 @@ mod subagent_step_tests {
             entry["summary"],
             "Done. Sent the result to the coordinator."
         );
+    }
+
+    #[test]
+    fn same_millisecond_worker_updates_get_distinct_revisions() {
+        let mut run = run_with_worker();
+        merge_subagent(
+            &mut run,
+            &json!({
+                "agent_id": "agent-1",
+                "action": "spawn_agent",
+                "status": "working",
+                "summary": "Writing regression tests",
+            }),
+            500,
+        )
+        .unwrap();
+        let earlier = run["subagents"][0].clone();
+        let latest = merge_subagent(
+            &mut run,
+            &json!({
+                "agent_id": "agent-1",
+                "action": "wait",
+                "status": "working",
+                "summary": "Running promo regression tests",
+            }),
+            500,
+        )
+        .unwrap();
+        assert_eq!(earlier["updated_at_ms"], json!(500));
+        assert_eq!(latest["updated_at_ms"], json!(501));
+        assert_eq!(
+            run["subagents"][0]["summary"],
+            "Running promo regression tests"
+        );
+        let step = append_subagent_step(
+            &mut run,
+            &json!({
+                "agent_id": "agent-1",
+                "step_type": "status",
+                "status": "working",
+                "text": "Running promo regression tests",
+                "tool_calls": [],
+            }),
+            501,
+        )
+        .unwrap();
+        assert_eq!(step["updated_at_ms"], json!(502));
+        assert_eq!(run["subagents"][0]["updated_at_ms"], json!(502));
     }
 
     #[test]
