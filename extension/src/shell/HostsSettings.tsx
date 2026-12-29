@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { BrokerClient } from "../lib/protocol";
 import { userErrorMessage } from "../lib/protocol";
-import { Badge, Button, Input, Select } from "../components/ui";
+import { Badge, Button, Input, LoadingState, Select } from "../components/ui";
 import {
   activeDevicesForHost,
   emptyRemoteHostsList,
@@ -594,6 +594,11 @@ export function HostsSettings({
               ))}
             </Select>
           </label>
+          {busy === "prefs" ? (
+            <LoadingState className="hosts-prefs-loading" data-testid="remote-prefs-saving">
+              Saving remote host settings...
+            </LoadingState>
+          ) : null}
         </div>
       ) : null}
 
@@ -709,9 +714,7 @@ export function HostsSettings({
       ) : null}
 
       {loading && !loaded ? (
-        <div className="hosts-state" role="status" data-testid="remote-hosts-loading">
-          Loading remote hosts...
-        </div>
+        <LoadingState className="hosts-state" data-testid="remote-hosts-loading">Loading remote hosts...</LoadingState>
       ) : null}
 
       {loadError && !loaded ? (
@@ -737,7 +740,10 @@ export function HostsSettings({
           ))}
 
           <div className="hosts-section">
-            <h3 className="hosts-section-title">Paired hosts ({list.hosts.length})</h3>
+            <h3 className="hosts-section-title">
+              Paired hosts ({list.hosts.length})
+              {loading ? <span className="spinner" role="status" aria-label="Refreshing remote hosts" /> : null}
+            </h3>
             {list.hosts.length === 0 ? (
               <div className="hosts-empty" data-testid="remote-hosts-empty">
                 No remote hosts yet. {optIn ? "Start pairing to add one." : "Remote pairings are disabled until opt-in is enabled."}

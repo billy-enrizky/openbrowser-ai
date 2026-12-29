@@ -394,12 +394,29 @@ kbd {
 }
 
 .spinner {
+  display: inline-block;
+  flex: none;
   width: 14px;
   height: 14px;
   border: 2px solid currentColor;
   border-right-color: transparent;
   border-radius: 50%;
   animation: spin 700ms linear infinite;
+}
+
+.loading-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.artifact-preview-content.loading-state {
+  min-height: 120px;
+}
+
+.resource-state.loading-state {
+  justify-content: flex-start;
 }
 
 @keyframes spin {
@@ -485,6 +502,13 @@ kbd {
   display: grid;
   gap: var(--space-3);
   padding: var(--space-1) 0;
+}
+
+.skeleton-head {
+  display: flex;
+  align-items: center;
+  min-height: 14px;
+  color: var(--muted);
 }
 
 .skeleton-line {
@@ -4606,6 +4630,14 @@ body {
   overflow-wrap: anywhere;
 }
 
+.thread-list-skeleton-head {
+  display: flex;
+  align-items: center;
+  min-height: 14px;
+  padding: 0 2px;
+  color: var(--muted);
+}
+
 .thread-list-skeleton {
   display: grid;
   gap: 2px;
@@ -5981,6 +6013,11 @@ body {
 .settings-snapshots-pane button:not(.button):disabled {
   opacity: 0.48;
   cursor: not-allowed;
+}
+
+.settings-snapshots-pane button:not(.button) .spinner {
+  margin-right: 6px;
+  vertical-align: -2px;
 }
 
 .parity-notes-pane {
@@ -9466,7 +9503,7 @@ body {
   }
 }
 
-/* Thread-scoped browser awareness: live tabs and explicitly attributed activity. */
+/* Thread-scoped browser awareness: explicitly attributed activity. */
 .thread-tab-activity {
   display: grid;
   gap: 8px;
@@ -9575,7 +9612,6 @@ body {
   color: var(--danger);
 }
 
-.thread-live-tabs,
 .thread-tab-activity-list {
   display: grid;
   gap: 4px;
@@ -9584,69 +9620,6 @@ body {
   list-style: none;
 }
 
-.thread-live-tabs {
-  max-height: 224px;
-  overflow-y: auto;
-  scrollbar-gutter: stable;
-}
-
-.thread-live-tab {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px 8px;
-  min-width: 0;
-  padding: 6px 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-control);
-  background: var(--surface);
-}
-
-.thread-live-tab[data-active="true"] {
-  border-color: color-mix(in srgb, var(--accent) 34%, var(--border));
-  background: color-mix(in srgb, var(--accent) 5%, var(--surface));
-}
-
-.thread-live-tab-dot {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--border-strong);
-}
-
-.thread-live-tab-dot-active {
-  background: var(--accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
-}
-
-.thread-live-tab-copy {
-  display: grid;
-  flex: 1 1 130px;
-  gap: 1px;
-  min-width: 0;
-}
-
-.thread-live-tab-copy strong,
-.thread-live-tab-copy span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.thread-live-tab-copy strong {
-  color: var(--text);
-  font-size: 11.5px;
-  font-weight: 600;
-}
-
-.thread-live-tab-copy span {
-  color: var(--muted);
-  font-size: 10px;
-}
-
-.thread-live-tab-meta,
 .thread-tab-activity-meta {
   display: flex;
   align-items: center;
@@ -9662,54 +9635,6 @@ body {
   font-size: 10px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-}
-
-.thread-tab-chip {
-  display: inline-flex;
-  align-items: center;
-  min-height: 20px;
-  padding: 1px 7px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-pill);
-  background: transparent;
-  color: var(--muted);
-  font-size: 10px;
-  line-height: 1.35;
-  white-space: nowrap;
-}
-
-.thread-tab-chip-scope {
-  border-color: color-mix(in srgb, var(--accent) 34%, var(--border));
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
-  color: color-mix(in srgb, var(--accent) 72%, var(--text));
-}
-
-.thread-tab-chip-new {
-  border-color: color-mix(in srgb, var(--rich-info) 42%, var(--border));
-  background: color-mix(in srgb, var(--rich-info) 10%, transparent);
-  color: color-mix(in srgb, var(--rich-info) 72%, var(--text));
-}
-
-.thread-tab-chip-agent {
-  border-color: color-mix(in srgb, var(--accent) 36%, var(--border));
-  background: color-mix(in srgb, var(--accent) 9%, transparent);
-  color: var(--text);
-}
-
-.thread-tab-chip-user {
-  border-color: var(--border);
-  background: var(--raised);
-  color: var(--muted);
-}
-
-.thread-tab-chip-created {
-  font-weight: 650;
-}
-
-.thread-tab-chip-count {
-  background: var(--raised);
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
 }
 
 .thread-tab-more {
@@ -9881,11 +9806,6 @@ body {
 @media (max-width: 600px) {
   .thread-tab-activity {
     padding: 9px 10px;
-  }
-
-  .thread-live-tab-meta {
-    flex-basis: 100%;
-    padding-left: 15px;
   }
 
   .thread-tab-activity-item {

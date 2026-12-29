@@ -48,7 +48,7 @@ export function AgentsStep({ setup }: { setup: UseSetupResult }) {
     const percent = total > 0 ? Math.round((done / total) * 100) : 0;
     return (
       <>
-        <h1>Installing {current?.name ?? currentId}</h1>
+        <h1 className="setup-progress-heading"><span className="spinner" aria-hidden="true" />Installing {current?.name ?? currentId}</h1>
         <div className="setup-bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
           <i style={{ width: `${percent}%` }} />
         </div>

@@ -371,6 +371,22 @@ describe("RightInspector approvals panel states", () => {
     expect(document.querySelector("[data-testid=approval-error]")).toBeNull();
     expect(document.querySelector("[data-testid=approval-pending-req-pending]")).not.toBeNull();
   });
+
+  it("keeps Refresh enabled when approvals mounts while the broker is disconnected", async () => {
+    const broker = makeBroker(async (method) => {
+      if (method === "approval.list") throw new Error("Broker is not connected.");
+      return {};
+    }, "reconnecting");
+    renderApprovals(broker);
+    await settle();
+    const refresh = document.querySelector<HTMLButtonElement>("[data-testid=approvals-refresh]");
+    expect(refresh?.disabled).toBe(false);
+    await act(async () => {
+      refresh?.click();
+    });
+    await settle();
+    expect(document.querySelector("[data-testid=approval-error]")?.textContent ?? "").toContain("Broker is not connected.");
+  });
 });
 
 describe("RightInspector side chat panel states", () => {

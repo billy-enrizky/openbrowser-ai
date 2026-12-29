@@ -50,7 +50,7 @@ describe("TabActivityPanel", () => {
     });
   }
 
-  it("renders live tabs with scope, active, alias, and truthful agent-or-user last activity", async () => {
+  it("renders thread activity without dumping the open tab inventory", async () => {
     const tabs = [
       tab(11, { title: "Native docs", alias: "Docs", active: true, in_scope: true, scope_grant: { tab_id: 11, window_id: 1, origin: "https://example.com", document_id: "d", url: "https://example.com/tab-11?token=secret-11" } }),
       tab(12, { title: "Public page", in_scope: false }),
@@ -62,32 +62,29 @@ describe("TabActivityPanel", () => {
     render({ tabs, actions, threadId: "thread-1", activeRunId: null, onOpenBrowser: vi.fn() });
     await act(async () => undefined);
 
-    expect(container.querySelector("[data-testid=thread-tab-summary]")?.textContent).toBe("2 live / 1 in scope / 2 activities");
+    expect(container.querySelector("[data-testid=thread-tab-summary]")?.textContent).toBe("2 activities");
     expect(container.querySelector("[data-testid=thread-tab-digest]")?.textContent).toContain("across 2 tabs");
     expect(container.querySelector("[data-testid=thread-tab-stat-agent]")?.textContent).toBe("Agent 1");
     expect(container.querySelector("[data-testid=thread-tab-stat-user]")?.textContent).toBe("You 1");
-    const first = container.querySelector("[data-testid=thread-live-tab-11]");
-    expect(first?.getAttribute("data-active")).toBe("true");
-    expect(first?.getAttribute("data-in-scope")).toBe("true");
-    expect(first?.textContent).toContain("Docs");
-    expect(first?.textContent).toContain("Native docs");
-    expect(first?.textContent).toContain("Window 1");
-    expect(first?.textContent).toContain("Active");
-    expect(first?.textContent).toContain("In scope");
-    expect(first?.querySelector("[data-testid=thread-live-tab-last-11]")?.textContent).toContain("Agent: Focused tab");
-
-    const second = container.querySelector("[data-testid=thread-live-tab-12]");
-    expect(second?.textContent).toContain("Out of scope");
-    expect(second?.querySelector("[data-testid=thread-live-tab-last-12]")?.textContent).toContain("You: Read tab metadata");
 
     const rows = Array.from(container.querySelectorAll("[data-testid=thread-tab-activity-item]"));
     expect(rows.map((row) => row.getAttribute("data-actor"))).toEqual(["user", "agent"]);
+    expect(rows[1]?.textContent).toContain("Focused tab");
+    expect(rows[1]?.textContent).toContain("Docs");
+    expect(rows[1]?.textContent).toContain("In scope");
+    expect(rows[0]?.textContent).toContain("Read tab metadata");
+    expect(rows[0]?.textContent).toContain("Out of scope");
+
+    expect(container.querySelector("[data-testid=thread-live-tabs]")).toBeNull();
+    expect(container.querySelectorAll(".thread-live-tab")).toHaveLength(0);
+    expect(container.textContent).not.toContain("live /");
+    expect(container.textContent).not.toContain("Show all 2 tabs");
     expect(container.textContent).not.toContain("secret");
     expect(container.textContent).not.toContain("/tab-11");
     expect(container.textContent).not.toContain("#private");
   });
 
-  it("summarizes activity totals, marks agent-created tabs, and counts per-tab actions", async () => {
+  it("summarizes activity totals and counts agent-created and failed tab actions", async () => {
     const tabs = [
       tab(11, { in_scope: true }),
       tab(12, { title: "Agent research", in_scope: true }),
@@ -104,7 +101,7 @@ describe("TabActivityPanel", () => {
     render({ tabs, actions, threadId: "thread-1", activeRunId: "run-1", runActive: true });
     await act(async () => undefined);
 
-    expect(container.querySelector("[data-testid=thread-tab-summary]")?.textContent).toBe("2 live / 2 in scope / 6 activities");
+    expect(container.querySelector("[data-testid=thread-tab-summary]")?.textContent).toBe("6 activities");
     const digest = container.querySelector("[data-testid=thread-tab-digest]");
     expect(digest?.textContent).toContain("across 4 tabs");
     expect(container.querySelector("[data-testid=thread-tab-stat-agent]")?.textContent).toBe("Agent 5");
@@ -113,13 +110,6 @@ describe("TabActivityPanel", () => {
     expect(container.querySelector("[data-testid=thread-tab-stat-closed]")?.textContent).toBe("1 closed");
     expect(container.querySelector("[data-testid=thread-tab-stat-blocked]")?.textContent).toBe("1 blocked");
     expect(container.querySelector("[data-testid=thread-tab-stat-failed]")?.textContent).toBe("1 failed");
-
-    const created = container.querySelector("[data-testid=thread-live-tab-12]");
-    expect(created?.getAttribute("data-created-by")).toBe("agent");
-    expect(container.querySelector("[data-testid=thread-live-tab-created-12]")?.textContent).toBe("Agent opened");
-    expect(container.querySelector("[data-testid=thread-live-tab-11]")?.getAttribute("data-created-by")).toBe("none");
-    expect(container.querySelector("[data-testid=thread-live-tab-actions-11]")?.textContent).toBe("2 actions");
-    expect(container.querySelector("[data-testid=thread-live-tab-actions-11]")?.getAttribute("title")).toBe("1 agent action, 1 user action");
     expect(container.textContent).not.toContain("secret");
   });
 
@@ -172,43 +162,32 @@ describe("TabActivityPanel", () => {
     expect(row?.textContent).not.toContain("secret");
   });
 
-  it("marks tabs that appear after the thread baseline and expands long tab lists", async () => {
-    const initialTabs = Array.from({ length: 9 }, (_, index) => tab(20 + index));
-    render({ tabs: initialTabs, actions: [], threadId: "thread-1", activeRunId: null });
+  it("renders nothing for open tabs when the thread has no browser activity", async () => {
+    const openTabs = Array.from({ length: 19 }, (_, index) => tab(100 + index));
+    render({ tabs: openTabs, actions: [], threadId: "thread-1", activeRunId: null, onOpenBrowser: vi.fn() });
     await act(async () => undefined);
-    expect(container.querySelectorAll(".thread-live-tab")).toHaveLength(8);
-    expect(container.querySelector("[data-testid=thread-live-tabs-show-all]")?.textContent).toContain("Show all 9 tabs");
-    await act(async () => {
-      (container.querySelector("[data-testid=thread-live-tabs-show-all]") as HTMLButtonElement).click();
-    });
-    expect(container.querySelectorAll(".thread-live-tab")).toHaveLength(9);
-
-    render({ tabs: [...initialTabs, tab(30)], actions: [], threadId: "thread-1", activeRunId: null });
-    await act(async () => undefined);
-    const added = container.querySelector("[data-testid=thread-live-tab-30]");
-    expect(added?.getAttribute("data-new")).toBe("true");
-    expect(added?.textContent).toContain("New");
+    expect(container.querySelector("[data-testid=thread-tab-activity]")).toBeNull();
+    expect(container.textContent).toBe("");
   });
 
-  it("rebases new-tab markers when the active thread changes", async () => {
-    const initial = [tab(11), tab(12)];
-    render({ tabs: initial, actions: [], threadId: "thread-1", activeRunId: null });
-    await act(async () => undefined);
-    expect(container.querySelector("[data-testid=thread-live-tab-12]")?.getAttribute("data-new")).toBe("false");
-
-    render({ tabs: [...initial, tab(13)], actions: [], threadId: "thread-2", activeRunId: null });
-    await act(async () => undefined);
-    expect(container.querySelector("[data-testid=thread-live-tab-13]")?.getAttribute("data-new")).toBe("false");
-
-    render({ tabs: [...initial, tab(13), tab(14)], actions: [], threadId: "thread-2", activeRunId: null });
-    await act(async () => undefined);
-    expect(container.querySelector("[data-testid=thread-live-tab-14]")?.getAttribute("data-new")).toBe("true");
-  });
-
-  it("calls the browser inspector opener and hides when there is nothing to show", async () => {
+  it("expands long activity lists and calls the browser inspector opener", async () => {
     const open = vi.fn();
-    render({ tabs: [tab(11)], actions: [], threadId: "thread-1", activeRunId: null, onOpenBrowser: open });
+    const actions = Array.from({ length: 8 }, (_, index) => ({
+      action: "read",
+      tab_id: 11,
+      requested_by: "agent",
+      thread_id: "thread-1",
+      at: `2026-12-27T10:00:0${index}Z`,
+    }));
+    render({ tabs: [tab(11, { in_scope: true })], actions, threadId: "thread-1", activeRunId: null, onOpenBrowser: open });
     await act(async () => undefined);
+    expect(container.querySelectorAll("[data-testid=thread-tab-activity-item]")).toHaveLength(6);
+    const showAll = container.querySelector("[data-testid=thread-tab-activity-show-all]") as HTMLButtonElement;
+    expect(showAll.textContent).toContain("Show all 8 activities");
+    await act(async () => {
+      showAll.click();
+    });
+    expect(container.querySelectorAll("[data-testid=thread-tab-activity-item]")).toHaveLength(8);
     await act(async () => {
       (container.querySelector("[data-testid=thread-open-browser]") as HTMLButtonElement).click();
     });

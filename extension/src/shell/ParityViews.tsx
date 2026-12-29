@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import type { BrokerClient } from "../lib/protocol";
 import { userErrorMessage } from "../lib/protocol";
+import { LoadingState } from "../components/ui";
 import { OrchestratorPanel } from "./OrchestratorPanel";
 
 type ParityTab = "orchestrator" | "notes" | "ports";
@@ -260,9 +261,7 @@ export function ParityWorkbenchPanel({ broker }: { broker: BrokerClient }) {
         </div>
       )}
       {loading && (
-        <div role="status" data-testid="parity-loading" style={{ fontSize: 12, opacity: 0.75 }}>
-          Loading workbench data...
-        </div>
+        <LoadingState data-testid="parity-loading" style={{ fontSize: 12, opacity: 0.75 }}>Loading workbench data...</LoadingState>
       )}
 
       {tab === "orchestrator" && (

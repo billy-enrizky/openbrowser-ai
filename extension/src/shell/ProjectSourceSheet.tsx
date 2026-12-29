@@ -381,7 +381,7 @@ export function ProjectSourceSheet({
                     whiteSpace: "nowrap",
                   }}
                 >
-                  <FolderOpen size={14} />
+                  {picking ? <span className="spinner" aria-hidden="true" /> : <FolderOpen size={14} />}
                   {picking ? "Opening..." : "Select folder"}
                 </button>
               )}
@@ -401,7 +401,8 @@ export function ProjectSourceSheet({
             />
             {error && <div role="alert" style={{ color: "#ef4444", fontSize: 12 }}>{error}</div>}
             {!error && validating && (
-              <div style={{ fontSize: 12, opacity: 0.72 }} data-testid="project-source-validating">
+              <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, opacity: 0.72 }} data-testid="project-source-validating">
+                <span className="spinner" aria-hidden="true" />
                 Checking path...
               </div>
             )}
@@ -425,6 +426,7 @@ export function ProjectSourceSheet({
                 onClick={() => void commitSource()}
                 data-testid="project-source-commit"
               >
+                {busy ? <span className="spinner" aria-hidden="true" /> : null}
                 {busy
                   ? selected === "new_project"
                     ? "Creating..."

@@ -12,6 +12,7 @@ import {
 } from "../lib/keybindings";
 import { isWasmCoreReady } from "../lib/wasm-core";
 import type { ViewId } from "./ActivityRail";
+import { LoadingState } from "../components/ui";
 import { McpSettingsPane } from "./McpSettingsPane";
 import { HostsSettings } from "./HostsSettings";
 import { ProviderAccountsPane, UsageSettingsPane } from "./SettingsPanes";
@@ -579,7 +580,7 @@ export function SettingsModal({
               <h2 style={{ margin: 0, fontSize: 15 }}>
                 {SECTIONS.find((s) => s.id === section)?.label ?? "Settings"}
               </h2>
-              {loading && <span role="status" style={{ fontSize: 12, opacity: 0.7 }}>Loading broker settings...</span>}
+              {loading && <LoadingState style={{ fontSize: 12, opacity: 0.7 }}>Loading broker settings...</LoadingState>}
             </div>
             <button
               type="button"
@@ -968,6 +969,7 @@ export function SettingsModal({
                     disabled={!snapshotsEnabled || !snapshotProjectId || snapshotBusy === "create"}
                     onClick={() => void createSettingsSnapshot()}
                   >
+                    {snapshotBusy === "create" ? <span className="spinner" aria-hidden="true" /> : null}
                     Create snapshot
                   </button>
                 </div>
@@ -1002,6 +1004,7 @@ export function SettingsModal({
                                   disabled={!snapshotsEnabled || restoreBusy}
                                   onClick={() => void restoreSettingsSnapshot(String(snap.snapshot_id))}
                                 >
+                                  {restoreBusy ? <span className="spinner" aria-hidden="true" /> : null}
                                   Confirm restore
                                 </button>
                                 <button type="button" onClick={() => setRestoreSnapshotConfirmId(null)}>
@@ -1029,6 +1032,7 @@ export function SettingsModal({
                                   disabled={deleteBusy}
                                   onClick={() => void deleteSettingsSnapshot(String(snap.snapshot_id))}
                                 >
+                                  {deleteBusy ? <span className="spinner" aria-hidden="true" /> : null}
                                   Confirm delete
                                 </button>
                                 <button type="button" onClick={() => setDeleteSnapshotConfirmId(null)}>

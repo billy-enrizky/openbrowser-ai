@@ -528,4 +528,60 @@ describe("the example, the tour and settings", () => {
     expect(container.querySelector("[data-testid=tour]")).not.toBeNull();
     expect(container.querySelector("[role=dialog] h2")?.textContent?.trim()).toBe("Write what you want");
   });
+
+  it("keeps one modal overlay at a time and blocks shell shortcuts behind a modal", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    Element.prototype.scrollIntoView = vi.fn();
+    useWorkspaceStore.setState({ capabilities: null, selection: null });
+    window.history.replaceState(null, "", "/?view=threads&thread=thread-1");
+    const store: Record<string, unknown> = {
+      "openbrowser.setup": { started: true, later: false, finished: true, tourSeen: true },
+    };
+    installChrome(store);
+    const broker = makeBroker("connected");
+    installBaseHandlers(broker);
+    const thread = readyThread(FIRST_PROJECT.path);
+    broker.handlers.set("thread.list", () => ({ threads: [thread] }));
+
+    await mountShell(broker);
+    expect(setupPage()).toBeNull();
+
+    await act(async () => {
+      (container.querySelector("[data-testid=topbar-settings-modal]") as HTMLButtonElement).click();
+    });
+    await settle();
+    expect(container.querySelector("[data-testid=settings-modal]")).not.toBeNull();
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true }));
+    });
+    await settle();
+    expect(document.querySelector(".command-dialog")).toBeNull();
+    expect(container.querySelector("[data-testid=settings-modal]")).not.toBeNull();
+
+    const threadCreates = () => broker.request.mock.calls.filter((call) => call[0] === "thread.create").length;
+    const before = threadCreates();
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "N", ctrlKey: true, shiftKey: true, bubbles: true }));
+    });
+    await settle();
+    expect(threadCreates()).toBe(before);
+
+    await act(async () => {
+      (container.querySelector("[data-testid=settings-modal-close]") as HTMLButtonElement).click();
+    });
+    await settle();
+    expect(container.querySelector("[data-testid=settings-modal]")).toBeNull();
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true }));
+    });
+    await settle();
+    expect(document.querySelector(".command-dialog")).not.toBeNull();
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true }));
+    });
+    await settle();
+    expect(document.querySelector(".command-dialog")).toBeNull();
+  });
 });

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Button } from "../components/ui";
+import { Button, LoadingState } from "../components/ui";
 import type { BrokerClient } from "../lib/protocol";
 import { userErrorMessage } from "../lib/protocol";
 
@@ -452,9 +452,7 @@ export function NotesView({
       </header>
 
       {loading ? (
-        <div className="notes-state" role="status" aria-live="polite">
-          Loading notes and snapshots...
-        </div>
+        <LoadingState className="notes-state">Loading notes and snapshots...</LoadingState>
       ) : loadError ? (
         <div className="notes-state notes-state-error" role="alert" data-testid="notes-error">
           <span>{loadError}</span>
@@ -500,6 +498,7 @@ export function NotesView({
                 variant="primary"
                 size="sm"
                 data-testid="notes-save"
+                loading={busyAction === "note-create"}
                 disabled={!projectId || busyAction === "note-create"}
                 onClick={() => void createNote()}
               >
@@ -562,6 +561,7 @@ export function NotesView({
                               variant="primary"
                               size="sm"
                               data-testid={`note-edit-save-${note.note_id}`}
+                              loading={busyAction === `note-edit:${note.note_id}`}
                               disabled={busyAction === `note-edit:${note.note_id}`}
                               onClick={() => void saveEditedNote(note)}
                             >
@@ -602,6 +602,7 @@ export function NotesView({
                                     variant="danger"
                                     size="sm"
                                     data-testid={`note-delete-confirm-${note.note_id}`}
+                                    loading={deleting}
                                     disabled={deleting}
                                     onClick={() => void deleteNote(note)}
                                   >
@@ -694,6 +695,7 @@ export function NotesView({
                 variant="secondary"
                 size="sm"
                 data-testid="snapshot-create"
+                loading={busyAction === "snapshot-create"}
                 disabled={!snapshotsEnabled || !projectId || busyAction === "snapshot-create"}
                 title={!snapshotsEnabled ? "Enable snapshots in Settings to create one" : undefined}
                 onClick={() => void createSnapshot()}
@@ -737,6 +739,7 @@ export function NotesView({
                                 variant="primary"
                                 size="sm"
                                 data-testid={`notes-snapshot-restore-confirm-${snapshot.snapshot_id}`}
+                                loading={restoring}
                                 disabled={restoring}
                                 onClick={() => void restoreSnapshot(snapshot)}
                               >
@@ -775,6 +778,7 @@ export function NotesView({
                                 variant="danger"
                                 size="sm"
                                 data-testid={`notes-snapshot-delete-confirm-${snapshot.snapshot_id}`}
+                                loading={deleting}
                                 disabled={deleting}
                                 onClick={() => void deleteSnapshot(snapshot)}
                               >

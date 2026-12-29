@@ -3,6 +3,7 @@ import { GitBranch, Laptop, RefreshCw, Terminal, ChevronDown } from "lucide-reac
 import { toast } from "sonner";
 import type { BrokerClient, BrokerStatus } from "../lib/protocol";
 import { userErrorMessage } from "../lib/protocol";
+import { LoadingState } from "../components/ui";
 
 export interface ShellEnvInfo {
   platform: string;
@@ -217,7 +218,7 @@ export function EnvironmentPopover({
           }}
         >
           {(brokerStatus === "connecting" || brokerStatus === "reconnecting" || connecting) && !info && (
-            <div role="status" style={{ opacity: 0.8 }}>Connecting to local runtime...</div>
+            <LoadingState>Connecting to local runtime...</LoadingState>
           )}
           {brokerStatus === "disconnected" && !connecting && !info && (
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
@@ -241,7 +242,7 @@ export function EnvironmentPopover({
             </div>
           )}
           {brokerStatus === "connected" && (loading || (!info && !error)) && (
-            <div role="status">Loading environment...</div>
+            <LoadingState>Loading environment...</LoadingState>
           )}
           {error && <div role="alert">{error}</div>}
           {info && (
@@ -270,7 +271,7 @@ export function EnvironmentPopover({
                       onClick={() => void reloadShellEnv()}
                       style={{ display: "inline-flex", alignItems: "center", gap: 4, padding: "2px 6px", borderRadius: 4, border: "1px solid var(--border)", background: "transparent", color: "inherit", fontSize: 11, cursor: "pointer" }}
                     >
-                      <RefreshCw size={11} /> {refreshingEnv ? "Reloading..." : "Reload"}
+                      <RefreshCw size={11} className={refreshingEnv ? "spin" : ""} /> {refreshingEnv ? "Reloading..." : "Reload"}
                     </button>
                   </div>
                   <div style={{ opacity: 0.75 }}>
@@ -300,6 +301,7 @@ export function EnvironmentPopover({
                           onClick={() => void openEditor(editor)}
                           style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "6px 8px", borderRadius: 6, border: "1px solid var(--border)", background: "transparent", color: "inherit", cursor: "pointer" }}
                         >
+                          {openingEditor === editor ? <span className="spinner" aria-hidden="true" /> : null}
                           {openingEditor === editor ? "Opening..." : editor}
                         </button>
                       ))}
