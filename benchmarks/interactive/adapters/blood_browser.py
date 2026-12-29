@@ -1,4 +1,4 @@
-"""blood-browser 0.1.12 arm for the interactive benchmark.
+"""blood-browser 0.1.10 arm for the interactive benchmark.
 
 Cold lanes run one ``blood-browser run FILE.js`` saved script per task. Warm
 lanes keep one ``blood-browser mcp`` stdio session open and drive the same
@@ -19,8 +19,8 @@ from ..fixtures.server import BENCH_PASSWORD, BENCH_USER
 from .base import ArmResult, RunContext, run_process, terminate_matching
 from .mcp_stdio import McpError, StdioMcpClient
 
-VERSION = "0.1.12"
-DEFAULT_BINARY = Path.home() / ".cache" / "openbrowser-interactive-bench" / "blood-browser-0.1.12" / "blood-browser"
+VERSION = "0.1.10"
+DEFAULT_BINARY = Path.home() / ".cache" / "openbrowser-interactive-bench" / "blood-browser-0.1.10" / "blood-browser"
 BINARY = os.environ.get("BLOOD_BROWSER_BIN", str(DEFAULT_BINARY))
 KEYCHAIN_STATUS = KEYCHAIN_NOT_APPLICABLE_NON_CHROMIUM["blood-browser"]
 SECRET_NAME = "OPENBROWSER_BENCH_PASSWORD"

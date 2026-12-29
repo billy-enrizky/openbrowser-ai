@@ -1,4 +1,4 @@
-name: Cohort nine-arm candidate run
+name: Cohort 0.1.263 run
 
 on:
   push:
@@ -13,14 +13,14 @@ env:
 
 jobs:
   gates:
-    name: Native gates 1-2 (candidate)
+    name: Native gates 1-2 (0.1.263)
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Provision pinned nine-arm toolchain
+      - name: Provision pinned seven-arm toolchain
         run: bash .github/scripts/provision-cohort-0262.sh all_stages
       - name: Gate 1 IR goldens
         run: |
@@ -66,7 +66,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Provision pinned nine-arm toolchain
+      - name: Provision pinned seven-arm toolchain
         run: bash .github/scripts/provision-cohort-0262.sh all_stages
       - name: Download gates artifact
         uses: actions/download-artifact@v4
@@ -137,7 +137,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Provision pinned nine-arm toolchain
+      - name: Provision pinned seven-arm toolchain
         run: bash .github/scripts/provision-cohort-0262.sh all_stages
       - name: Scrape latency lane
         run: |
@@ -146,10 +146,9 @@ jobs:
           mkdir -p run
           "$BENCH_PYTHON" .github/scripts/cohort-0262-load.py before run/load-receipt.json scrape_latency
           "$BENCH_PYTHON" -m benchmarks.scraping.scrape_compare \
-            --arms openbrowser-full openbrowser-lightweight openbrowser-no-render firecrawl-local lightpanda playwright-cli playwright-mcp blood-browser bareweb \
+            --arms openbrowser-full openbrowser-lightweight openbrowser-no-render firecrawl-local lightpanda playwright-cli playwright-mcp \
             --tasks static_article pagination table js_list asset_heavy --samples 5 --warmups 1 --interleave \
             --chrome "$CHROME_BIN" --firecrawl-bin "$FIRECRAWL_LOCAL_BIN" --lightpanda-bin "$LIGHTPANDA_BIN" \
-            --blood-browser-bin "$BLOOD_BROWSER_BIN" --bareweb-bin "$BAREWEB_BIN" \
             --output run/scrape-latency.json --raw-jsonl run/scrape-latency.jsonl
           "$BENCH_PYTHON" .github/scripts/cohort-0262-load.py after run/load-receipt.json scrape_latency
       - name: Scrape resources lane
@@ -158,11 +157,10 @@ jobs:
           source .github/scripts/cohort-0262-env.sh
           "$BENCH_PYTHON" .github/scripts/cohort-0262-load.py before run/load-receipt.json scrape_resources
           "$BENCH_PYTHON" -m benchmarks.scraping.resource_compare \
-            --arms openbrowser-full openbrowser-lightweight openbrowser-no-render firecrawl-local lightpanda playwright-cli playwright-mcp blood-browser bareweb \
+            --arms openbrowser-full openbrowser-lightweight openbrowser-no-render firecrawl-local lightpanda playwright-cli playwright-mcp \
             --tasks static_article pagination table js_list asset_heavy --samples 5 --warmups 1 \
             --chrome "$CHROME_BIN" --ob-native-bin "$OPENBROWSER_BIN" --ob-native-browser "$HEADLESS_SHELL" \
             --firecrawl-bin "$FIRECRAWL_LOCAL_BIN" --lightpanda-bin "$LIGHTPANDA_BIN" \
-            --blood-browser-bin "$BLOOD_BROWSER_BIN" --bareweb-bin "$BAREWEB_BIN" \
             --output run/scrape-resource.json --raw-jsonl run/scrape-resource.jsonl
           "$BENCH_PYTHON" .github/scripts/cohort-0262-load.py after run/load-receipt.json scrape_resources
       - name: Upload scrape artifact
