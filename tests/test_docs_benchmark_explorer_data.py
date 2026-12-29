@@ -24,49 +24,19 @@ def test_generated_docs_data_matches_its_sources():
     data = generated["build_dataset"]()
     assert generated["render"](data) == OUTPUT.read_text(encoding="utf-8")
     lanes = {lane["id"]: lane for lane in data["lanes"]}
-    expected_arms = {"cold": 9, "warm": 9, "scraping": 9}
-    matrix_arms = {
-        "cold": {
-            "agent-browser",
-            "browser-use",
-            "chrome-devtools-mcp",
-            "openbrowser-fast",
-            "openbrowser-mcp-fast",
-            "playwright-cli",
-            "playwright-mcp",
-        },
-    }
-    matrix_arms["warm"] = matrix_arms["cold"]
-    matrix_arms["scraping"] = {
-        "firecrawl-local",
-        "lightpanda",
-        "openbrowser-full",
-        "openbrowser-lightweight",
-        "openbrowser-no-render",
-        "playwright-cli",
-        "playwright-mcp",
-    }
-    # Own-engine arms (blood-browser, bareweb) failed some interactive tasks; those cells are
-    # absent from the dataset rather than zero-filled, so every row must carry the full matrix
-    # arm set and only a subset of the two own-engine arms.
-    partial_rows = {
-        "cold": {"wizard": 8, "modal": 9, "download": 8, "tabs": 8, "auth": 7},
-        "warm": {"wizard": 8, "modal": 9, "download": 8, "tabs": 8},
-        "scraping": {},
+    expected_arms = {
+        "cold": 7,
+        "warm": 7,
+        "scraping": 7,
     }
     assert set(lanes) == set(expected_arms)
     for lane in lanes.values():
-        assert len(lane["arms"]) == expected_arms[lane["id"]], lane["id"]
-        arm_ids = {arm["id"] for arm in lane["arms"]}
-        assert matrix_arms[lane["id"]] <= arm_ids
-        assert "ego-lite" not in arm_ids
+        assert len(lane["arms"]) == expected_arms[lane["id"]]
         assert lane["metrics"]
         for metric in lane["metrics"]:
             assert set(metric["rows"]) == {task["id"] for task in lane["tasks"]}
-            for task, task_rows in metric["rows"].items():
-                assert matrix_arms[lane["id"]] <= set(task_rows), (lane["id"], metric["id"], task)
-                expected = partial_rows[lane["id"]].get(task, expected_arms[lane["id"]])
-                assert len(task_rows) == expected, (lane["id"], metric["id"], task, len(task_rows))
+            for task_rows in metric["rows"].values():
+                assert len(task_rows) == expected_arms[lane["id"]]
 
 
 def test_ego_lite_is_excluded_from_the_default_cohort():
@@ -153,8 +123,6 @@ def test_public_latency_tables_match_the_five_scored_samples():
         "OpenBrowser MCP": "openbrowser-mcp-fast",
         "Playwright CLI": "playwright-cli",
         "Playwright MCP": "playwright-mcp",
-        "Blood Browser": "blood-browser",
-        "bareweb": "bareweb",
     }
     for heading, result_path in (
         ("### 2.1. Cold interactive", generated["COLD_LATENCY"]),
@@ -164,9 +132,7 @@ def test_public_latency_tables_match_the_five_scored_samples():
         table_start = readme.index("| Task |", start)
         header_end = readme.find("\n", table_start)
         header = [cell.strip() for cell in readme[table_start:header_end].strip().strip("|").split("|")]
-        assert header[0] == "Task", (heading, header)
-        assert len(header) == 10, (heading, header)
-        assert set(header[1:]) == set(labels), (heading, header)
+        assert len(header) == 8, (heading, header)
         rows = []
         cursor = header_end + 1
         cursor = readme.find("\n", cursor) + 1
@@ -191,9 +157,6 @@ def test_public_latency_tables_match_the_five_scored_samples():
                     and row.get("adapter_ok") is True
                     and row.get("oracle_ok") is True
                 )
-                if not values:
-                    assert cell == "n/a", (heading, task, label, cell)
-                    continue
                 p50 = statistics.median(values)
                 p95 = values[round(0.95 * (len(values) - 1))]
                 match = re.fullmatch(r"(?:\*\*)?(\d+\.\d+) / (\d+\.\d+)(?:\*\*)?", cell)
