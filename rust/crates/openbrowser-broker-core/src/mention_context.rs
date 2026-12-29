@@ -287,6 +287,121 @@ pub fn pick_mention_nonce<'a>(
 }
 
 /// Summary stored in a run record: no title, URL, or page text is persisted.
+fn mention_json_len(value: &Value) -> usize {
+    serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len())
+}
+
+fn shrink_or_remove_string(
+    object: &mut serde_json::Map<String, Value>,
+    key: &str,
+    mark_truncated: bool,
+) -> bool {
+    let Some(Value::String(text)) = object.remove(key) else {
+        return false;
+    };
+    let chars: Vec<char> = text.chars().collect();
+    let keep = chars.len() / 2;
+    if keep > 0 {
+        let clipped: String = chars[..keep].iter().collect();
+        object.insert(key.to_string(), Value::String(clipped));
+    }
+    if mark_truncated {
+        object.insert("truncated".to_string(), Value::Bool(true));
+    }
+    true
+}
+
+fn enforce_mention_json_budget(value: &mut Value) {
+    while mention_json_len(value) > MAX_MENTION_CONTEXT_JSON_BYTES {
+        let Some(items) = value.as_array_mut() else {
+            return;
+        };
+        let mut changed = false;
+        for item in items.iter_mut().rev() {
+            if let Some(object) = item.as_object_mut() {
+                if shrink_or_remove_string(object, "text", true) {
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if changed {
+            continue;
+        }
+        for item in items.iter_mut().rev() {
+            if let Some(object) = item.as_object_mut() {
+                if shrink_or_remove_string(object, "title", true) {
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if changed {
+            continue;
+        }
+        if !items.is_empty() {
+            items.pop();
+            continue;
+        }
+        break;
+    }
+}
+
+/// Rebuilds the bounded wire form of validated mention entries. Call only after
+/// [`redact_mention_context`] before storing a queued run's page data. This form is private
+/// broker state: client responses and run records must use [`mention_context_summary`].
+pub fn mention_context_to_value(entries: &[MentionContextEntry]) -> Value {
+    let mut text_room = MAX_MENTION_TOTAL_TEXT_CHARS;
+    let mut items = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let mut object = serde_json::Map::new();
+        object.insert("tab_id".to_string(), json!(entry.tab_id));
+        object.insert("scope".to_string(), json!(entry.scope.as_str()));
+        if entry.scope == MentionScope::InScope {
+            let mut truncated = entry.truncated;
+            if let Some(title) = entry.title.as_deref() {
+                let count = title.chars().count();
+                let keep = count.min(MAX_MENTION_TITLE_CHARS);
+                if keep < count {
+                    truncated = true;
+                }
+                if keep > 0 {
+                    let clipped: String = title.chars().take(keep).collect();
+                    object.insert("title".to_string(), Value::String(clipped));
+                }
+            }
+            if let Some(url) = entry.url.as_deref() {
+                let count = url.chars().count();
+                let keep = count.min(MAX_MENTION_URL_CHARS);
+                if keep < count {
+                    truncated = true;
+                }
+                if keep > 0 {
+                    let clipped: String = url.chars().take(keep).collect();
+                    object.insert("url".to_string(), Value::String(clipped));
+                }
+            }
+            if let Some(text) = entry.text.as_deref() {
+                let count = text.chars().count();
+                let keep = count.min(MAX_MENTION_TEXT_CHARS).min(text_room);
+                if keep < count {
+                    truncated = true;
+                }
+                text_room = text_room.saturating_sub(keep);
+                if keep > 0 {
+                    let clipped: String = text.chars().take(keep).collect();
+                    object.insert("text".to_string(), Value::String(clipped));
+                }
+            }
+            object.insert("truncated".to_string(), Value::Bool(truncated));
+        }
+        items.push(Value::Object(object));
+    }
+    let mut value = Value::Array(items);
+    enforce_mention_json_budget(&mut value);
+    value
+}
+
 pub fn mention_context_summary(entries: &[MentionContextEntry]) -> Value {
     Value::Array(
         entries
@@ -641,6 +756,53 @@ mod tests {
         assert!(!text.contains("example.com"));
         assert_eq!(summary[0]["scope"], "in-scope");
         assert_eq!(summary[0]["text_chars"], 11);
+    }
+
+    #[test]
+    fn storage_value_keeps_redaction_bounds_and_strips_out_of_scope_payloads() {
+        let secret_prefix = "dtn";
+        let secret_tail = "abcdefghijkl";
+        let secret = format!("{secret_prefix}_{secret_tail}");
+        let mut entries = vec![
+            in_scope(
+                1,
+                &format!("Token {secret}"),
+                "https://example.com",
+                &format!("Body {secret}"),
+            ),
+            MentionContextEntry {
+                tab_id: 2,
+                scope: MentionScope::NotScoped,
+                title: None,
+                url: None,
+                text: None,
+                truncated: false,
+            },
+        ];
+        redact_mention_context(&mut entries, &Redactor::new());
+        let value = mention_context_to_value(&entries);
+        let text = value.to_string();
+        assert!(!text.contains(&secret));
+        assert!(text.contains("[REDACTED"));
+        assert!(value[1].get("title").is_none());
+        assert!(value[1].get("text").is_none());
+        assert!(parse_mention_context(Some(&value)).is_ok());
+
+        let oversized: Vec<MentionContextEntry> = (1..=3u64)
+            .map(|tab_id| MentionContextEntry {
+                tab_id,
+                scope: MentionScope::InScope,
+                title: Some("\u{1}".repeat(MAX_MENTION_TITLE_CHARS)),
+                url: Some("https://example.com".into()),
+                text: Some("\u{1}".repeat(MAX_MENTION_TEXT_CHARS)),
+                truncated: false,
+            })
+            .collect();
+        let bounded = mention_context_to_value(&oversized);
+        assert!(serde_json::to_vec(&bounded).unwrap().len() <= MAX_MENTION_CONTEXT_JSON_BYTES);
+        let parsed = parse_mention_context(Some(&bounded)).unwrap();
+        assert!(!parsed.is_empty());
+        assert!(parsed.iter().any(|entry| entry.truncated));
     }
 
     #[test]

@@ -63,7 +63,9 @@ export function findActiveTabMention(text: string, caret: number): ActiveTabMent
   const before = text.slice(0, caret);
   const match = /(?:^|[\s([{"'])@([A-Za-z0-9_.:/-]*)$/.exec(before);
   if (!match) return null;
-  return { start: caret - match[1].length - 1, end: caret, query: match[1] };
+  const query = match[1];
+  if (/^tab:\d+$/.test(query)) return null;
+  return { start: caret - query.length - 1, end: caret, query };
 }
 
 export function insertTabMention(

@@ -55,6 +55,8 @@ describe("tab mention parsing", () => {
     expect(findActiveTabMention("see @exam", 9)).toEqual({ start: 4, end: 9, query: "exam" });
     expect(findActiveTabMention("[@docs]", 6)).toEqual({ start: 1, end: 6, query: "docs" });
     expect(findActiveTabMention("(@a-b)", 5)).toEqual({ start: 1, end: 5, query: "a-b" });
+    expect(findActiveTabMention("see @tab:12", 11)).toBeNull();
+    expect(findActiveTabMention("see @tab:12 now", 11)).toBeNull();
   });
 
   it("does not trigger inside an email address or past the caret", () => {
