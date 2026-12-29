@@ -8,6 +8,13 @@
 
 ---
 
+**OpenBrowserAI All Benchmarks Comparison:**
+
+https://github.com/user-attachments/assets/141d4cab-8157-40e6-a213-82a4990e1ce4
+
+[Read the technical breakdown](https://docs.openbrowser.me/comparison)
+
+
 **OpenBrowserAI Not a Robot 48-Level Speedrun:**
 
 https://github.com/user-attachments/assets/88be9986-b14e-4310-8912-9e7e1c284aca
