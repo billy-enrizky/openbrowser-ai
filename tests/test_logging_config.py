@@ -19,6 +19,7 @@ from openbrowser.logging_config import (
     _CDP_LOGGERS,
     _RESULT_LEVEL,
     _THIRD_PARTY_LOGGERS,
+    _cdp_logging_module_available,
     addLoggingLevel,
     setup_log_pipes,
     setup_logging,
@@ -514,3 +515,149 @@ def test_working_directory_dotenv_configures_log_level(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "10", result.stdout + result.stderr
+
+def test_base_import_does_not_load_cdp_use_package():
+    """Logging setup must not import cdp_use just to discover cdp_use.logging."""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys\n"
+        "import openbrowser\n"
+        "print('cdp_use' in sys.modules)\n"
+        "print('websockets' in sys.modules)\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["False", "False"], result.stdout + result.stderr
+
+
+def test_cdp_logging_module_available_probes_without_importing(tmp_path, monkeypatch):
+    """A cdp_use package with logging.py is detected without executing __init__.py."""
+    import sys
+
+    package = tmp_path / "cdp_use"
+    package.mkdir()
+    (package / "__init__.py").write_text("raise AssertionError('cdp_use must not be imported')\n", encoding="utf-8")
+    (package / "logging.py").write_text("def setup_cdp_logging(**kwargs): pass\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "cdp_use", raising=False)
+    monkeypatch.delitem(sys.modules, "cdp_use.logging", raising=False)
+    assert _cdp_logging_module_available() is True
+    assert "cdp_use" not in sys.modules
+
+
+def test_cdp_logging_module_available_false_without_logging_module(tmp_path, monkeypatch):
+    """A cdp_use package without logging.py resolves to the manual fallback."""
+    import sys
+
+    package = tmp_path / "cdp_use"
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "cdp_use", raising=False)
+    monkeypatch.delitem(sys.modules, "cdp_use.logging", raising=False)
+    assert _cdp_logging_module_available() is False
+    assert "cdp_use" not in sys.modules
+
+
+def test_setup_logging_uses_cdp_setup_when_logging_module_present(monkeypatch):
+    """When cdp_use.logging is installed, setup_logging still calls its setup function."""
+    import sys
+    import types
+
+    calls = []
+
+    def fake_setup(**kwargs):
+        calls.append(kwargs)
+
+    fake_logging = types.ModuleType("cdp_use.logging")
+    fake_logging.setup_cdp_logging = fake_setup
+    fake_package = types.ModuleType("cdp_use")
+    monkeypatch.setitem(sys.modules, "cdp_use", fake_package)
+    monkeypatch.setitem(sys.modules, "cdp_use.logging", fake_logging)
+    setup_logging(force_setup=True, log_level="info")
+    assert len(calls) == 1
+    assert calls[0]["level"] == logging.WARNING
+    assert calls[0]["format_string"] == "%(levelname)-8s [%(name)s] %(message)s"
+
+
+def test_dotenv_file_reachable_walks_package_parents(tmp_path, monkeypatch):
+    import sys
+
+    import openbrowser.logging_config as lc
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (tmp_path / ".env").write_text("OPENBROWSER_LOGGING_LEVEL=DEBUG\n", encoding="utf-8")
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setattr(lc, "__file__", str(package / "logging_config.py"))
+    monkeypatch.setattr(sys, "argv", ["-"])
+    monkeypatch.chdir(work)
+    assert lc._dotenv_file_reachable() is True
+
+
+def test_dotenv_file_reachable_checks_working_directory(tmp_path, monkeypatch):
+    import sys
+
+    import openbrowser.logging_config as lc
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / ".env").write_text("OPENBROWSER_LOGGING_LEVEL=DEBUG\n", encoding="utf-8")
+    monkeypatch.setattr(lc, "__file__", str(package / "logging_config.py"))
+    monkeypatch.setattr(sys, "argv", ["-"])
+    monkeypatch.chdir(work)
+    assert lc._dotenv_file_reachable() is True
+
+
+def test_dotenv_file_reachable_false_without_env_file(tmp_path, monkeypatch):
+    import sys
+
+    import openbrowser.logging_config as lc
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setattr(lc, "__file__", str(package / "logging_config.py"))
+    monkeypatch.setattr(sys, "argv", ["-"])
+    monkeypatch.chdir(work)
+    assert lc._dotenv_file_reachable() is False
+
+
+def test_staged_import_without_env_skips_optional_imports(tmp_path):
+    """No reachable .env keeps dotenv, pathlib, and cdp_use off the import path."""
+    import shutil
+    import subprocess
+    import sys
+
+    src = Path(__file__).parents[1] / "src/openbrowser"
+    shutil.copytree(src, tmp_path / "proj/src/openbrowser", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    work = tmp_path / "work"
+    work.mkdir()
+    env = {**os.environ, "PYTHONPATH": str(tmp_path / "proj/src"), "PYTHONNOUSERSITE": "1"}
+    env.pop("OPENBROWSER_SETUP_LOGGING", None)
+    code = (
+        "import sys\n"
+        "import openbrowser\n"
+        "print('cdp_use' in sys.modules)\n"
+        "print('dotenv' in sys.modules)\n"
+        "print('pathlib' in sys.modules)\n"
+        "import logging\n"
+        "print(logging.getLogger('cdp_use').level)\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=work,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    expected = ["False", "False", "False", str(logging.WARNING)]
+    assert result.stdout.splitlines() == expected, result.stdout + result.stderr

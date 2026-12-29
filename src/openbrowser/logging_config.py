@@ -11,11 +11,47 @@ import copy
 import logging
 import os
 import sys
-from pathlib import Path
 
-from dotenv import load_dotenv
 
-load_dotenv()
+def _dotenv_file_reachable() -> bool:
+	"""Return True when load_dotenv() could find a .env file.
+
+	load_dotenv() searches upward from this module's directory, or from the
+	working directory when interactive, under a debugger, or frozen. Checking
+	both walks before importing dotenv keeps dotenv, pathlib, shutil, tempfile,
+	and random off the startup path when no .env could load anyway.
+	"""
+	import stat
+
+	starts = [os.path.dirname(os.path.abspath(__file__))]
+	try:
+		cwd = os.getcwd()
+	except OSError:
+		cwd = ''
+	if cwd:
+		starts.append(cwd)
+	if sys.argv and sys.argv[0] and os.path.isfile(sys.argv[0]):
+		starts.append(os.path.dirname(os.path.abspath(sys.argv[0])))
+	for start in starts:
+		path = start
+		while True:
+			try:
+				mode = os.stat(os.path.join(path, '.env')).st_mode
+			except OSError:
+				mode = 0
+			if stat.S_ISREG(mode) or stat.S_ISFIFO(mode):
+				return True
+			parent = os.path.dirname(path)
+			if parent == path:
+				break
+			path = parent
+	return False
+
+
+if _dotenv_file_reachable():
+	from dotenv import load_dotenv
+
+	load_dotenv()
 
 # Cache the RESULT level number
 _RESULT_LEVEL = 35
@@ -55,6 +91,29 @@ _CDP_LOGGERS: tuple[str, ...] = (
 
 # Flag to track if RESULT level has been added
 _result_level_added = False
+
+
+def _cdp_logging_module_available() -> bool:
+	"""Return True when the installed cdp_use package ships its logging module.
+
+	cdp-use 1.4.0 shipped cdp_use.logging; 1.4.1 through 1.4.5 do not.
+	Importing the submodule just to learn it is missing loads the whole
+	cdp_use package (client, websockets, importlib.metadata) on every
+	`import openbrowser`. Probe the package spec instead, which does not
+	execute it.
+	"""
+	if 'cdp_use.logging' in sys.modules:
+		return sys.modules['cdp_use.logging'] is not None
+	if 'cdp_use' in sys.modules:
+		return True
+	from importlib.machinery import PathFinder
+	from importlib.util import find_spec
+
+	spec = find_spec('cdp_use')
+	locations = getattr(spec, 'submodule_search_locations', None)
+	if not locations:
+		return False
+	return PathFinder.find_spec('cdp_use.logging', locations) is not None
 
 
 def addLoggingLevel(levelName, levelNum, methodName=None):
@@ -257,6 +316,9 @@ def setup_logging(stream=None, log_level=None, force_setup=False, debug_log_file
 	cdp_level = getattr(logging, cdp_level_str, logging.WARNING)
 
 	try:
+		if not _cdp_logging_module_available():
+			raise ImportError('cdp_use does not ship a logging module')
+
 		from cdp_use.logging import setup_cdp_logging  # type: ignore
 
 		# Use the CDP-specific logging level
@@ -293,6 +355,8 @@ class FIFOHandler(logging.Handler):
 	__slots__ = ('fifo_path', 'fd')
 
 	def __init__(self, fifo_path: str):
+		from pathlib import Path
+
 		super().__init__()
 		self.fifo_path = fifo_path
 		Path(fifo_path).parent.mkdir(parents=True, exist_ok=True)
@@ -345,6 +409,7 @@ def setup_log_pipes(session_id: str, base_dir: str | None = None):
 		tail -f {temp_dir}/buagent.c123/agent.pipe
 	"""
 	import tempfile
+	from pathlib import Path
 
 	if base_dir is None:
 		base_dir = tempfile.gettempdir()
