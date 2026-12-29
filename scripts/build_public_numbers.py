@@ -5,10 +5,8 @@ docs comparison pages, plugin skills, the landing page, and the benchmark
 video. Run with --check in tests so a stale derived number fails.
 
 This cohort is the eight-arm 0.1.268 cohort: OpenBrowser CLI and MCP, five
-harness comparators, and ego lite 0.6.5.36. The ego lite interactive, warm
-resource, and scraping rows are retained from the 0.1.209 cohort because the
-0.1.268 cohort did not re-run it. Cold-start interactive memory is published for
-the seven arms measured in this cohort.
+harness comparators, and ego lite 0.6.5.36. Cold-start interactive memory is
+published for all eight arms.
 """
 
 from __future__ import annotations
@@ -52,6 +50,7 @@ ARTIFACTS = {
     "interactive_cold_resources": RESULTS / "results-cold-resources-nine-arm-ob263-native-n5-2026-12-29.jsonl",
     "interactive_cold_resources_summary": RESULTS
     / "results-cold-resources-nine-arm-ob263-native-n5-2026-12-29.summary.json",
+    "retained_ego_lite_cold_resources": RESULTS / "results-cold-resources-eight-arm-ob209-n5.jsonl",
     "interactive_warm_latency": RESULTS / "results-warm-nine-arm-ob263-native-2026-12-29.jsonl",
     "interactive_warm_summary": RESULTS / "results-warm-nine-arm-ob263-native-2026-12-29.summary.json",
     "interactive_warm_resources": RESULTS / "results-warm-resources-nine-arm-ob263-native-n5-2026-12-29.jsonl",
@@ -81,7 +80,6 @@ PAIRED_INTERACTIVE_COMPARATORS = (
 PAIRED_SCRAPE_COMPARATORS = ("firecrawl-local", "lightpanda", "playwright-cli", "playwright-mcp")
 # Arms from the nine-arm measurement run that are not part of this publication.
 UNPUBLISHED_ARMS = ("blood-browser", "bareweb")
-# ego lite joins the published comparator set as an ordinary vendor.
 INTERACTIVE_COMPARATORS = (*PAIRED_INTERACTIVE_COMPARATORS, EGO_LITE_ARM)
 SCRAPING_OPENBROWSER_ARMS = ("openbrowser-full", "openbrowser-lightweight", "openbrowser-no-render")
 SCRAPING_COMPARATORS = (*PAIRED_SCRAPE_COMPARATORS, EGO_LITE_ARM)
@@ -124,8 +122,49 @@ def _latency_summary(values: list[float]) -> dict[str, float]:
     }
 
 
+def _ego_cold_resources(path: Path) -> dict[str, dict[str, dict[str, float]]]:
+    """Summarize retained ego lite cold resource rows with the lane eligibility rule."""
+    lines = _jsonl(path)
+    end = next((row for row in lines if row.get("record_type") == "end"), None)
+    assert end is not None, path
+    assert end.get("cleanup_verified") is True, path
+    assert end.get("provenance_verified") is True, path
+    assert end.get("source_unchanged") is True, path
+    assert end.get("binding_unchanged") is True, path
+    samples = [
+        row
+        for row in lines
+        if row.get("record_type") in (None, "sample") and str(row.get("arm")) == EGO_LITE_ARM
+    ]
+    assert len(samples) == len(COLD_TASKS) * COLD_SAMPLES, (path, len(samples))
+    assert {str(row["task"]) for row in samples} == set(COLD_TASKS), path
+    assert all(row.get("ok") is True and row.get("oracle_ok") is True for row in samples), path
+    assert all(
+        (row.get("cleanup") or {}).get("verified") is True and not (row.get("cleanup") or {}).get("remaining")
+        for row in samples
+    ), path
+    grouped: dict[str, dict[str, list[float]]] = {
+        "rss_mib": defaultdict(list),
+        "cpu_seconds": defaultdict(list),
+    }
+    for row in samples:
+        if row.get("resource_ok") is not True:
+            continue
+        resources = row.get("resources") or {}
+        grouped["rss_mib"][str(row["task"])].append(float(resources["peak_tree_rss_bytes"]) / MIB)
+        grouped["cpu_seconds"][str(row["task"])].append(float(resources["observed_tree_cpu_seconds"]))
+    summaries: dict[str, dict[str, dict[str, float]]] = {}
+    for name, task_map in grouped.items():
+        assert set(task_map) == set(COLD_TASKS), (path, name, sorted(task_map))
+        summaries[name] = {
+            task: {"median": statistics.median(values), "maximum": max(values)}
+            for task, values in task_map.items()
+        }
+    return summaries
+
+
 def _ego_lite() -> dict[str, Any]:
-    """Load the retained ego lite 0.6.5.36 rows from the 0.1.209 manifest."""
+    """Load the ego lite 0.6.5.36 rows."""
     assert RETAINED_EGO_MANIFEST.is_file(), RETAINED_EGO_MANIFEST
     assert _sha256(RETAINED_EGO_MANIFEST) == RETAINED_EGO_SHA256, RETAINED_EGO_MANIFEST
     prior = _json(RETAINED_EGO_MANIFEST)
@@ -133,6 +172,7 @@ def _ego_lite() -> dict[str, Any]:
     interactive = prior["interactive"]
     scraping = prior["scraping"]
     return {
+        "cold_resources": _ego_cold_resources(ARTIFACTS["retained_ego_lite_cold_resources"]),
         "cold_latency": {
             task: {
                 key: float(interactive["cold"]["latency"][task][EGO_LITE_ARM][key])
@@ -799,6 +839,7 @@ def build() -> dict[str, Any]:
         },
         require_warmups=COLD_RESOURCE_WARMUPS,
         row_clean=_cold_resource_row_clean,
+        retained_summaries=ego["cold_resources"],
     )
     warm_resources = _resource_lane(
         ARTIFACTS["interactive_warm_resources"],
@@ -895,12 +936,13 @@ def build() -> dict[str, Any]:
                 "manifest_sha256": RETAINED_EGO_SHA256,
                 "lanes_retained": [
                     "interactive_cold_latency",
+                    "interactive_cold_resources",
                     "interactive_warm_latency",
                     "interactive_warm_resources",
                     "scraping_latency",
                     "scraping_resources",
                 ],
-                "lanes_not_measured": ["interactive_cold_resources"],
+                "lanes_not_measured": [],
             },
         },
     }

@@ -54,13 +54,6 @@ def test_generated_docs_data_matches_its_sources():
         "playwright-cli",
         "playwright-mcp",
     }
-    # The 0.1.268 cold-resource run measured the seven Chromium harness arms; ego lite has
-    # no cold-resource row and is absent rather than zero-filled.
-    partial_rows = {
-        "cold": {"memory": 7, "cpu": 7},
-        "warm": {},
-        "scraping": {},
-    }
     assert set(lanes) == set(expected_arms)
     for lane in lanes.values():
         assert len(lane["arms"]) == expected_arms[lane["id"]], lane["id"]
@@ -72,10 +65,8 @@ def test_generated_docs_data_matches_its_sources():
         for metric in lane["metrics"]:
             assert set(metric["rows"]) == {task["id"] for task in lane["tasks"]}
             for task, task_rows in metric["rows"].items():
-                expected = partial_rows[lane["id"]].get(metric["id"], expected_arms[lane["id"]])
-                assert len(task_rows) == expected, (lane["id"], metric["id"], task, len(task_rows))
-                if lane["id"] == "cold" and metric["id"] in ("memory", "cpu"):
-                    assert "ego-lite" not in task_rows
+                assert len(task_rows) == expected_arms[lane["id"]], (lane["id"], metric["id"], task, len(task_rows))
+                assert set(task_rows) == arm_ids_expected[lane["id"]], (lane["id"], metric["id"], task)
 
 
 def test_ego_lite_is_an_ordinary_published_vendor():
@@ -91,10 +82,26 @@ def test_ego_lite_is_an_ordinary_published_vendor():
     ego = _ego()
     cold = next(lane for lane in data["lanes"] if lane["id"] == "cold")
     cold_latency = next(metric for metric in cold["metrics"] if metric["id"] == "latency")
+    cold_memory = next(metric for metric in cold["metrics"] if metric["id"] == "memory")
+    cold_cpu = next(metric for metric in cold["metrics"] if metric["id"] == "cpu")
+    raw = [
+        json.loads(line)
+        for line in generated["RETAINED_EGO_COLD_RESOURCES"].read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    eligible = [
+        row
+        for row in raw
+        if row.get("record_type") == "sample" and row.get("arm") == "ego-lite" and row.get("resource_ok") is True
+    ]
     for task in ("wizard", "modal", "download", "tabs", "auth"):
         assert cold_latency["rows"][task]["ego-lite"] == pytest.approx(
             ego["interactive"]["cold"]["latency"][task]["ego-lite"]["p50_ms"]
         )
+        rss = [row["resources"]["peak_tree_rss_bytes"] / (1024 * 1024) for row in eligible if row["task"] == task]
+        cpu = [row["resources"]["observed_tree_cpu_seconds"] for row in eligible if row["task"] == task]
+        assert cold_memory["rows"][task]["ego-lite"] == pytest.approx(statistics.median(rss))
+        assert cold_cpu["rows"][task]["ego-lite"] == pytest.approx(statistics.median(cpu))
     warm = next(lane for lane in data["lanes"] if lane["id"] == "warm")
     warm_memory = next(metric for metric in warm["metrics"] if metric["id"] == "memory")
     warm_cpu = next(metric for metric in warm["metrics"] if metric["id"] == "cpu")

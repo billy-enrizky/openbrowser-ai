@@ -12,6 +12,7 @@
     "interactive_warm_latency": "d0f87021cc7f8c668e58fe5cfbdb2a6d9f11b81bd96dc6ceb335a995f436690f",
     "interactive_warm_resources": "f4d0a761ae7025344b93ef1ae3efb38de38121f91022034048f6c776c1a6214e",
     "interactive_warm_summary": "04972ec0ebb28dd9b113f33067a55bcfa62a1b8a988f8f07463578d6376920bc",
+    "retained_ego_lite_cold_resources": "4db3e8314238a3305cda86696abe906c8527565c2a0477c5fa903ef1afada3aa",
     "retained_typing_send_keys": "6a2faafc44fde90320fa7ca8514fbaa35bf4171d0406c1e4eca9714f285f66dd",
     "retained_typing_send_keys_raw": "8b09a40301e27b1784787e4af4a590989905e64fa00f749cea629c86cab33d7f",
     "scraping_latency": "162f51191cc04ead56a40a0b98aeece2d7782222e93c27c49930e2ff843513b4",
@@ -32,6 +33,7 @@
     "interactive_warm_latency": "benchmarks/interactive/results/results-warm-nine-arm-ob263-native-2026-12-29.jsonl",
     "interactive_warm_resources": "benchmarks/interactive/results/results-warm-resources-nine-arm-ob263-native-n5-2026-12-29.jsonl",
     "interactive_warm_summary": "benchmarks/interactive/results/results-warm-nine-arm-ob263-native-2026-12-29.summary.json",
+    "retained_ego_lite_cold_resources": "benchmarks/interactive/results/results-cold-resources-eight-arm-ob209-n5.jsonl",
     "retained_typing_send_keys": "benchmarks/interactive/results/results-typing-send-keys-ob209-2026-12-17-n10.summary.json",
     "retained_typing_send_keys_raw": "benchmarks/interactive/results/results-typing-send-keys-ob209-2026-12-17-n10.jsonl",
     "scraping_latency": "benchmarks/scraping/results/results-scraping-latency-nine-arm-ob263-2026-12-29.json",
@@ -423,52 +425,52 @@
       "maximum_group_wins": {
         "cpu_seconds": {
           "openbrowser-fast": {
-            "groups": 25,
+            "groups": 30,
             "losses": 0,
-            "wins": 25
+            "wins": 30
           },
           "openbrowser-mcp-fast": {
-            "groups": 25,
+            "groups": 30,
             "losses": 0,
-            "wins": 25
+            "wins": 30
           }
         },
         "rss_mib": {
           "openbrowser-fast": {
-            "groups": 25,
+            "groups": 30,
             "losses": 0,
-            "wins": 25
+            "wins": 30
           },
           "openbrowser-mcp-fast": {
-            "groups": 25,
+            "groups": 30,
             "losses": 0,
-            "wins": 25
+            "wins": 30
           }
         }
       },
       "median_group_wins": {
         "cpu_seconds": {
           "openbrowser-fast": {
-            "groups": 25,
+            "groups": 30,
             "losses": 0,
-            "wins": 25
+            "wins": 30
           },
           "openbrowser-mcp-fast": {
-            "groups": 25,
+            "groups": 30,
             "losses": 0,
-            "wins": 25
+            "wins": 30
           }
         },
         "rss_mib": {
           "openbrowser-fast": {
-            "groups": 25,
+            "groups": 30,
             "losses": 0,
-            "wins": 25
+            "wins": 30
           },
           "openbrowser-mcp-fast": {
-            "groups": 25,
+            "groups": 30,
             "losses": 0,
-            "wins": 25
+            "wins": 30
           }
         }
       },
@@ -608,6 +610,10 @@
               "maximum": 3.7,
               "median": 3.56
             },
+            "ego-lite": {
+              "maximum": 7.1779931260000005,
+              "median": 5.90194317
+            },
             "openbrowser-fast": {
               "maximum": 2.09,
               "median": 1.99
@@ -637,6 +643,10 @@
             "chrome-devtools-mcp": {
               "maximum": 2.15,
               "median": 2.04
+            },
+            "ego-lite": {
+              "maximum": 6.229510321,
+              "median": 5.745031356
             },
             "openbrowser-fast": {
               "maximum": 1.36,
@@ -668,6 +678,10 @@
               "maximum": 2.48,
               "median": 2.4
             },
+            "ego-lite": {
+              "maximum": 6.563258027,
+              "median": 5.785333976
+            },
             "openbrowser-fast": {
               "maximum": 1.4,
               "median": 1.39
@@ -698,6 +712,10 @@
               "maximum": 2.41,
               "median": 2.3000000000000003
             },
+            "ego-lite": {
+              "maximum": 6.529324201,
+              "median": 5.478301903
+            },
             "openbrowser-fast": {
               "maximum": 1.43,
               "median": 1.42
@@ -727,6 +745,10 @@
             "chrome-devtools-mcp": {
               "maximum": 2.88,
               "median": 2.72
+            },
+            "ego-lite": {
+              "maximum": 7.36681901,
+              "median": 5.95450995
             },
             "openbrowser-fast": {
               "maximum": 1.56,
@@ -760,6 +782,10 @@
               "maximum": 1287.15234375,
               "median": 1193.45703125
             },
+            "ego-lite": {
+              "maximum": 1870.171875,
+              "median": 1834.140625
+            },
             "openbrowser-fast": {
               "maximum": 1106.5703125,
               "median": 1012.75390625
@@ -789,6 +815,10 @@
             "chrome-devtools-mcp": {
               "maximum": 1263.1015625,
               "median": 1257.671875
+            },
+            "ego-lite": {
+              "maximum": 1879.6875,
+              "median": 1843.734375
             },
             "openbrowser-fast": {
               "maximum": 1006.26953125,
@@ -820,6 +850,10 @@
               "maximum": 1301.8515625,
               "median": 1295.41796875
             },
+            "ego-lite": {
+              "maximum": 1863.34375,
+              "median": 1818.90625
+            },
             "openbrowser-fast": {
               "maximum": 1028.58984375,
               "median": 1020.515625
@@ -850,6 +884,10 @@
               "maximum": 1285.03125,
               "median": 1227.7578125
             },
+            "ego-lite": {
+              "maximum": 2065.359375,
+              "median": 1943.46875
+            },
             "openbrowser-fast": {
               "maximum": 1025.04296875,
               "median": 987.1875
@@ -879,6 +917,10 @@
             "chrome-devtools-mcp": {
               "maximum": 1298.44921875,
               "median": 1202.9140625
+            },
+            "ego-lite": {
+              "maximum": 1925.90625,
+              "median": 1849.984375
             },
             "openbrowser-fast": {
               "maximum": 1029.7265625,
@@ -1682,11 +1724,10 @@
     "ego_lite": {
       "arm": "ego-lite",
       "cohort": "0.1.209",
-      "lanes_not_measured": [
-        "interactive_cold_resources"
-      ],
+      "lanes_not_measured": [],
       "lanes_retained": [
         "interactive_cold_latency",
+        "interactive_cold_resources",
         "interactive_warm_latency",
         "interactive_warm_resources",
         "scraping_latency",

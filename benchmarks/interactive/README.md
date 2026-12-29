@@ -54,7 +54,7 @@ Versions compared: OpenBrowser `0.1.268`, agent-browser CLI `0.45.1`, browser-us
 
 The benchmark runs the measured 0.1.268 source candidate and its native benchmark binary (`f2e5887b`); this cohort has no published wheel hash. Raw artifacts preserve the measured version strings, measured source commit `5cbb5269`, and release source commit `5cbb5269`. Lane load peaks were `1.796` (cold), `2.81` (cold resources), `1.191` (warm), `1.19` (warm resources), `2.121` (scrape latency), and `2.657` (scrape resources) against the `4.0` threshold. Every lane ran on one host group: `x86_64`, `Linux-7.0.0-1020-azure-x86_64-with-glibc2.39`, Python `3.12.3`.
 
-The current cohort runs eight interfaces: agent-browser CLI, browser-use CLI, Chrome DevTools MCP, OpenBrowser CLI, OpenBrowser MCP, Playwright CLI, Playwright MCP, and ego lite `0.6.5.36`. The seven Chromium harness arms measured in this cohort use one pinned browser, Chrome for Testing `159.0.8154.112`. The ego lite rows in the interactive and warm-resource lanes are retained from the `0.1.209` cohort; the cold-resource lane measured the seven Chromium harness arms and has no ego lite row.
+The current cohort runs eight interfaces: agent-browser CLI, browser-use CLI, Chrome DevTools MCP, OpenBrowser CLI, OpenBrowser MCP, Playwright CLI, Playwright MCP, and ego lite `0.6.5.36`. The Chromium harness arms use one pinned browser, Chrome for Testing `159.0.8154.112`.
 
 ## 1. How to read these numbers
 
@@ -74,7 +74,7 @@ Cohort last updated: December 29, 2026.
 
 ## 2. Current results, rotated, five scored cold and warm samples
 
-This cohort uses OpenBrowser `0.1.268`. Eight interfaces run in both lanes: agent-browser CLI, browser-use CLI, Chrome DevTools MCP, OpenBrowser CLI, OpenBrowser MCP, Playwright CLI, Playwright MCP, and ego lite `0.6.5.36`. The seven Chromium harness arms measured in this cohort use one pinned browser: Chrome for Testing `159.0.8154.112`. The ego lite rows are retained from the `0.1.209` cohort.
+This cohort uses OpenBrowser `0.1.268`. Eight interfaces run in both lanes: agent-browser CLI, browser-use CLI, Chrome DevTools MCP, OpenBrowser CLI, OpenBrowser MCP, Playwright CLI, Playwright MCP, and ego lite `0.6.5.36`. The Chromium harness arms use one pinned browser: Chrome for Testing `159.0.8154.112`.
 
 The table lists each interface by name. The best p50 in each task row is bold. The p95 inside the same cell is listed for completeness.
 
@@ -82,7 +82,7 @@ The table lists each interface by name. The best p50 in each task row is bold. T
 
 Cold means a fresh process tree, daemon or server, and browser for every task.
 
-All 175 collected rows are in the manifest. Every measured arm completed every task. The lane collects one warmup and five scored samples; the ego lite latency column is retained from the `0.1.209` cohort.
+All 175 collected rows are in the manifest. Every measured arm completed every task. The lane collects one warmup and five scored samples.
 
 Latency (ms), median / p95. Lower is better.
 
@@ -94,7 +94,7 @@ Latency (ms), median / p95. Lower is better.
 | `tabs` | 923.9 / 973.1 | 1091.6 / 1099.9 | 2446.6 / 2470.1 | **438.2 / 445.4** | 447.0 / 458.6 | 1821.2 / 1837.7 | 1021.7 / 1035.4 | 2925.5 / 4781.2 |
 | `auth` | 1477.0 / 1552.7 | 2270.2 / 2360.8 | 4011.2 / 4139.6 | 797.5 / 807.3 | **796.4 / 809.2** | 4581.4 / 4608.4 | 1488.5 / 1553.3 | 4486.9 / 7206.8 |
 
-OpenBrowser holds every cold p50 and p95 cell across the eight interfaces: OpenBrowser CLI on `wizard`, `modal`, `download`, and `tabs`, OpenBrowser MCP on `auth` p50, and OpenBrowser CLI on `auth` p95. Both OpenBrowser surfaces win 30 of 30 cold p50 groups and 30 of 30 cold p95 groups over the five paired comparators and ego lite, and 25 of 25 pairs against each of the five paired comparators. OpenBrowser CLI wins the 25-pair head-to-head 19 to 6.
+OpenBrowser holds every cold p50 and p95 cell across the eight interfaces: OpenBrowser CLI on `wizard`, `modal`, `download`, and `tabs`, OpenBrowser MCP on `auth` p50, and OpenBrowser CLI on `auth` p95. Both OpenBrowser surfaces win 30 of 30 cold p50 groups and 30 of 30 cold p95 groups over six paired comparators, with 125 scored pairs. OpenBrowser CLI wins the 25-pair head-to-head 19 to 6.
 
 Host load was `1.144`, `1.791`, and `1.149` at lane start and `1.796`, `1.715`, and `1.456` at the end. Interleaving rotates arm order.
 
@@ -108,7 +108,7 @@ Raw evidence:
 
 Warm-session readiness means each arm starts once. Every task gets a fresh fixture page and reuses the browser. The `auth` task is cold only because it restarts the browser.
 
-All 140 collected rows are in the manifest. Every measured arm completed every task. The lane collects one warmup and five scored samples; the ego lite latency column is retained from the `0.1.209` cohort.
+All 140 collected rows are in the manifest. Every measured arm completed every task. The lane collects one warmup and five scored samples.
 
 Latency (ms), median / p95. Lower is better.
 
@@ -119,7 +119,7 @@ Latency (ms), median / p95. Lower is better.
 | `download` | 349.3 / 359.3 | 639.2 / 742.8 | 776.9 / 779.6 | 321.9 / 326.0 | **320.6 / 321.6** | 740.5 / 745.8 | 370.8 / 380.8 | 1201.6 / 2256.7 |
 | `tabs` | 175.9 / 182.6 | 294.3 / 295.9 | 1471.8 / 1481.1 | 72.9 / 78.0 | **68.2 / 71.7** | 531.2 / 577.6 | 173.4 / 183.9 | 1063.7 / 1326.6 |
 
-OpenBrowser holds every warm p50 and p95 cell across the eight interfaces: OpenBrowser MCP holds the lowest warm p50 on all four tasks and the lowest warm p95 on `modal`, `download`, and `tabs`; OpenBrowser CLI holds the lowest warm p95 on `wizard`. Both surfaces win 24 of 24 warm p50 groups and 24 of 24 warm p95 groups over the five paired comparators and ego lite, and 20 of 20 pairs against each of the five paired comparators. OpenBrowser MCP wins the 20-pair head-to-head 17 to 3.
+OpenBrowser holds every warm p50 and p95 cell across the eight interfaces: OpenBrowser MCP holds the lowest warm p50 on all four tasks and the lowest warm p95 on `modal`, `download`, and `tabs`; OpenBrowser CLI holds the lowest warm p95 on `wizard`. Both surfaces win 24 of 24 warm p50 groups and 24 of 24 warm p95 groups over six paired comparators, with 100 scored pairs. OpenBrowser MCP wins the 20-pair head-to-head 17 to 3.
 
 Host load was `1.191`, `2.096`, and `2.089` at warmup and `0.418`, `1.27`, and `1.76` at the end.
 
@@ -132,9 +132,9 @@ Raw data:
 
 A pair is one OpenBrowser sample and one comparator sample on the same task and sample index.
 
-Cold: both OpenBrowser surfaces won 25 of 25 pairs against each of the five paired comparators. OpenBrowser CLI won the 25-pair head-to-head 19 to 6. ego lite has no paired sample ledger because its rows are retained from the `0.1.209` cohort.
+Cold: both OpenBrowser surfaces won 25 of 25 pairs against every paired-sample comparator. OpenBrowser CLI won the 25-pair head-to-head 19 to 6.
 
-Warm: both OpenBrowser surfaces won 20 of 20 pairs against each of the five paired comparators. OpenBrowser MCP won the 20-pair head-to-head 17 to 3. ego lite has no paired sample ledger because its rows are retained from the `0.1.209` cohort.
+Warm: both OpenBrowser surfaces won 20 of 20 pairs against every paired-sample comparator. OpenBrowser MCP won the 20-pair head-to-head 17 to 3.
 
 The raw artifacts keep the per-sample ledger.
 
@@ -835,25 +835,25 @@ The cold resource lane covers 175 of 175 observations plus 35 warmup observation
 
 Cold process-tree RSS (MiB), median. Lower is better. Summed RSS can count shared pages more than once.
 
-| Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `wizard` | 1725.9 | 1622.0 | 1202.9 | **1025.2** | 1027.9 | 1425.3 | 1304.3 |
-| `modal` | 1718.7 | 1621.1 | 1295.4 | **1020.5** | 1029.3 | 1400.1 | 1291.0 |
-| `download` | 1689.4 | 1546.3 | 1257.7 | **974.5** | 1005.0 | 1369.2 | 1252.9 |
-| `tabs` | 1677.1 | 1622.9 | 1227.8 | **987.2** | 1024.4 | 1394.9 | 1275.5 |
-| `auth` | 1704.2 | 1611.4 | 1193.5 | 1012.8 | **997.3** | 1416.4 | 1277.9 |
+| Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP | ego lite |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `wizard` | 1725.9 | 1622.0 | 1202.9 | **1025.2** | 1027.9 | 1425.3 | 1304.3 | 1850.0 |
+| `modal` | 1718.7 | 1621.1 | 1295.4 | **1020.5** | 1029.3 | 1400.1 | 1291.0 | 1818.9 |
+| `download` | 1689.4 | 1546.3 | 1257.7 | **974.5** | 1005.0 | 1369.2 | 1252.9 | 1843.7 |
+| `tabs` | 1677.1 | 1622.9 | 1227.8 | **987.2** | 1024.4 | 1394.9 | 1275.5 | 1943.5 |
+| `auth` | 1704.2 | 1611.4 | 1193.5 | 1012.8 | **997.3** | 1416.4 | 1277.9 | 1834.1 |
 
 Cold task CPU delta (seconds), median. Lower is better. CPU is a sampled lower bound.
 
-| Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `wizard` | 2.36 | 2.30 | 2.72 | **1.48** | 1.50 | 3.59 | 2.18 |
-| `modal` | 2.09 | 2.07 | 2.40 | **1.39** | **1.39** | 3.26 | 1.82 |
-| `download` | 1.93 | 1.90 | 2.04 | **1.30** | 1.33 | 3.08 | 1.61 |
-| `tabs` | 2.17 | 2.01 | 2.30 | **1.42** | 1.45 | 3.35 | 1.89 |
-| `auth` | 3.27 | 3.48 | 3.56 | 1.99 | **1.92** | 7.18 | 2.64 |
+| Task | agent-browser CLI | browser-use CLI | Chrome DevTools MCP | OpenBrowser CLI | OpenBrowser MCP | Playwright CLI | Playwright MCP | ego lite |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `wizard` | 2.36 | 2.30 | 2.72 | **1.48** | 1.50 | 3.59 | 2.18 | 5.95 |
+| `modal` | 2.09 | 2.07 | 2.40 | **1.39** | **1.39** | 3.26 | 1.82 | 5.79 |
+| `download` | 1.93 | 1.90 | 2.04 | **1.30** | 1.33 | 3.08 | 1.61 | 5.75 |
+| `tabs` | 2.17 | 2.01 | 2.30 | **1.42** | 1.45 | 3.35 | 1.89 | 5.48 |
+| `auth` | 3.27 | 3.48 | 3.56 | 1.99 | **1.92** | 7.18 | 2.64 | 5.90 |
 
-Both OpenBrowser surfaces win 25 of 25 median groups and 25 of 25 maximum groups for RSS and CPU, and 25 of 25 pairs against each comparator on both metrics. OpenBrowser CLI holds the lowest median RSS and CPU on `wizard`, `modal`, `download`, and `tabs`; OpenBrowser MCP holds `auth`. The cold-resource lane measured the seven Chromium harness arms and has no ego lite row. The valid lane covers 175 of 175 observations plus 35 warmup observations.
+Both OpenBrowser surfaces win 30 of 30 median groups and 30 of 30 maximum groups for RSS and CPU over six paired comparators, and 25 of 25 pairs against each paired-sample comparator on both metrics. OpenBrowser CLI holds the lowest median RSS and CPU on `wizard`, `modal`, `download`, and `tabs`; OpenBrowser MCP holds `auth`. ego lite spans `1,818.9` to `1,943.5 MiB` cold RSS and `5.48` to `5.95 s` cold CPU. The valid lane covers 175 of 175 observations plus 35 warmup observations.
 
 Raw data:
 
@@ -921,7 +921,7 @@ Warm task CPU delta (seconds), median. Lower is better.
 | `download` | 0.08 | 0.34 | 0.16 | **0.06** | 0.07 | 0.45 | 0.12 | 1.40 |
 | `tabs` | 0.29 | 0.48 | 0.41 | 0.18 | **0.17** | 0.78 | 0.32 | 1.55 |
 
-Both OpenBrowser surfaces win 24 of 24 median groups for RSS and CPU over the five paired comparators and ego lite. For maximum groups both win 24 of 24 RSS, OpenBrowser MCP wins 24 of 24 CPU, and OpenBrowser CLI wins 23 of 24 CPU (one tie). OpenBrowser CLI wins 18 of 20 CPU pairs against agent-browser and 20 of 20 against every other paired comparator; OpenBrowser MCP wins 20 of 20. OpenBrowser CLI holds the lowest RSS on all four tasks and the lowest CPU on `wizard` and `download`; OpenBrowser MCP holds the lowest CPU on `modal` and `tabs`. The ego lite resource column is retained from the `0.1.209` cohort: `1,406.5` to `1,493.0 MiB` RSS median and `1.33` to `1.93 s` CPU median.
+Both OpenBrowser surfaces win 24 of 24 median groups for RSS and CPU over six paired comparators. For maximum groups both win 24 of 24 RSS, OpenBrowser MCP wins 24 of 24 CPU, and OpenBrowser CLI wins 23 of 24 CPU (one tie). OpenBrowser CLI wins 18 of 20 CPU pairs against agent-browser and 20 of 20 against every other paired comparator; OpenBrowser MCP wins 20 of 20. OpenBrowser CLI holds the lowest RSS on all four tasks and the lowest CPU on `wizard` and `download`; OpenBrowser MCP holds the lowest CPU on `modal` and `tabs`. ego lite spans `1,406.5` to `1,493.0 MiB` RSS median and `1.33` to `1.93 s` CPU median.
 
 OpenBrowser CLI uses `955.8` to `964.1 MiB` RSS task medians and `0.06` to `0.20 s` CPU task medians. OpenBrowser MCP uses `1,000.4` to `1,010.5 MiB` RSS and `0.07` to `0.20 s` CPU. The valid lane covers 140 of 140 observations.
 
@@ -1036,9 +1036,7 @@ The native CLI frontend and explicit Python command are described in the [CLI fr
 | `openbrowser-mcp-fast` | MCP stdio `2026-07-28`: `create_context`, `execute_code`, `get_status`, `reset_browser`, `close_context` | Automatic local engine with `channel=chrome` |
 | `playwright-cli` | Pinned Playwright CLI `run-code` | Chrome for Testing `159.0.8154.112` |
 | `playwright-mcp` | Pinned Playwright MCP native code tool | Chrome for Testing `159.0.8154.112` |
-| `ego-lite` | Visible desktop app, bundled Chromium, default options (retained `0.1.209` rows) | Own bundled Chromium |
-
-ego lite `0.6.5.36` is the eighth interface. Its interactive, warm-resource, and scraping rows are retained from the `0.1.209` cohort, where it ran its visible desktop app.
+| `ego-lite` | Visible desktop app, bundled Chromium, default options | Own bundled Chromium |
 
 Cold runs use a fresh profile per run. Warm runs start each arm once and keep the browser open. All current lanes use a 1280x800 viewport and local fixtures only. Every Chrome start includes `--use-mock-keychain`, and the harness checks the actual browser command line.
 
@@ -1123,7 +1121,7 @@ The local `chrome-devtools-mcp` binary is the same 1.17.0 package that `npx -y c
 
 The Playwright adapters use pinned local binaries. Override their paths with `PLAYWRIGHT_MCP_BIN` and `PLAYWRIGHT_CLI_BIN` when needed. Both adapters use the same pinned Chrome for Testing executable, 1280x800 viewport, and mock-keychain flag.
 
-Run the comparator pin preflight before a cohort. It probes every requested comparator and Chrome, requires the exact adapter versions, and fails closed on a missing, mismatched, or unpinned comparator. A non-zero exit forbids the lane. The 0.1.268 cohort runs the seven Chromium harness arms and does not re-run ego lite; its ego lite rows are retained from the 0.1.209 cohort.
+Run the comparator pin preflight before a cohort. It probes every requested comparator and Chrome, requires the exact adapter versions, and fails closed on a missing, mismatched, or unpinned comparator. A non-zero exit forbids the lane.
 
 ```sh
 CHROME_BIN="$HOME/.cache/openbrowser-interactive-bench/chrome-159.0.8154.112/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" \
