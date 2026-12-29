@@ -132,9 +132,7 @@ def _ego_cold_resources(path: Path) -> dict[str, dict[str, dict[str, float]]]:
     assert end.get("source_unchanged") is True, path
     assert end.get("binding_unchanged") is True, path
     samples = [
-        row
-        for row in lines
-        if row.get("record_type") in (None, "sample") and str(row.get("arm")) == EGO_LITE_ARM
+        row for row in lines if row.get("record_type") in (None, "sample") and str(row.get("arm")) == EGO_LITE_ARM
     ]
     assert len(samples) == len(COLD_TASKS) * COLD_SAMPLES, (path, len(samples))
     assert {str(row["task"]) for row in samples} == set(COLD_TASKS), path
@@ -157,8 +155,7 @@ def _ego_cold_resources(path: Path) -> dict[str, dict[str, dict[str, float]]]:
     for name, task_map in grouped.items():
         assert set(task_map) == set(COLD_TASKS), (path, name, sorted(task_map))
         summaries[name] = {
-            task: {"median": statistics.median(values), "maximum": max(values)}
-            for task, values in task_map.items()
+            task: {"median": statistics.median(values), "maximum": max(values)} for task, values in task_map.items()
         }
     return summaries
 
