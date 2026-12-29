@@ -2,6 +2,7 @@ import { ChevronDown, ChevronRight, CircleAlert, FolderGit2, GitPullRequest, Pin
 import { useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { flushSync } from "react-dom";
 import { elapsed, type Thread } from "../lib/workspace-types";
+import { projectDisplayLabel } from "../lib/project-label";
 import type { BrokerClient, Capabilities } from "../lib/protocol";
 import { Button, Input, ShowMore } from "../components/ui";
 import { ExternalLink } from "../components/ExternalLink";
@@ -102,7 +103,7 @@ export function ThreadList({
     }
     const groups: ProjectThreadGroup[] = [...byProject.entries()].map(([project, items]) => ({
       id: `project:${project || "__none__"}`,
-      label: project || "No project",
+      label: projectDisplayLabel(project),
       project: project || null,
       archived: false,
       latest: Math.max(...items.map((thread) => thread.updated_at_ms)),
@@ -313,7 +314,7 @@ export function ThreadList({
                             {thread.archived || thread.status === "archived" ? (
                               <div className="thread-meta">
                                 <FolderGit2 size={11} aria-hidden="true" />
-                                <span>{thread.project || "No project"}</span>
+                                <span title={thread.project ?? undefined}>{projectDisplayLabel(thread.project)}</span>
                                 {thread.branch ? <span className="thread-branch-text">{thread.branch}</span> : null}
                               </div>
                             ) : thread.branch ? (

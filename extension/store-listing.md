@@ -68,8 +68,11 @@ https://openbrowser.me/privacy (source: `extension/privacy.html`)
 
 ## 8. Screenshots
 
-- `extension/store/screenshot-1280x800-dark.png`
-- `extension/store/screenshot-1280x800-light.png`
+- `extension/store/screenshot-1280x800-dark.png`: threaded workspace with project groups, rich answer rendering, and the files inspector.
+- `extension/store/screenshot-1280x800-light.png`: the same workspace in the light theme.
+- `extension/store/screenshot-1280x800-intelligent-ui-dark.png`: numbered lists, nested bullets, a formatting table, and KaTeX math.
+- `extension/store/screenshot-1280x800-charts-dark.png`: an interactive multi-series chart with legend toggles and a data table.
+- `extension/store/screenshot-1280x800-workers-dark.png`: parallel worker cards in the Subagents inspector and live browser tab activity.
 
 ## 9. Promo images
 
