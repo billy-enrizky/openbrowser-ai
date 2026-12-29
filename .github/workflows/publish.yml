@@ -424,7 +424,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload "$GITHUB_REF_NAME" install.sh install.ps1 --clobber
+          gh release upload "$GITHUB_REF_NAME" install.sh install.ps1 --repo "$GITHUB_REPOSITORY" --clobber
 
   validate-skills-manifest:
     name: Validate skills.sh Manifest
