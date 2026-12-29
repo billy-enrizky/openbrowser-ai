@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import importlib.machinery
+import importlib.metadata
+import importlib.util
 import json
 import os
 import subprocess
@@ -39,9 +42,7 @@ HEAVY_PROBE = (
 )
 
 
-def _click_help(
-    args: list[str], terminal_width: int = 78, program: str = "openbrowser-ai"
-) -> str:
+def _click_help(args: list[str], terminal_width: int = 78, program: str = "openbrowser-ai") -> str:
     """Render the live Click help output for a canonical invocation."""
     from openbrowser.cli import main as group
 
@@ -129,13 +130,25 @@ def test_static_help_declines_noncanonical_shapes(args):
 
 
 def test_static_help_substitutes_the_program_name():
-    from openbrowser.cli_help_text import ROOT_HELP, static_help_text
+    from openbrowser.cli_help_text import static_help_text
 
+    canonical = static_help_text(["--help"], columns=80, program="openbrowser-ai")
     windows = static_help_text(["--help"], columns=80, program="openbrowser-ai.exe")
-    assert windows == ROOT_HELP.replace("Usage: openbrowser-ai", "Usage: openbrowser-ai.exe", 1)
+    assert canonical is not None and windows is not None
+    assert windows == canonical.replace("Usage: openbrowser-ai", "Usage: openbrowser-ai.exe", 1)
     scrape = static_help_text(["scrape", "--help"], columns=80, program="ob")
     assert scrape is not None
     assert scrape.splitlines()[0] == "Usage: ob scrape [OPTIONS] URL..."
+
+
+def test_root_help_usage_tracks_click_minor():
+    from openbrowser.cli_help_text import static_help_text
+
+    legacy = static_help_text(["--help"], columns=80, program="openbrowser-ai", click_version=(8, 4))
+    optional = static_help_text(["--help"], columns=80, program="openbrowser-ai", click_version=(8, 5))
+    assert legacy is not None and optional is not None
+    assert legacy.splitlines()[0] == "Usage: openbrowser-ai [OPTIONS] COMMAND [ARGS]..."
+    assert optional.splitlines()[0] == "Usage: openbrowser-ai [OPTIONS] [COMMAND] [ARGS]..."
 
 
 def test_program_name_matches_click_detection(monkeypatch):
@@ -181,7 +194,8 @@ def test_console_dash_h_still_exits_2_like_click(tmp_path):
     )
     assert result.returncode == 2
     assert result.stdout == ""
-    assert "No such option: -h" in result.stderr
+    assert "No such option" in result.stderr
+    assert "-h" in result.stderr
 
 
 def test_narrow_terminal_help_still_uses_click_wrapping(tmp_path):
@@ -193,9 +207,7 @@ def test_narrow_terminal_help_still_uses_click_wrapping(tmp_path):
         env=_base_env(tmp_path, columns="60"),
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout == _click_help(
-        ["--help"], terminal_width=58, program="python -m openbrowser.cli_entry"
-    )
+    assert result.stdout == _click_help(["--help"], terminal_width=58, program="python -m openbrowser.cli_entry")
 
 
 def test_static_help_fast_path_guards(monkeypatch):
@@ -212,3 +224,120 @@ def test_static_help_fast_path_guards(monkeypatch):
     assert _static_help_fast_path(["openbrowser-ai", "-p", "--help"]) is False
     assert _static_help_fast_path(["openbrowser-ai", "daemon", "--help"]) is False
     assert _static_help_fast_path(["openbrowser-ai", "config", "--help"]) is False
+
+
+def test_click_major_minor_matches_installed_metadata():
+    from openbrowser import cli_help_text
+
+    raw = importlib.metadata.version("click")
+    major, minor = (int(part) for part in raw.split(".")[:2])
+    assert cli_help_text._click_major_minor() == (major, minor)
+    assert cli_help_text.click_help_supported() is (major == 8 and 1 <= minor <= 5)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("8.5.1", (8, 5)),
+        ("8.1.8", (8, 1)),
+        ("9.0.0rc1", (9, 0)),
+        ("8", None),
+        ("bogus.1", None),
+        ("", None),
+    ],
+)
+def test_parse_click_major_minor(raw, expected):
+    from openbrowser.cli_help_text import _parse_click_major_minor
+
+    assert _parse_click_major_minor(raw) == expected
+
+
+def test_click_major_minor_reads_dist_info_without_importing_click(monkeypatch, tmp_path):
+    from openbrowser import cli_help_text
+
+    site = tmp_path / "site-packages"
+    package = site / "click"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (site / "click-8.5.1.dist-info").mkdir()
+    spec = importlib.machinery.ModuleSpec("click", loader=None, origin=str(package / "__init__.py"), is_package=True)
+    spec.submodule_search_locations = [str(package)]
+    calls = []
+
+    def fake_find_spec(name):
+        calls.append(name)
+        return spec if name == "click" else None
+
+    monkeypatch.setattr(importlib.util, "find_spec", fake_find_spec)
+    assert cli_help_text._click_major_minor() == (8, 5)
+    assert calls == ["click"]
+    (site / "click-8.3.1.dist-info").mkdir()
+    assert cli_help_text._click_major_minor() is None
+
+
+def test_click_major_minor_reads_single_module_dist_info(monkeypatch, tmp_path):
+    from openbrowser import cli_help_text
+
+    site = tmp_path / "site-packages"
+    site.mkdir()
+    module = site / "click.py"
+    module.write_text("", encoding="utf-8")
+    (site / "click-8.5.1.dist-info").mkdir()
+    spec = importlib.machinery.ModuleSpec("click", loader=None, origin=str(module), is_package=False)
+
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: spec if name == "click" else None)
+    assert cli_help_text._click_major_minor() == (8, 5)
+
+
+@pytest.mark.parametrize("version", [(8, 1), (8, 2), (8, 3), (8, 4), (8, 5)])
+def test_click_help_supported_known_versions(monkeypatch, version):
+    from openbrowser import cli_help_text
+
+    monkeypatch.setattr(cli_help_text, "_click_major_minor", lambda: version)
+    assert cli_help_text.click_help_supported() is True
+
+
+@pytest.mark.parametrize("version", [(8, 0), (8, 6), (9, 0), None])
+def test_click_help_supported_unknown_versions_decline(monkeypatch, version):
+    from openbrowser import cli_help_text
+
+    monkeypatch.setattr(cli_help_text, "_click_major_minor", lambda: version)
+    assert cli_help_text.click_help_supported() is False
+
+
+def test_unsupported_click_declines_console_static_help(monkeypatch):
+    from openbrowser import cli_entry
+
+    monkeypatch.setenv("COLUMNS", "80")
+    monkeypatch.setitem(sys.modules, "__main__", types.SimpleNamespace(__package__=None))
+    monkeypatch.setattr(sys, "argv", ["openbrowser-ai"])
+    module = sys.modules[cli_entry._static_help_fast_path.__globals__["click_help_supported"].__module__]
+    monkeypatch.setattr(module, "_click_major_minor", lambda: (8, 6))
+
+    assert module.click_help_supported() is False
+    assert cli_entry._static_help_fast_path(["openbrowser-ai", "--help"]) is False
+
+
+def test_root_group_uses_click_default_subcommand_metavar():
+    from openbrowser.cli import main as group
+
+    raw = importlib.metadata.version("click")
+    major_minor = tuple(int(part) for part in raw.split(".")[:2])
+    expected = "[COMMAND] [ARGS]..." if major_minor >= (8, 5) else "COMMAND [ARGS]..."
+    assert group.subcommand_metavar == expected
+    root = click.Context(group, info_name="openbrowser-ai", terminal_width=78)
+    assert group.get_help(root).splitlines()[0] == (f"Usage: openbrowser-ai [OPTIONS] {expected}")
+
+
+def test_supported_click_8_5_console_static_help_uses_optional_usage(monkeypatch, capsys):
+    from openbrowser import cli_entry
+
+    monkeypatch.setenv("COLUMNS", "80")
+    monkeypatch.setitem(sys.modules, "__main__", types.SimpleNamespace(__package__=None))
+    monkeypatch.setattr(sys, "argv", ["openbrowser-ai"])
+    module = sys.modules[cli_entry._static_help_fast_path.__globals__["click_help_supported"].__module__]
+    monkeypatch.setattr(module, "_click_major_minor", lambda: (8, 5))
+
+    assert cli_entry._static_help_fast_path(["openbrowser-ai", "--help"]) is True
+    output = capsys.readouterr().out
+    assert output.splitlines()[0] == "Usage: openbrowser-ai [OPTIONS] [COMMAND] [ARGS]..."

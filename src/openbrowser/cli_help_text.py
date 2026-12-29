@@ -4,10 +4,13 @@ Click wraps help at ``max(min(terminal columns, 80) - 2, 50)`` characters, so
 every terminal at least 80 columns wide renders the same 78-column text.
 These snapshots let the console entry answer canonical help invocations before
 importing Click, pydantic, dotenv, asyncio, or ``openbrowser.cli``. Narrower
-terminals keep the Click path because the wrapping depends on their width.
+terminals keep the Click path because the wrapping depends on their width, and
+an unsupported Click release keeps the Click path so the text always matches.
+Click 8.5 brackets the optional root command as ``[COMMAND] [ARGS]...``; the
+root snapshot follows the installed minor so the fast path matches Click.
 
 Keep ``tests/test_cli_static_help.py`` green: it compares every snapshot with
-the live Click output at width 78.
+the live Click output at width 78 and pins the compatible Click range.
 """
 
 from __future__ import annotations
@@ -20,8 +23,10 @@ MIN_TERMINAL_COLUMNS = 80
 PROGRAM_NAME = "openbrowser-ai"
 HELP_FLAG = "--help"
 
-ROOT_HELP = """\
-Usage: openbrowser-ai [OPTIONS] COMMAND [ARGS]...
+ROOT_USAGE = "Usage: openbrowser-ai [OPTIONS] COMMAND [ARGS]..."
+ROOT_USAGE_OPTIONAL = "Usage: openbrowser-ai [OPTIONS] [COMMAND] [ARGS]..."
+ROOT_HELP = f"""\
+{ROOT_USAGE}
 
   OpenBrowser - AI Agent for Web Automation
 
@@ -87,6 +92,8 @@ Commands:
   warm        Start the daemon and browser, then print the current URL as...
   web-search  Run OpenBrowser web search.
 """
+
+ROOT_HELP_OPTIONAL = ROOT_HELP.replace(ROOT_USAGE, ROOT_USAGE_OPTIONAL, 1)
 
 SUBCOMMAND_HELP = {
     "attach": """\
@@ -307,6 +314,61 @@ Options:
 }
 
 
+SUPPORTED_CLICK_MINORS = frozenset((8, minor) for minor in range(1, 6))
+
+
+def _parse_click_major_minor(version: str) -> tuple[int, int] | None:
+    parts = version.split(".")
+    if len(parts) < 2 or not parts[0].isdigit() or not parts[1].isdigit():
+        return None
+    return int(parts[0]), int(parts[1])
+
+
+def _click_major_minor() -> tuple[int, int] | None:
+    """Return the installed Click major.minor without importing Click."""
+    import importlib.util
+
+    try:
+        spec = importlib.util.find_spec("click")
+    except (ImportError, ValueError):
+        return None
+    if spec is None:
+        return None
+    directories: list[str] = []
+    if spec.submodule_search_locations:
+        directories = [os.path.dirname(os.path.abspath(location)) for location in spec.submodule_search_locations]
+    elif spec.origin:
+        directories = [os.path.dirname(os.path.abspath(spec.origin))]
+    versions: set[tuple[int, int]] = set()
+    for directory in directories:
+        try:
+            entries = os.listdir(directory)
+        except OSError:
+            continue
+        for entry in entries:
+            prefix = "click-"
+            suffix = ".dist-info"
+            if entry.startswith(prefix) and entry.endswith(suffix):
+                version = _parse_click_major_minor(entry[len(prefix) : -len(suffix)])
+                if version is not None:
+                    versions.add(version)
+    if len(versions) == 1:
+        return next(iter(versions))
+    return None
+
+
+def click_help_supported(version: tuple[int, int] | None = None) -> bool:
+    """Return True when Click's help layout matches the pinned snapshots.
+
+    Click 8.1 through 8.4 render the root usage with ``COMMAND [ARGS]...`` and
+    Click 8.5 renders ``[COMMAND] [ARGS]...``. Both are pinned; newer Click
+    versions fall back to Click until a snapshot is revalidated.
+    """
+    if version is None:
+        version = _click_major_minor()
+    return version in SUPPORTED_CLICK_MINORS
+
+
 def program_name() -> str | None:
     """Return the usage-line program name Click would print, or None.
 
@@ -323,7 +385,10 @@ def program_name() -> str | None:
 
 
 def static_help_text(
-    args: list[str], columns: int | None = None, program: str | None = None
+    args: list[str],
+    columns: int | None = None,
+    program: str | None = None,
+    click_version: tuple[int, int] | None = None,
 ) -> str | None:
     """Return static help for a canonical help invocation, or None."""
     if columns is None:
@@ -335,7 +400,8 @@ def static_help_text(
         if program is None:
             return None
     if len(args) == 1 and args[0] == HELP_FLAG:
-        text = ROOT_HELP
+        version = click_version if click_version is not None else _click_major_minor()
+        text = ROOT_HELP_OPTIONAL if version is not None and version >= (8, 5) else ROOT_HELP
     elif len(args) == 2 and args[1] == HELP_FLAG:
         text = SUBCOMMAND_HELP.get(args[0])
         if text is None:

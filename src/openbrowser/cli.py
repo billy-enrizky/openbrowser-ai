@@ -7,7 +7,7 @@ import sys
 from collections.abc import Awaitable, Callable
 from typing import Any, Literal, cast
 
-from openbrowser.cli_help_text import static_help_text
+from openbrowser.cli_help_text import click_help_supported, static_help_text
 from openbrowser.cli_modes import (
 	CliMode,
 	classify_warm_args,
@@ -204,7 +204,7 @@ if _mode is None and _RUN_FAST_PATHS:
 
 if _RUN_FAST_PATHS:
 	_static_help = static_help_text(sys.argv[1:])
-	if _static_help is not None:
+	if _static_help is not None and click_help_supported():
 		sys.stdout.write(_static_help)
 		sys.exit(0)
 

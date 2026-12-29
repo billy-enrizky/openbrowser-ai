@@ -77,7 +77,9 @@ def test_static_help_skips_the_help_cache(tmp_path):
     )
 
     assert static.returncode == 0, static.stderr
-    assert "Usage: openbrowser-ai [OPTIONS] COMMAND [ARGS]..." in static.stdout
+    from openbrowser.cli_help_text import static_help_text
+
+    assert static.stdout == static_help_text(["--help"], columns=80, program="openbrowser-ai")
     assert not list((tmp_path / "openbrowser" / "help").glob("*.txt"))
 
     cached = _run_cli("--help", "extra", env=env)
