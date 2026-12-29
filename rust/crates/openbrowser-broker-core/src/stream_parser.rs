@@ -260,6 +260,11 @@ pub fn is_harness_stderr_noise(harness_id: &str, line: &str) -> bool {
     is_timestamp_tracing_log(trimmed)
 }
 
+/// True for a line that is meant to be a JSON event, so it must never become assistant text.
+fn looks_like_json_line(line: &str) -> bool {
+    matches!(line.trim_start().chars().next(), Some('{') | Some('['))
+}
+
 /// Collects what an agent writes to its error stream, without its log lines. It explains a failure.
 #[derive(Default)]
 pub struct ErrorText {
@@ -306,6 +311,8 @@ pub struct HarnessStreamParser {
     /// True after an error that a completed turn has not answered yet.
     saw_error: bool,
     saw_stream_delta: bool,
+    /// True while the rest of an oversized JSON line is being skipped up to its newline.
+    discarding_json_line: bool,
 }
 
 impl HarnessStreamParser {
@@ -325,12 +332,13 @@ impl HarnessStreamParser {
             saw_text: false,
             saw_error: false,
             saw_stream_delta: false,
+            discarding_json_line: false,
         }
     }
 
     fn buffer_limit(&self) -> usize {
         let candidate = self.buffer.trim_start();
-        if candidate.is_empty() || candidate.starts_with('{') {
+        if candidate.is_empty() || looks_like_json_line(candidate) {
             return MAX_PARSER_JSON_LINE_CHARS;
         }
         MAX_PARSER_BUFFER_CHARS
@@ -341,25 +349,53 @@ impl HarnessStreamParser {
             return Vec::new();
         }
         let mut events = Vec::new();
-        self.buffer.push_str(text);
+        let mut incoming = text;
+        if self.discarding_json_line {
+            // The rest of an oversized JSON event is control data, never assistant text.
+            let Some(pos) = incoming.find('\n') else {
+                return events;
+            };
+            self.discarding_json_line = false;
+            incoming = &incoming[pos + 1..];
+            if incoming.is_empty() {
+                return events;
+            }
+        }
+        self.buffer.push_str(incoming);
         while let Some(pos) = self.buffer.find('\n') {
             let line: String = self.buffer.drain(..=pos).collect();
             let line = line.trim_end_matches('\n').trim_end_matches('\r');
+            if looks_like_json_line(line) && line.chars().count() > MAX_PARSER_JSON_LINE_CHARS {
+                // A JSON event over the assembly limit is dropped, never spilled as text.
+                continue;
+            }
             events.extend(self.parse_line(line));
         }
         if self.buffer.chars().count() > self.buffer_limit() {
             let buffered = std::mem::take(&mut self.buffer);
-            events.extend(self.delta_str(&buffered));
+            if looks_like_json_line(&buffered) {
+                self.discarding_json_line = true;
+            } else {
+                events.extend(self.delta_str(&buffered));
+            }
         }
         events
     }
 
     pub fn flush(&mut self) -> Vec<Value> {
+        if self.discarding_json_line {
+            self.discarding_json_line = false;
+            self.buffer.clear();
+            return Vec::new();
+        }
         if self.buffer.is_empty() {
             return Vec::new();
         }
         let buffered = std::mem::take(&mut self.buffer);
         let line = buffered.trim_end_matches('\r');
+        if looks_like_json_line(line) && line.chars().count() > MAX_PARSER_JSON_LINE_CHARS {
+            return Vec::new();
+        }
         self.parse_line(line)
     }
 
@@ -371,6 +407,11 @@ impl HarnessStreamParser {
             Ok(value) if value.is_object() => value,
             _ => {
                 if is_harness_stderr_noise(&self.harness_id, line) {
+                    return Vec::new();
+                }
+                if looks_like_json_line(line) {
+                    // A line that looks like JSON is harness control data. An unreadable
+                    // one is dropped instead of leaking raw JSON into the answer.
                     return Vec::new();
                 }
                 self.saw_text = true;
@@ -1608,8 +1649,78 @@ mod tests {
         for event in bounded.feed("\n") {
             emitted += event["text"].as_str().map(str::len).unwrap_or(0);
         }
-        assert_eq!(emitted, oversized.len());
+        assert_eq!(
+            emitted, 0,
+            "an oversized JSON event must never become assistant text"
+        );
         assert!(bounded.buffer.is_empty());
+        assert!(!bounded.discarding_json_line);
+        let after = bounded.feed(
+            "{\"type\":\"item.completed\",\"item\":{\"id\":\"m2\",\"type\":\"agent_message\",\"text\":\"safe answer\"}}\n",
+        );
+        assert_eq!(said(&after), "safe answer");
+    }
+
+    #[test]
+    fn oversized_codex_command_execution_never_leaks_raw_json_into_the_answer() {
+        let huge_output = "z".repeat(MAX_PARSER_JSON_LINE_CHARS + 10_000);
+        let oversized = json!({
+            "type": "item.completed",
+            "item": {
+                "id": "item_18",
+                "type": "command_execution",
+                "command": "grep -R tab: ~/.codex",
+                "aggregated_output": huge_output,
+                "exit_code": 0
+            }
+        })
+        .to_string();
+        let mut parser = HarnessStreamParser::new("codex");
+        let mut events = parser.feed(concat!(
+            "{\"type\":\"thread.started\",\"thread_id\":\"sess-raw\"}\n",
+            "{\"type\":\"item.started\",\"item\":{\"id\":\"item_18\",\"type\":\"command_execution\",\"command\":\"grep -R tab: ~/.codex\"}}\n"
+        ));
+        for chunk in oversized.as_bytes().chunks(60_000) {
+            events.extend(parser.feed(std::str::from_utf8(chunk).unwrap()));
+        }
+        events.extend(parser.feed("\n"));
+        events.extend(parser.feed(concat!(
+            "{\"type\":\"item.completed\",\"item\":{\"id\":\"msg-1\",\"type\":\"agent_message\",\"text\":\"Here is the tab.\"}}\n",
+            "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}\n"
+        )));
+        let deltas: String = events
+            .iter()
+            .filter(|event| event["type"] == "delta")
+            .map(|event| event["text"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(deltas, "Here is the tab.");
+        assert!(!deltas.contains("command_execution"));
+        assert!(!deltas.contains("aggregated_output"));
+        assert!(events
+            .iter()
+            .any(|event| event["type"] == "tool" && event["call_id"] == "item_18"));
+        assert!(events.iter().any(|event| event["type"] == "usage"));
+        assert!(parser.buffer.is_empty());
+    }
+
+    #[test]
+    fn malformed_json_like_lines_are_dropped_not_shown_as_text() {
+        for line in [
+            "{\"type\":\"item.completed\",\"broken\n",
+            "[1,2,3]\n",
+            "   {not json}\n",
+        ] {
+            let mut parser = HarnessStreamParser::new("codex");
+            let events = parser.feed(line);
+            assert!(
+                events.iter().all(|event| event["type"] != "delta"),
+                "raw JSON leaked for {line:?}: {events:?}"
+            );
+            let next = parser.feed(
+                "{\"type\":\"item.completed\",\"item\":{\"id\":\"m\",\"type\":\"agent_message\",\"text\":\"ok\"}}\n",
+            );
+            assert_eq!(said(&next), "ok");
+        }
     }
 
     #[test]
