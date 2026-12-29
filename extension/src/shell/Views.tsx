@@ -32,7 +32,7 @@ import { RichText } from "../components/RichText";
 import { isRichText } from "../lib/rich-text";
 import { activeProfileForHarness, defaultSelectionForHarness, GIT_NETWORK_TIMEOUT_MS, MAX_ATTACHMENT_CONTENT_CHARS, modelsForProfile, PICK_FOLDER_TIMEOUT_MS, profilesForHarness, selectionForProfile, usageBreakdown, userErrorMessage, type BrokerClient, type Capabilities, type Selection } from "../lib/protocol";
 import { useWorkspaceStore } from "../state/store";
-import { activeSubagents, isActiveSubagent, mergeSubagent, subagentStatusLabel } from "../lib/subagents";
+import { activeSubagents, isActiveSubagent, mergeSubagent, mergeSubagentList, subagentStatusLabel } from "../lib/subagents";
 import { eventLabel, type AgentRun, type Automation, type Connector, type ImportedHarness, type ImportedSession, type ImportStatus, type Project, type RunSubagent, type Worktree, type RunTool, type SkillInventory, type Thread, type ThreadMessage, type ThreadQueueState } from "../lib/workspace-types";
 import { SessionMessages } from "./SessionMessages";
 import { HostsSettings } from "./HostsSettings";
@@ -52,6 +52,16 @@ import {
 } from "../lib/tab-mentions";
 
 const ACTIVE_RUN_STATUSES = new Set(["starting", "running", "streaming", "stopping"]);
+const TERMINAL_RUN_STATUSES = new Set(["completed", "failed", "stopped"]);
+const RUN_STATUS_RANK: Record<string, number> = {
+  starting: 0,
+  running: 1,
+  streaming: 2,
+  stopping: 3,
+  completed: 4,
+  failed: 4,
+  stopped: 4,
+};
 const MAX_RUN_ASSISTANT_CHARS = 131_072;
 const ASSISTANT_RENDER_CHARS = 16_000;
 const ASSISTANT_RENDER_STEP = 8_000;
@@ -127,6 +137,7 @@ interface RunDraft {
   timed_out: boolean;
   started_at_ms: number | null;
   finished_at_ms: number | null;
+  updated_at_ms: number;
 }
 
 function codePointLength(value: string): number {
@@ -149,15 +160,70 @@ function draftFromRun(run: AgentRun): RunDraft {
     timed_out: Boolean(run.timed_out),
     started_at_ms: run.started_at_ms,
     finished_at_ms: run.finished_at_ms,
+    updated_at_ms: run.updated_at_ms,
   };
+}
+
+function runStatusRank(status: string): number {
+  return RUN_STATUS_RANK[status] ?? 0;
 }
 
 function mergeTool(tools: RunTool[], incoming: RunTool): RunTool[] {
   const next = [...tools];
   const at = incoming.call_id ? next.findIndex((item) => item.call_id === incoming.call_id) : -1;
-  if (at >= 0) next[at] = incoming;
-  else if (!next.some((item) => item.name === incoming.name && item.status === incoming.status && item.summary === incoming.summary)) next.push(incoming);
+  if (at >= 0) {
+    const existing = next[at];
+    const existingTs = Number(existing.ts);
+    const incomingTs = Number(incoming.ts);
+    const olderRevision =
+      Number.isFinite(existingTs)
+      && Number.isFinite(incomingTs)
+      && existingTs > 0
+      && incomingTs > 0
+      && incomingTs < existingTs;
+    const staleStarted = incoming.status === "started" && existing.status !== "started";
+    if (!olderRevision && !staleStarted) next[at] = incoming;
+  } else if (!next.some((item) => item.name === incoming.name && item.status === incoming.status && item.summary === incoming.summary)) {
+    next.push(incoming);
+  }
   return next.slice(-200);
+}
+
+function mergeRunDraft(previous: RunDraft | null, record: AgentRun): RunDraft {
+  const incoming = draftFromRun(record);
+  if (!previous || previous.run_id !== incoming.run_id) return incoming;
+  const previousUpdated = Number.isFinite(previous.updated_at_ms) ? previous.updated_at_ms : 0;
+  const incomingUpdated = Number.isFinite(incoming.updated_at_ms) ? incoming.updated_at_ms : 0;
+  const incomingWins = incomingUpdated >= previousUpdated;
+  const status = runStatusRank(incoming.status) >= runStatusRank(previous.status) ? incoming.status : previous.status;
+  const keepPreviousText = previous.nextOffset > incoming.nextOffset;
+  const tools = incoming.tools.reduce((list, tool) => mergeTool(list, tool), previous.tools);
+  const subagents = mergeSubagentList(previous.subagents, incoming.subagents);
+  const hasUsage = Object.keys(incoming.usage).length > 0;
+  return {
+    ...incoming,
+    text: keepPreviousText ? previous.text : incoming.text,
+    nextOffset: Math.max(previous.nextOffset, incoming.nextOffset),
+    output_truncated: previous.output_truncated || incoming.output_truncated,
+    tools,
+    subagents,
+    subagents_truncated: Boolean(previous.subagents_truncated || incoming.subagents_truncated),
+    status,
+    error: incoming.error ?? previous.error,
+    usage: incomingWins ? (hasUsage ? incoming.usage : previous.usage) : (Object.keys(previous.usage).length > 0 ? previous.usage : incoming.usage),
+    harness_session_id: incoming.harness_session_id ?? previous.harness_session_id,
+    timed_out: Boolean(previous.timed_out || incoming.timed_out),
+    started_at_ms: previous.started_at_ms ?? incoming.started_at_ms,
+    finished_at_ms: TERMINAL_RUN_STATUSES.has(status) ? previous.finished_at_ms ?? incoming.finished_at_ms : incoming.finished_at_ms ?? previous.finished_at_ms,
+    updated_at_ms: Math.max(previousUpdated, incomingUpdated),
+  };
+}
+
+function mergeRunRecord(previous: AgentRun | null, incoming: AgentRun): AgentRun {
+  if (!previous || previous.run_id !== incoming.run_id) return incoming;
+  if (runStatusRank(incoming.status) < runStatusRank(previous.status)) return previous;
+  if (incoming.updated_at_ms < previous.updated_at_ms && runStatusRank(incoming.status) === runStatusRank(previous.status)) return previous;
+  return incoming;
 }
 
 function selectionForThread(thread: Thread, capabilities: Capabilities, fallback: Selection | null): Selection | null {
@@ -465,21 +531,39 @@ export function ThreadsView({
     draftRef.current = draft;
   }, [draft]);
 
+  const commitRunDraft = useCallback((next: RunDraft | null | ((previous: RunDraft | null) => RunDraft | null)) => {
+    const previous = runDraftRef.current;
+    const resolved = typeof next === "function" ? next(previous) : next;
+    runDraftRef.current = resolved;
+    setRunDraft(resolved);
+  }, []);
+
+  const applyRunRecord = useCallback((record: AgentRun) => {
+    const merged = mergeRunDraft(runDraftRef.current, record);
+    commitRunDraft(merged);
+    setLastRun((previous) => mergeRunRecord(previous, record));
+    setActiveRun((previous) => {
+      if (!ACTIVE_RUN_STATUSES.has(merged.status)) {
+        return previous?.run_id === record.run_id ? null : previous;
+      }
+      if (previous && previous.run_id === record.run_id && previous.updated_at_ms > record.updated_at_ms) return previous;
+      return record;
+    });
+    setRunRecords((previous) => [record, ...previous.filter((item) => item.run_id !== record.run_id)].slice(0, 200));
+  }, [commitRunDraft]);
+
   const refreshRun = useCallback(
     async (runId: string): Promise<AgentRun | null> => {
       try {
         const result = await broker.request("run.get", { run_id: runId });
         const record = result.run as AgentRun;
-        setLastRun(record);
-        setActiveRun(ACTIVE_RUN_STATUSES.has(record.status) ? record : null);
-        setRunDraft(draftFromRun(record));
-        setRunRecords((previous) => [record, ...previous.filter((item) => item.run_id !== record.run_id)].slice(0, 200));
+        applyRunRecord(record);
         return record;
       } catch {
         return null;
       }
     },
-    [broker],
+    [applyRunRecord, broker],
   );
 
   const load = useCallback(async () => {
@@ -491,7 +575,7 @@ export function ThreadsView({
       setTimeline([]);
       setActiveRun(null);
       setLastRun(null);
-      setRunDraft(null);
+      commitRunDraft(null);
       setRunRecords([]);
       setQueueState(null);
       setDraftStatus("idle");
@@ -545,15 +629,24 @@ export function ThreadsView({
       }
       if (latestFull) {
         const full = latestFull;
+        const merged = mergeRunDraft(runDraftRef.current, full);
         setRunRecords([full, ...records.filter((record) => record.run_id !== full.run_id)].slice(0, 200));
-        setLastRun(full);
-        setActiveRun(ACTIVE_RUN_STATUSES.has(full.status) ? full : null);
-        setRunDraft(draftFromRun(full));
+        setLastRun((previous) => mergeRunRecord(previous, full));
+        setActiveRun((previous) => {
+          if (!ACTIVE_RUN_STATUSES.has(merged.status)) return previous?.run_id === full.run_id ? null : previous;
+          if (previous && previous.run_id === full.run_id && previous.updated_at_ms > full.updated_at_ms) return previous;
+          return full;
+        });
+        commitRunDraft(merged);
       } else {
         setRunRecords(records);
-        setLastRun(latest);
-        setActiveRun(latest && ACTIVE_RUN_STATUSES.has(latest.status) ? latest : null);
-        if (!latest) setRunDraft(null);
+        setLastRun((previous) => (latest ? mergeRunRecord(previous, latest) : null));
+        setActiveRun((previous) => {
+          if (!latest) return previous?.run_id ? null : previous;
+          if (!ACTIVE_RUN_STATUSES.has(latest.status)) return previous?.run_id === latest.run_id ? null : previous;
+          return latest;
+        });
+        if (!latest) commitRunDraft(null);
       }
       setTimeline(
         (audit.events ?? []).filter(
@@ -568,7 +661,7 @@ export function ThreadsView({
     } finally {
       if (seq === loadSeqRef.current) setLoading(false);
     }
-  }, [broker, thread?.thread_id]);
+  }, [broker, thread?.thread_id, commitRunDraft]);
 
   const showEarlier = async () => {
     if (!thread || loadingEarlier) return;
@@ -594,13 +687,13 @@ export function ThreadsView({
     earlierShownRef.current = false;
     setEarlierIndex(null);
     setMessages([]);
-    setRunDraft(null);
+    commitRunDraft(null);
     setExpandedToolRuns({});
     setActiveRun(null);
     setLastRun(null);
     setRunRecords([]);
     void load();
-  }, [thread?.thread_id, load]);
+  }, [thread?.thread_id, load, commitRunDraft]);
 
   const connected = store.status === "connected";
   const queuePausedWithPending = Boolean(queueState?.paused && queueState.queue.length > 0);
@@ -653,11 +746,7 @@ export function ThreadsView({
       const result = (await broker.request("thread.queue.resume", { thread_id: thread.thread_id })) as { resumed?: boolean; run?: AgentRun | null };
       await load();
       onRefresh();
-      if (result?.run) {
-        setActiveRun(result.run);
-        setLastRun(result.run);
-        setRunDraft(draftFromRun(result.run));
-      }
+      if (result?.run) applyRunRecord(result.run);
       toast.success(result?.resumed ? "Queue resumed" : "Nothing to resume");
     } catch (error) {
       toast.error(userErrorMessage(error, "Could not resume queue"));
@@ -763,7 +852,7 @@ export function ThreadsView({
           return;
         }
         if (offset < current.nextOffset) return;
-        setRunDraft((previous) => {
+        commitRunDraft((previous) => {
           if (!previous || previous.run_id !== runId || previous.nextOffset !== offset) return previous;
           const remaining = Math.max(0, MAX_RUN_ASSISTANT_CHARS - codePointLength(previous.text));
           const points = Array.from(text);
@@ -773,36 +862,36 @@ export function ThreadsView({
             text: previous.text + accepted,
             nextOffset: previous.nextOffset + codePointLength(accepted),
             output_truncated: previous.output_truncated || points.length > remaining,
-            status: "streaming",
+            status: ACTIVE_RUN_STATUSES.has(previous.status) ? "streaming" : previous.status,
           };
         });
         return;
       }
       if (event.event === "run.session") {
         const sessionId = typeof payload.session_id === "string" ? payload.session_id : null;
-        setRunDraft((previous) => previous && previous.run_id === runId ? { ...previous, harness_session_id: sessionId } : previous);
+        commitRunDraft((previous) => previous && previous.run_id === runId ? { ...previous, harness_session_id: sessionId ?? previous.harness_session_id } : previous);
         return;
       }
       if (event.event === "run.tool") {
         const incoming = payload.tool as RunTool;
         if (!incoming) return;
-        setRunDraft((previous) => previous && previous.run_id === runId ? { ...previous, tools: mergeTool(previous.tools, incoming), status: "streaming" } : previous);
+        commitRunDraft((previous) => previous && previous.run_id === runId ? { ...previous, tools: mergeTool(previous.tools, incoming), status: ACTIVE_RUN_STATUSES.has(previous.status) ? "streaming" : previous.status } : previous);
         return;
       }
       if (event.event === "run.subagent") {
         const incoming = payload.subagent as RunSubagent | undefined;
         if (!incoming) return;
-        setRunDraft((previous) => previous && previous.run_id === runId ? { ...previous, subagents: mergeSubagent(previous.subagents, incoming), status: ACTIVE_RUN_STATUSES.has(previous.status) ? "streaming" : previous.status } : previous);
+        commitRunDraft((previous) => previous && previous.run_id === runId ? { ...previous, subagents: mergeSubagent(previous.subagents, incoming), status: ACTIVE_RUN_STATUSES.has(previous.status) ? "streaming" : previous.status } : previous);
         return;
       }
       if (event.event === "run.usage") {
         const usage = (payload.usage ?? {}) as Record<string, unknown>;
-        setRunDraft((previous) => previous && previous.run_id === runId ? { ...previous, usage } : previous);
+        commitRunDraft((previous) => previous && previous.run_id === runId ? { ...previous, usage: { ...previous.usage, ...usage } } : previous);
         return;
       }
       if (event.event === "run.error") {
         const message = String(payload.message ?? "Agent run failed");
-        setRunDraft((previous) => previous && previous.run_id === runId ? { ...previous, error: message } : previous);
+        commitRunDraft((previous) => previous && previous.run_id === runId ? { ...previous, error: message } : previous);
         return;
       }
       if (["run.completed", "run.failed", "run.stopped"].includes(event.event)) {
@@ -815,7 +904,7 @@ export function ThreadsView({
         })();
       }
     });
-  }, [broker, load, onRefresh, refreshQueue, refreshRun, thread?.thread_id]);
+  }, [broker, commitRunDraft, load, onRefresh, refreshQueue, refreshRun, thread?.thread_id]);
 
   useEffect(() => {
     const element = conversationRef.current;
@@ -1027,9 +1116,7 @@ export function ThreadsView({
             ...buildTabMentionProvenance(prompt, useWorkspaceStore.getState().tabs),
           },
         })) as AgentRun;
-        setActiveRun(run);
-        setLastRun(run);
-        setRunDraft(draftFromRun(run));
+        applyRunRecord(run);
         onRunChange?.(run);
         await load();
       } else {
@@ -1073,9 +1160,8 @@ export function ThreadsView({
     setStopping(true);
     try {
       const stopped = (await broker.request("run.stop", { run_id: target.run_id })) as AgentRun;
-      setLastRun(stopped);
+      applyRunRecord(stopped);
       setActiveRun(null);
-      setRunDraft(draftFromRun(stopped));
       onRunChange?.(stopped);
       const receipt = stopped.receipt ?? {};
       if (receipt.process_group_alive || receipt.leader_alive) toast.error("Process tree is still alive");
