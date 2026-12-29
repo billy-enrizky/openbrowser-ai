@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import runpy
+import shutil
 import statistics
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -269,6 +272,108 @@ def test_explorer_component_is_wired_into_the_comparison_page():
     assert 'import { BenchmarkExplorer } from "/snippets/BenchmarkExplorer.jsx"' in page
     assert 'defaultLane="cold"' in page
     assert 'defaultLane="scraping"' in page
+
+
+def test_explorer_chart_scale_handles_zero_best_without_overlapping_labels():
+    component = (ROOT / "docs" / "snippets" / "BenchmarkExplorer.jsx").read_text(encoding="utf-8")
+    assert "barPosition(tick.value, best, worst)" in component
+    assert 'scale.kind === "linear"' in component
+    assert "linear scale from zero when the task best is zero" in component
+    assert "summaryMethod" in component
+    assert "arithmetic mean when a metric includes a zero task median" in component
+
+    raw = OUTPUT.read_text(encoding="utf-8")
+    data = json.loads(raw[raw.index("{") : raw.rindex(";")])
+    lane = next(entry for entry in data["lanes"] if entry["id"] == "scraping")
+    metric = next(entry for entry in lane["metrics"] if entry["id"] == "cpu")
+    zero_best_worsts = []
+    for task in lane["tasks"]:
+        values = [
+            value
+            for value in metric["rows"][task["id"]].values()
+            if isinstance(value, (int, float)) and math.isfinite(value)
+        ]
+        if min(values) == 0:
+            zero_best_worsts.append(max(values))
+    assert zero_best_worsts
+
+    node = shutil.which("node")
+    assert node is not None, "node is required to verify the docs explorer chart scale"
+    helpers = component[
+        component.index("function formatValue(") : component.index("export function BenchmarkExplorer(")
+    ]
+    arm_values = {arm["id"]: [metric["rows"][task["id"]][arm["id"]] for task in lane["tasks"]] for arm in lane["arms"]}
+    script = (
+        helpers
+        + f"""
+const worsts = {json.dumps(zero_best_worsts)};
+const zero = worsts.map((worst) => {{
+  const ticks = axisTicks(0, worst);
+  return {{
+    labels: ticks.map((tick) => tick.label),
+    positions: ticks.map((tick) => barPosition(tick.value, 0, worst)),
+    bars: [0, worst / 4, worst / 2, worst].map((value) => barPosition(value, 0, worst)),
+  }};
+}});
+const ratioBest = 4.582;
+const ratioWorst = 3057.379;
+const ratioTicks = axisTicks(ratioBest, ratioWorst);
+const armValues = {json.dumps(arm_values)};
+const methods = Object.fromEntries(
+  Object.entries(armValues).map(([arm, values]) => [arm, summaryMethod(values)]),
+);
+const cpuMethod = summaryMethod(Object.values(armValues).flat());
+const ranked = Object.entries(armValues)
+  .map(([arm, values]) => [arm, summaryMean(values, cpuMethod)])
+  .sort((left, right) => left[1] - right[1]);
+process.stdout.write(JSON.stringify({{
+  zero,
+  ratioLabels: ratioTicks.map((tick) => tick.label),
+  ratioPositions: ratioTicks.map((tick) => barPosition(tick.value, ratioBest, ratioWorst)),
+  ratioBounds: [barPosition(ratioBest, ratioBest, ratioWorst), barPosition(ratioWorst, ratioBest, ratioWorst)],
+  methods,
+  cpuMethod,
+  ranked,
+  multipliers: [multiplier(0, 0), multiplier(1114.961, 0), multiplier(4.582, 4.582), multiplier(9.164, 4.582)],
+}}));
+"""
+    )
+    completed = subprocess.run([node, "-e", script], check=True, capture_output=True, text=True)
+    result = json.loads(completed.stdout)
+
+    for row in result["zero"]:
+        assert len(row["labels"]) == 5
+        assert row["labels"][0] == "0"
+        assert all(not label.endswith("x") for label in row["labels"])
+        assert row["positions"] == pytest.approx([4, 28, 52, 76, 100])
+        assert all(right - left >= 20 for left, right in zip(row["positions"], row["positions"][1:], strict=False))
+        assert all(math.isfinite(position) for position in row["bars"])
+        assert row["bars"] == sorted(row["bars"])
+        assert row["bars"][0] == pytest.approx(4)
+        assert row["bars"][-1] == pytest.approx(100)
+    largest = result["zero"][zero_best_worsts.index(max(zero_best_worsts))]
+    assert largest["labels"][-1] == f"{round(max(zero_best_worsts)):,}"
+
+    assert result["ratioLabels"] == ["1x", "2x", "3x", "5x", "10x", "20x", "30x", "50x", "100x", "300x"]
+    assert all(math.isfinite(position) for position in result["ratioPositions"])
+    assert result["ratioPositions"] == sorted(result["ratioPositions"])
+    assert result["ratioBounds"] == pytest.approx([4, 100])
+
+    assert result["cpuMethod"] == "arithmetic"
+    assert result["methods"]["lightpanda"] == "geometric"
+    assert result["methods"]["openbrowser-no-render"] == "arithmetic"
+    assert [arm for arm, _ in result["ranked"]] == [
+        "openbrowser-no-render",
+        "openbrowser-full",
+        "openbrowser-lightweight",
+        "lightpanda",
+        "firecrawl-local",
+        "playwright-mcp",
+        "playwright-cli",
+        "ego-lite",
+    ]
+    assert [value for _, value in result["ranked"]] == pytest.approx([0, 2, 2, 16, 118, 208, 228, 712.635])
+    assert result["multipliers"] == ["n/a", "n/a", "1.0x", "2.0x"]
 
 
 def test_docs_provenance_matches_the_public_manifest():
