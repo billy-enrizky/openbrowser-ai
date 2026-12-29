@@ -151,6 +151,7 @@ def test_retained_typing_block_is_bound_to_the_prior_cohort() -> None:
 
 
 TOC_BLOCK = re.compile(r"<!-- toc:start -->.*?<!-- toc:end -->", re.S)
+MDX_TOC_BLOCK = re.compile(r"\{/\* toc:start \*/\}.*?\{/\* toc:end \*/\}", re.S)
 
 
 def _current_surface_text(path: Path) -> str:
@@ -162,7 +163,20 @@ def _current_surface_text(path: Path) -> str:
     elif path == ROOT / "benchmarks/scraping/README.md":
         text = TOC_BLOCK.sub("", text)
         text = re.sub(r"### 2\.3\..*?(?=## 3\. )", "", text, flags=re.S)
+    elif path == ROOT / "docs/comparison.mdx":
+        text = MDX_TOC_BLOCK.sub("", text)
+        text = re.sub(r"### 4\.8\..*?(?=## 5\. )", "", text, flags=re.S)
     return text
+
+
+def test_comparison_page_keeps_the_ego_lite_reference() -> None:
+    page = (ROOT / "docs/comparison.mdx").read_text(encoding="utf-8")
+    assert "### 4.8. ego lite reference (0.6.5.36)" in page
+    section = page.split("### 4.8.")[1].split("## 5.")[0]
+    manifest = json.loads((ROOT / "benchmarks/public_numbers/openbrowser-0.1.209.json").read_text(encoding="utf-8"))
+    ego = manifest["interactive"]["cold"]["latency"]["wizard"]["ego-lite"]["p50_ms"]
+    assert f"{ego:,.1f}" in section
+    assert "0.6.5.36" in section
 
 
 def test_public_surfaces_quote_the_current_release_and_not_a_stale_one() -> None:

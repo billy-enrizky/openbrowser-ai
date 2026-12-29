@@ -37,6 +37,7 @@ The scraping lanes use OpenBrowser `0.1.263` from the same content. The latency 
   - [4.5. Interactive resource lane](#4-5-interactive-resource-lane)
   - [4.6. WebMCP page tools](#4-6-webmcp-page-tools)
   - [4.7. OpenBrowser startup modes](#4-7-openbrowser-startup-modes)
+  - [4.8. ego lite reference (0.6.5.36)](#4-8-ego-lite-reference-0-6-5-36)
 - [5. What the measured paths do](#5-what-the-measured-paths-do)
   - [5.1. Out-of-lane profile](#5-1-out-of-lane-profile)
   - [5.2. Attribution limits](#5-2-attribution-limits)
@@ -333,6 +334,35 @@ The controlled lane measures full Chrome only. The startup check shows that the 
 These startup-mode measurements are retained from an earlier cohort and were not re-run for the `0.1.263` cohort.
 
 A separate 2026-12-13 external sweep passed all six detector pages on the 0.1.154 native wheel at 390x844, 768x1024, and 1280x800 with Chrome for Testing. An earlier 0.1.152 sweep also passed at 1280x800 with the system Chrome default. The 0.1.177 published wheel passed all seven detector pages on attempt 1 at 390x844, 768x1024, and 1280x800 on 2026-12-14. The 0.1.182 published wheel passed all eight pages, including BrowserLeaks, at the same three viewports. The 0.1.183 published wheel passed the same eight pages on attempt 1 on 2026-12-15. The 0.1.183 behavioral login probe reported isBot false with zero failed signals, and the Pixelscan behavior page scored 100/100 with zero robotic patterns. This is dated detector evidence scoped to these pages.
+
+### 4.8. ego lite reference (0.6.5.36)
+
+ego lite `0.6.5.36` is a reference bar measured in the 0.1.209 cohort; it is not part of the current `0.1.263` cohort. It has no headless mode and ran as a visible desktop app with its own bundled Chromium `158.0.8127.89`. Source: [openbrowser-0.1.209.json](https://github.com/billy-enrizky/openbrowser-ai/blob/main/benchmarks/public_numbers/openbrowser-0.1.209.json), SHA-256 `4617614e62b3d31d7091b41135fbae24bd283e4f5ccb48e88986f08e92f445d7`.
+
+| Task id | Cold p50 (ms) | Cold p95 (ms) | Warm p50 (ms) | Warm p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| wizard | 3,330.1 | 3,816.9 | 1,492.9 | 1,857.0 |
+| modal | 3,794.7 | 5,363.4 | 1,595.0 | 1,865.1 |
+| download | 3,077.3 | 3,730.8 | 1,201.6 | 2,256.7 |
+| tabs | 2,925.5 | 4,781.2 | 1,063.7 | 1,326.6 |
+| auth | 4,486.9 | 7,206.8 | not measured | not measured |
+
+| Task id | Warm RSS median (MiB) | Warm RSS maximum (MiB) | Warm CPU median (s) | Warm CPU maximum (s) |
+| --- | ---: | ---: | ---: | ---: |
+| wizard | 1,493.0 | 1,706.6 | 1.93 | 2.16 |
+| modal | 1,456.1 | 1,628.4 | 1.33 | 1.43 |
+| download | 1,425.8 | 1,536.8 | 1.40 | 1.58 |
+| tabs | 1,406.5 | 1,551.4 | 1.55 | 1.68 |
+
+| Task id | Scrape p50 (ms) | Scrape p95 (ms) | Scrape memory (MiB) | Scrape CPU (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| static_article | 583.8 | 721.7 | 1,801.2 | 562.7 |
+| pagination | 1,010.9 | 1,310.5 | 1,942.1 | 1,115.0 |
+| table | 607.9 | 706.9 | 1,839.6 | 572.1 |
+| js_list | 582.1 | 653.7 | 1,753.0 | 627.4 |
+| asset_heavy | 695.3 | 767.2 | 1,673.2 | 686.0 |
+
+In the 0.1.209 cohort each OpenBrowser surface won 25 of 25 cold pairs, 20 of 20 warm pairs, and 50 of 50 scraping pairs against ego lite. ego lite is a visible desktop app with no mock-keychain flag, so its rows carry an explicit `keychain_status` of `ego-lite:visible-app`.
 
 ## 5. What the measured paths do
 
