@@ -95,6 +95,28 @@ Commands:
 
 ROOT_HELP_OPTIONAL = ROOT_HELP.replace(ROOT_USAGE, ROOT_USAGE_OPTIONAL, 1)
 
+MCP_HELP = f"""\
+Usage: {PROGRAM_NAME} --mcp
+
+  Run OpenBrowser as a Model Context Protocol server over stdio.
+
+  The MCP client provides the model. No separate OpenAI, OpenBrowser, or MCP
+  API key is required.
+
+Transport:
+  OPENBROWSER_MCP_TRANSPORT=lean  Lean JSON-RPC stdio transport (default).
+  OPENBROWSER_MCP_TRANSPORT=sdk   Official MCP SDK transport. Requires the
+                                  mcp extra: pip install "openbrowser-ai[mcp]"
+
+  Invalid values for OPENBROWSER_MCP_TRANSPORT exit with code 2.
+
+Examples:
+  {PROGRAM_NAME} --mcp
+  OPENBROWSER_MCP_TRANSPORT=sdk {PROGRAM_NAME} --mcp
+
+Run `{PROGRAM_NAME} --help` for all CLI options.
+"""
+
 SUBCOMMAND_HELP = {
     "attach": """\
 Usage: openbrowser-ai attach [OPTIONS]
@@ -162,6 +184,14 @@ Options:
   -f, --force          Overwrite existing files without asking
   -l, --list           List available templates
   --help               Show this message and exit.
+""",
+    "install": """\
+Usage: openbrowser-ai install [OPTIONS]
+
+  Install Chromium browser with system dependencies
+
+Options:
+  --help  Show this message and exit.
 """,
     "map": """\
 Usage: openbrowser-ai map [OPTIONS] URL
@@ -406,6 +436,22 @@ def _with_program(text: str, program: str) -> str:
     if program == PROGRAM_NAME:
         return text
     return text.replace(f"Usage: {PROGRAM_NAME}", f"Usage: {program}", 1)
+
+
+def mcp_help_text(args: list[str], program: str | None = None) -> str | None:
+    """Return dedicated MCP transport help for `--mcp --help`, or None.
+
+    Unlike the Click snapshots, the transport help is not Click output: Click
+    would print the root help for `--mcp --help`. Module execution therefore
+    answers with the canonical program name instead of falling back to Click,
+    so `python -m openbrowser.cli_entry --mcp --help` documents the transport
+    as well.
+    """
+    if args != ["--mcp", HELP_FLAG]:
+        return None
+    if program is None:
+        program = program_name() or PROGRAM_NAME
+    return _with_program(MCP_HELP, program)
 
 
 def _static_help_shape(args: list[str]) -> tuple[bool, str | None] | None:

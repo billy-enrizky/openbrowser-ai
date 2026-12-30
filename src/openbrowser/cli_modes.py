@@ -151,11 +151,26 @@ def select_cli_mode(args: list[str]) -> CliMode | None:
         # existing CDP browser. Do not route it through the daemon fast path.
         return None
     prompt_values = {i + 1 for i, arg in enumerate(args[:-1]) if arg in ("-p", "--prompt")}
+    template_values = {i + 1 for i, arg in enumerate(args[:-1]) if arg == "--template" and i not in prompt_values}
 
     def has_flag(flag: str) -> bool:
-        return any(arg == flag and index not in prompt_values for index, arg in enumerate(args))
+        return any(
+            arg == flag and index not in prompt_values and index not in template_values
+            for index, arg in enumerate(args)
+        )
+
+    help_requested = has_flag("--help") or has_flag("-h")
+
+    # Click consumes the token after `--template` as its value. Route the two
+    # help-token values to Click so `--template --help` reports the normal
+    # invalid-choice error instead of opening interactive template selection.
+    for index, arg in enumerate(args[:-1]):
+        if arg == "--template" and index not in prompt_values and args[index + 1] in ("--help", "-h"):
+            return None
 
     if has_flag("--mcp"):
+        if help_requested:
+            return CliMode.HELP
         return CliMode.MCP
     if has_flag("-c"):
         return CliMode.EXECUTE_CODE
@@ -176,13 +191,15 @@ def select_cli_mode(args: list[str]) -> CliMode | None:
     if args and args[0] == "scrape" and _is_explicit_http_scrape(args[1:]):
         return CliMode.SCRAPE
     if args and args[0] == "install":
+        if help_requested:
+            return CliMode.HELP
         return CliMode.INSTALL
     if args and args[0] == "init":
         return CliMode.INIT
+    if help_requested:
+        return CliMode.HELP
     if has_flag("--template"):
         return CliMode.TEMPLATE
-    if has_flag("--help") or has_flag("-h"):
-        return CliMode.HELP
     return None
 
 
