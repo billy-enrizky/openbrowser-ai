@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
-import os
-import socket
-import sys
 import time
 from pathlib import Path
 from typing import Any
 
+from openbrowser import daemon_scan
 from openbrowser.daemon import DAEMON_DIR, IS_WINDOWS, SOCKET_PATH, WINDOWS_PORT, get_socket_path
+from openbrowser.daemon_scan import is_daemon_cmdline
+from openbrowser.daemon_scan import linux_daemon_candidates as _linux_daemon_candidates
 
-DAEMON_MODULE = 'openbrowser.daemon.server'
+DAEMON_MODULE = daemon_scan.DAEMON_MODULE
+_proc_cmdline = daemon_scan._proc_cmdline
 
 
 def __getattr__(name: str) -> Any:
@@ -22,73 +23,6 @@ def __getattr__(name: str) -> Any:
         globals()['psutil'] = psutil
         return psutil
     raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
-
-
-def _proc_cmdline(pid: int, root: str = '/proc') -> list[str]:
-    """Return one Linux command line using the same rules as psutil."""
-    try:
-        with open(f'{root}/{pid}/cmdline', 'rb') as handle:
-            raw = handle.read()
-    except OSError:
-        return []
-    if not raw:
-        return []
-    data = raw.decode('utf-8', 'surrogateescape')
-    separator = '\x00' if data.endswith('\x00') else ' '
-    if data.endswith(separator):
-        data = data[:-1]
-    parts = data.split(separator)
-    # Some processes replace their cmdline with space-separated text while the
-    # block still ends with a null byte, so mirror psutil's fallback.
-    if separator == '\x00' and len(parts) == 1 and ' ' in data:
-        parts = data.split(' ')
-    return parts
-
-
-def _linux_daemon_candidates(root: str = '/proc') -> list[int] | None:
-    """Return Linux PIDs whose /proc command line runs the daemon module.
-
-    Returns None when the /proc prefilter cannot answer, so the psutil scan
-    still runs on every other platform and mount.
-    """
-    if not sys.platform.startswith('linux') or not os.path.isdir(root):
-        return None
-    try:
-        names = os.listdir(root)
-    except OSError:
-        return None
-    candidates: list[int] = []
-    for name in names:
-        if not name.isdigit():
-            continue
-        pid = int(name)
-        if is_daemon_cmdline(_proc_cmdline(pid, root)):
-            candidates.append(pid)
-    return candidates
-
-
-def is_daemon_cmdline(cmdline: Any) -> bool:
-    """Return True only when the interpreter itself runs the daemon module.
-
-    Reject script paths, ``-c`` programs, and later ``-m`` arguments that are
-    merely forwarded to another program.
-    """
-    if not isinstance(cmdline, (list, tuple)) or len(cmdline) < 3:
-        return False
-    arguments = [str(part) for part in cmdline]
-    executable = Path(arguments[0]).name.lower()
-    if not (executable.startswith('python') or executable.startswith('pypy')):
-        return False
-    for index in range(1, len(arguments) - 1):
-        argument = arguments[index]
-        if argument == '-c':
-            return False
-        if argument == '-m':
-            return arguments[index + 1] == DAEMON_MODULE
-        if not argument.startswith('-'):
-            # A script path selects the program before any later -m option.
-            return False
-    return False
 
 
 def socket_candidates() -> list[Path]:
@@ -109,6 +43,8 @@ def socket_candidates() -> list[Path]:
 
 def _unix_socket_is_live(path: Path) -> bool:
     """Return False only when a Unix socket is provably absent or refused."""
+    import socket
+
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     client.settimeout(0.2)
     try:

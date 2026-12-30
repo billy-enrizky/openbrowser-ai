@@ -758,9 +758,17 @@ def _daemon_list_fast_path(argv: list[str]) -> bool:
             os.environ.pop("OPENBROWSER_SOCKET", None)
         else:
             os.environ["OPENBROWSER_SOCKET"] = original_socket
-    from openbrowser.daemon.diagnostics import daemon_processes
+    processes = None
+    if sys.platform.startswith("linux"):
+        from openbrowser.daemon_scan import linux_daemon_candidates
 
-    print(json.dumps({"sockets": results, "processes": daemon_processes()}, indent=2))
+        if linux_daemon_candidates() == []:
+            processes = []
+    if processes is None:
+        from openbrowser.daemon.diagnostics import daemon_processes
+
+        processes = daemon_processes()
+    print(json.dumps({"sockets": results, "processes": processes}, indent=2))
     return True
 
 
