@@ -13,9 +13,54 @@ from __future__ import annotations
 import os
 import sys
 
-from openbrowser._cdp_lazy import install as _install_lazy_cdp
-
 TYPE_CHECKING = False
+
+_LAZY_CDP_MODULES = frozenset({'cdp_use.cdp', 'cdp_use.cdp.library', 'cdp_use.cdp.registration_library'})
+
+
+class _LazyCdpFinder:
+	"""Delegate replaced cdp_use modules to openbrowser._cdp_lazy on first use.
+
+	Importing the adapter at package import pulls in importlib.machinery and
+	types, which is about 0.9 ms on every CLI fast path. Every other import is
+	a dict lookup that returns None, and the adapter loads only when one of the
+	three replaced CDP modules is imported.
+	"""
+
+	_openbrowser_cdp_lazy_hook = True
+
+	@classmethod
+	def find_spec(cls, fullname: str, path=None, target=None):
+		if fullname not in _LAZY_CDP_MODULES:
+			return None
+		from openbrowser._cdp_lazy import find_spec
+
+		return find_spec(fullname, path, target)
+
+	@classmethod
+	def find_distributions(cls, *args, **kwargs):
+		return iter(())
+
+	@classmethod
+	def invalidate_caches(cls) -> None:
+		adapter = sys.modules.get('openbrowser._cdp_lazy')
+		if adapter is not None:
+			adapter.invalidate_caches()
+
+
+def _install_lazy_cdp() -> None:
+	"""Insert the CDP lazy-import hook before PathFinder in lazy mode."""
+	if os.environ.get('OPENBROWSER_CDP_IMPORT_MODE', 'lazy').strip().lower() != 'lazy':
+		return
+	if 'cdp_use.cdp' in sys.modules:
+		return
+	if any(finder is _LazyCdpFinder for finder in sys.meta_path):
+		return
+	for index, finder in enumerate(sys.meta_path):
+		if getattr(finder, '__name__', '') == 'PathFinder':
+			sys.meta_path.insert(index, _LazyCdpFinder)
+			return
+
 
 _install_lazy_cdp()
 
