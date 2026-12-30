@@ -390,10 +390,13 @@ def test_terminal_columns_matches_shutil(monkeypatch):
 
     from openbrowser import cli_help_text
 
-    monkeypatch.setattr(sys, "__stdout__", StringIO())
     for columns in (None, "0", "60", "79", "80", "140", "bogus"):
         if columns is None:
             monkeypatch.delenv("COLUMNS", raising=False)
         else:
             monkeypatch.setenv("COLUMNS", columns)
+        monkeypatch.setattr(sys, "__stdout__", StringIO())
         assert cli_help_text._terminal_columns() == shutil.get_terminal_size().columns
+        if columns is None:
+            monkeypatch.setattr(sys, "__stdout__", None)
+            assert cli_help_text._terminal_columns() == shutil.get_terminal_size().columns

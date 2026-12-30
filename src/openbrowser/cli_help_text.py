@@ -392,9 +392,12 @@ def _terminal_columns() -> int:
         columns = 0
     if columns > 0:
         return columns
+    stdout = sys.__stdout__
+    if stdout is None:
+        return 80
     try:
-        columns = os.get_terminal_size(sys.__stdout__.fileno()).columns
-    except (AttributeError, ValueError, OSError):
+        columns = os.get_terminal_size(stdout.fileno()).columns
+    except (ValueError, OSError):
         return 80
     return columns or 80
 
