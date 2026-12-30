@@ -55,11 +55,18 @@ def _install_sysctl(monkeypatch, sysctl):
 def _install_fake_ctypes_module(monkeypatch, *, dlopen, dlsym, call):
     runtime = daemon_scan._darwin_runtime()
     assert runtime is not None
-    real_ctypes, c_int, c_size_t, c_char = runtime
+    real_ctypes, c_int, c_size_t, c_char, _ = runtime
+
+    class FakeFuncPtr:
+        def __init__(self, address):
+            self.address = address
+
+        def sysctl(self, mib, namelen, oldp, oldlenp, newp, newlen):
+            return call(self.address, (mib, namelen, oldp, oldlenp, newp, newlen))
 
     class FakeCtypes:
         def __init__(self):
-            self.call_cdeclfunction = call
+            self.FUNCFLAG_CDECL = getattr(real_ctypes, "FUNCFLAG_CDECL", 1)
 
         def dlopen(self, path, mode):
             return dlopen(path, mode)
@@ -70,7 +77,11 @@ def _install_fake_ctypes_module(monkeypatch, *, dlopen, dlsym, call):
         def __getattr__(self, name):
             return getattr(real_ctypes, name)
 
-    monkeypatch.setattr(daemon_scan, "_darwin_runtime", lambda: (FakeCtypes(), c_int, c_size_t, c_char))
+    monkeypatch.setattr(
+        daemon_scan,
+        "_darwin_runtime",
+        lambda: (FakeCtypes(), c_int, c_size_t, c_char, FakeFuncPtr),
+    )
 
 
 def _oldlen(oldlenp) -> ctypes.c_size_t:
@@ -547,7 +558,7 @@ def test_macos_proc_cmdline_returns_empty_without_libsystem(monkeypatch):
 def test_darwin_runtime_size_type_matches_ctypes_size_t():
     runtime = daemon_scan._darwin_runtime()
     assert runtime is not None
-    _, c_int, c_size_t, c_char = runtime
+    _, c_int, c_size_t, c_char, _ = runtime
     assert ctypes.sizeof(c_int) == ctypes.sizeof(ctypes.c_int)
     assert ctypes.sizeof(c_size_t) == ctypes.sizeof(ctypes.c_size_t)
     assert ctypes.sizeof(c_char) == 1
