@@ -17,7 +17,7 @@ import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
-SUBCOMMANDS = ("attach", "crawl", "init", "map", "scrape", "search", "web-search")
+SUBCOMMANDS = ("attach", "crawl", "init", "install", "map", "scrape", "search", "web-search")
 CANONICAL_HELP = [["--help"], *([name, "--help"] for name in SUBCOMMANDS)]
 HEAVY_PROBE = (
     "import json, runpy, sys\n"
@@ -116,7 +116,8 @@ def test_static_help_declines_narrow_terminals():
         ["daemon", "--help"],
         ["config", "--help"],
         ["warm", "--help"],
-        ["install", "--help"],
+        ["install", "-h"],
+        ["--template", "default", "--help"],
         ["bogus", "--help"],
         ["--mcp", "--help"],
         ["-c", "--help"],
@@ -174,7 +175,10 @@ def test_console_help_skips_heavy_imports(args, tmp_path):
     assert not list((tmp_path / ".cache" / "openbrowser" / "help").glob("*.txt"))
 
 
-@pytest.mark.parametrize("args", [["--help"], ["scrape", "--help"], ["init", "--help"]])
+@pytest.mark.parametrize(
+    "args",
+    [["--help"], ["scrape", "--help"], ["init", "--help"], ["install", "--help"]],
+)
 def test_module_help_skips_heavy_imports(args, tmp_path):
     from openbrowser.cli_help_text import static_help_text
 
@@ -219,11 +223,145 @@ def test_static_help_fast_path_guards(monkeypatch):
 
     assert _static_help_fast_path(["openbrowser-ai", "--help"]) is True
     assert _static_help_fast_path(["openbrowser-ai", "scrape", "--help"]) is True
+    assert _static_help_fast_path(["openbrowser-ai", "install", "--help"]) is True
     assert _static_help_fast_path(["openbrowser-ai", "--mcp", "--help"]) is False
     assert _static_help_fast_path(["openbrowser-ai", "-c", "--help"]) is False
     assert _static_help_fast_path(["openbrowser-ai", "-p", "--help"]) is False
     assert _static_help_fast_path(["openbrowser-ai", "daemon", "--help"]) is False
     assert _static_help_fast_path(["openbrowser-ai", "config", "--help"]) is False
+
+
+@pytest.mark.parametrize("package", [None, "openbrowser"])
+def test_mcp_help_fast_path_prints_transport_help_without_starting(monkeypatch, capsys, package):
+    from openbrowser import cli_entry
+
+    started = []
+    fake = types.ModuleType("openbrowser.mcp.lean")
+
+    async def fail():
+        started.append(True)
+
+    fake.main = fail
+    monkeypatch.setitem(sys.modules, "openbrowser.mcp.lean", fake)
+    monkeypatch.setenv("COLUMNS", "80")
+    monkeypatch.setitem(sys.modules, "__main__", types.SimpleNamespace(__package__=package))
+    monkeypatch.setattr(sys, "argv", ["openbrowser-ai", "--mcp", "--help"])
+
+    cli_entry.cli()
+
+    assert started == []
+    output = capsys.readouterr().out
+    assert "Usage: openbrowser-ai --mcp" in output
+    assert "OPENBROWSER_MCP_TRANSPORT=lean" in output
+    assert "OPENBROWSER_MCP_TRANSPORT=sdk" in output
+    assert 'pip install "openbrowser-ai[mcp]"' in output
+
+
+def test_mcp_help_module_execution_prints_transport_help(tmp_path):
+    from openbrowser.cli_help_text import mcp_help_text
+
+    result = subprocess.run(
+        [sys.executable, "-B", "-m", "openbrowser.cli_entry", "--mcp", "--help"],
+        capture_output=True,
+        text=True,
+        input="",
+        timeout=60,
+        cwd=tmp_path,
+        env=_base_env(tmp_path),
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    assert result.stdout == mcp_help_text(["--mcp", "--help"], program="openbrowser-ai")
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--mcp"],
+        ["--mcp", "-h"],
+        ["--mcp", "--help", "extra"],
+        ["--template", "--help"],
+        ["--help"],
+    ],
+)
+def test_mcp_help_text_declines_noncanonical_shapes(args):
+    from openbrowser.cli_help_text import mcp_help_text
+
+    assert mcp_help_text(args, program="openbrowser-ai") is None
+
+
+INSTALL_PROBE = (
+    "import json, subprocess, sys\n"
+    "calls = []\n"
+    "def fail(*args, **kwargs):\n"
+    "    calls.append(args)\n"
+    "    raise AssertionError('installer must not run')\n"
+    "subprocess.run = fail\n"
+    "args = json.loads(sys.argv[1])\n"
+    "sys.argv = ['openbrowser-ai', *args]\n"
+    "from openbrowser import cli_entry\n"
+    "rc = 0\n"
+    "try:\n"
+    "    cli_entry.cli()\n"
+    "except SystemExit as exc:\n"
+    "    rc = exc.code if isinstance(exc.code, int) else 1\n"
+    "print('@@' + json.dumps({'rc': rc, 'calls': calls}))\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("args", "expected_rc"),
+    [(["install", "--help"], 0), (["install", "-h"], 2)],
+)
+def test_install_help_never_runs_the_installer(args, expected_rc, tmp_path):
+    from openbrowser.cli_help_text import SUBCOMMAND_HELP
+
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", INSTALL_PROBE, json.dumps(args)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=_base_env(tmp_path),
+    )
+    marker = result.stdout.rfind("@@")
+    assert marker >= 0, (result.returncode, result.stdout[-400:], result.stderr[-400:])
+    payload = json.loads(result.stdout[marker + 2 :].strip())
+    assert result.returncode == 0, result.stderr
+    assert payload == {"rc": expected_rc, "calls": []}
+    if expected_rc == 0:
+        assert result.stdout[:marker] == SUBCOMMAND_HELP["install"]
+    else:
+        assert "No such option: -h" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("args", "expected_rc"),
+    [
+        (["--template", "default", "--help"], 0),
+        (["--template", "default", "-h"], 2),
+        (["--template", "--help"], 2),
+    ],
+)
+def test_template_help_never_writes_a_file(args, expected_rc, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    result = subprocess.run(
+        [sys.executable, "-B", "-m", "openbrowser.cli_entry", *args],
+        capture_output=True,
+        text=True,
+        input="",
+        timeout=60,
+        cwd=work,
+        env=_base_env(tmp_path),
+    )
+    assert result.returncode == expected_rc, (result.stdout[-400:], result.stderr[-400:])
+    assert not (work / "openbrowser_default.py").exists()
+    assert not list(work.glob("openbrowser_*.py"))
+    if expected_rc == 0:
+        assert result.stdout.startswith("Usage:")
+        assert "OpenBrowser - AI Agent for Web Automation" in result.stdout
+    else:
+        assert result.stdout == ""
 
 
 def test_click_major_minor_matches_installed_metadata():

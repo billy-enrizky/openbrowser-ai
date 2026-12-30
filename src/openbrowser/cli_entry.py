@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import sys
 
-from openbrowser.cli_help_text import installed_static_help_text
+from openbrowser.cli_help_text import installed_static_help_text, mcp_help_text
 from openbrowser.cli_modes import CliMode, config_help_text, daemon_help_text, mcp_command_hint, select_cli_mode
 
 TYPE_CHECKING = False
@@ -239,6 +239,16 @@ def _config_help_fast_path(argv: list[str]) -> bool:
 def _static_help_fast_path(argv: list[str]) -> bool:
     """Print static Click help without importing Click or openbrowser.cli."""
     help_text = installed_static_help_text(argv[1:])
+    if help_text is None:
+        return False
+    sys.stdout.write(help_text)
+    sys.stdout.flush()
+    return True
+
+
+def _mcp_help_fast_path(argv: list[str]) -> bool:
+    """Print MCP transport help without importing or starting the MCP server."""
+    help_text = mcp_help_text(argv[1:])
     if help_text is None:
         return False
     sys.stdout.write(help_text)
@@ -1422,6 +1432,8 @@ def cli() -> None:
     if _config_help_fast_path(sys.argv):
         return
     if _static_help_fast_path(sys.argv):
+        return
+    if _mcp_help_fast_path(sys.argv):
         return
     if _execute_web_search_fast_path(sys.argv):
         return
