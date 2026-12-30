@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   captureTab,
+  captureMentionPageSnapshot,
   capturePageSnapshot,
   closeTab,
   closeUserTab,
@@ -265,6 +266,77 @@ describe("browser scope grants", () => {
     }));
     expect(api.sendMessage).toHaveBeenCalledWith({ type: "debugger.page_snapshot", tabId: 1 });
     expect(api.sendMessage).toHaveBeenCalledWith({ type: "debugger.detach", tabId: 1 });
+  });
+
+  it("captures a mention snapshot for an unshared web tab with a fresh grant, consent, and detach", async () => {
+    const current = chromeTab({ url: "https://docs.example.com/guide?token=secret#frag", documentId: "document-a" } as any);
+    const api = installTabApi(current);
+    api.sendMessage.mockImplementation(async (message: any) => {
+      if (message.type === "debugger.attach") return { ok: true };
+      if (message.type === "debugger.page_snapshot") {
+        return {
+          ok: true,
+          result: { title: "Guide", url: "https://docs.example.com", text: "Visible page text", truncated: true },
+        };
+      }
+      if (message.type === "debugger.detach") return { ok: true };
+      return { ok: true };
+    });
+    const unshared: BrowserTab = {
+      tab_id: 1,
+      window_id: 2,
+      title: "Guide",
+      url: "https://docs.example.com/guide?token=secret#frag",
+      active: true,
+      in_scope: false,
+      index: 0,
+      pinned: false,
+      muted: false,
+      audible: false,
+      discarded: false,
+      group_id: -1,
+      status: "complete",
+      document_id: "document-a",
+      scope_grant: null,
+    };
+    await expect(captureMentionPageSnapshot(unshared)).resolves.toEqual({
+      title: "Guide",
+      url: "https://docs.example.com",
+      text: "Visible page text",
+      truncated: true,
+    });
+    expect(api.get).toHaveBeenCalledWith(1);
+    expect(api.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: "debugger.attach",
+      tabId: 1,
+      windowId: 2,
+      origin: "https://docs.example.com",
+      documentId: "document-a",
+      consent: true,
+    }));
+    expect(api.sendMessage).toHaveBeenCalledWith({ type: "debugger.page_snapshot", tabId: 1 });
+    expect(api.sendMessage).toHaveBeenCalledWith({ type: "debugger.detach", tabId: 1 });
+  });
+
+  it("refuses a mention snapshot for a non-web tab without touching the debugger", async () => {
+    const current = chromeTab({ url: "chrome://settings/privacy" } as any);
+    const api = installTabApi(current);
+    await expect(captureMentionPageSnapshot({
+      tab_id: 1,
+      window_id: 2,
+      title: "Settings",
+      url: "chrome://settings/privacy",
+      active: true,
+      in_scope: false,
+      index: 0,
+      pinned: false,
+      muted: false,
+      audible: false,
+      discarded: false,
+      group_id: -1,
+      status: "complete",
+    })).rejects.toThrow(/Only HTTP and HTTPS tabs/i);
+    expect(api.sendMessage).not.toHaveBeenCalled();
   });
 });
 

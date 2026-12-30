@@ -323,9 +323,10 @@ function clipSnapshotText(value: unknown, limit: number): { text: string; trunca
   return { text: chars.slice(0, limit).join(""), truncated: true };
 }
 
-/** Reads a bounded page snapshot through a fixed, read-only debugger expression. */
-export async function capturePageSnapshot(tab: BrowserTab): Promise<PageSnapshot> {
-  const { tab: current, grant } = await requireCurrentScope(tab);
+async function captureSnapshotWithGrant(
+  current: chrome.tabs.Tab,
+  grant: BrowserScopeGrant,
+): Promise<PageSnapshot> {
   if (current.id === undefined) throw new Error("Tab not found.");
   try {
     const attached = await attachDebugger(current, grant);
@@ -348,6 +349,26 @@ export async function capturePageSnapshot(tab: BrowserTab): Promise<PageSnapshot
   } finally {
     await chrome.runtime.sendMessage({ type: "debugger.detach", tabId: current.id });
   }
+}
+
+/** Reads a bounded page snapshot for an in-scope tab through a fixed, read-only debugger expression. */
+export async function capturePageSnapshot(tab: BrowserTab): Promise<PageSnapshot> {
+  const { tab: current, grant } = await requireCurrentScope(tab);
+  return captureSnapshotWithGrant(current, grant);
+}
+
+/**
+ * Reads a bounded page snapshot for a tab the user explicitly mentioned with @tab:<id>.
+ * The mention is the per-message read consent: the grant is minted from the live tab,
+ * revalidated by the background worker before attach, and the debugger detaches in finally.
+ */
+export async function captureMentionPageSnapshot(tab: BrowserTab): Promise<PageSnapshot> {
+  const current = await requireCurrentUserTab(tab);
+  const grant = createTabScopeGrant(current);
+  if (!grant) {
+    throw new Error("Only HTTP and HTTPS tabs can be read. This tab shows its title only.");
+  }
+  return captureSnapshotWithGrant(current, grant);
 }
 
 function withinMessageBudget(dataUrl: string): string {

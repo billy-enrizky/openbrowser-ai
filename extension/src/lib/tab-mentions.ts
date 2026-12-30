@@ -107,15 +107,22 @@ export function filterTabMentions(tabs: BrowserTab[], query: string): BrowserTab
   });
 }
 
-export function buildTabMentionProvenance(text: string, tabs: BrowserTab[]): TabMentionProvenance {
+export function buildTabMentionProvenance(
+  text: string,
+  tabs: BrowserTab[],
+  context: TabMentionContextEntry[] = [],
+): TabMentionProvenance {
   const ids = parseTabMentionIds(text);
   if (ids.length === 0) return { mentioned_tab_count: 0 };
   const byId = new Map(tabs.map((tab) => [tab.tab_id, tab]));
+  const contextScopeById = new Map(context.map((entry) => [entry.tab_id, entry.scope]));
   const entries: string[] = [];
   for (const id of ids) {
     const tab = byId.get(id);
     const origin = tab ? tabOrigin(tab.url) ?? "non-web" : "missing";
-    const scope = tab ? (tab.in_scope ? "in-scope" : "not-scoped") : "unknown";
+    const scope = tab
+      ? contextScopeById.get(id) ?? (tab.in_scope ? "in-scope" : "not-scoped")
+      : "unknown";
     const entry = `tab:${id}@${origin}#${scope}`;
     if ([...entries, entry].join(",").length > 480) break;
     entries.push(entry);
@@ -135,8 +142,10 @@ function clipMentionText(value: string | undefined, limit: number): { text?: str
 
 /**
  * Builds the bounded broker mention context for tabs mentioned with @tab:<id>.
- * Only tabs already in scope are read, and every read is a bounded page snapshot.
- * Mentions never grant scope.
+ * A mention is the user's explicit consent to read that tab for this message:
+ * every existing mentioned tab gets its title and sanitized origin while agent
+ * browser access is on, and HTTP/HTTPS tabs also get a bounded page snapshot
+ * through the debugger, which attaches with consent and detaches in finally.
  */
 export async function buildTabMentionContext(
   text: string,
@@ -160,44 +169,34 @@ export async function buildTabMentionContext(
       entries.push({ tab_id: id, scope: "disabled" });
       continue;
     }
-    if (!tab.in_scope) {
-      entries.push({ tab_id: id, scope: "not-scoped" });
-      continue;
-    }
     const origin = tabOrigin(tab.url) ?? undefined;
     const fallbackTitle = clipMentionText(tabMentionLabel(tab), PAGE_SNAPSHOT_TITLE_LIMIT).text;
-    if (!options.snapshot) {
-      entries.push({
-        tab_id: id,
-        scope: "in-scope",
-        ...(fallbackTitle ? { title: fallbackTitle } : {}),
-        ...(origin ? { url: origin } : {}),
-        truncated: false,
-      });
-      continue;
+    if (options.snapshot && origin) {
+      try {
+        const snapshot = await options.snapshot(tab);
+        const title = clipMentionText(snapshot.title || fallbackTitle, PAGE_SNAPSHOT_TITLE_LIMIT);
+        const snapshotOrigin = tabOrigin(snapshot.url) ?? origin;
+        const body = clipMentionText(snapshot.text, PAGE_SNAPSHOT_TEXT_LIMIT);
+        entries.push({
+          tab_id: id,
+          scope: "in-scope",
+          ...(title.text ? { title: title.text } : {}),
+          ...(snapshotOrigin ? { url: snapshotOrigin } : {}),
+          ...(body.text ? { text: body.text } : {}),
+          truncated: snapshot.truncated === true || body.truncated,
+        });
+        continue;
+      } catch {
+        // Fall back to metadata so the mention still carries a title and origin.
+      }
     }
-    try {
-      const snapshot = await options.snapshot(tab);
-      const title = clipMentionText(snapshot.title || fallbackTitle, PAGE_SNAPSHOT_TITLE_LIMIT);
-      const snapshotOrigin = tabOrigin(snapshot.url) ?? origin;
-      const body = clipMentionText(snapshot.text, PAGE_SNAPSHOT_TEXT_LIMIT);
-      entries.push({
-        tab_id: id,
-        scope: "in-scope",
-        ...(title.text ? { title: title.text } : {}),
-        ...(snapshotOrigin ? { url: snapshotOrigin } : {}),
-        ...(body.text ? { text: body.text } : {}),
-        truncated: snapshot.truncated === true || body.truncated,
-      });
-    } catch {
-      entries.push({
-        tab_id: id,
-        scope: "in-scope",
-        ...(fallbackTitle ? { title: fallbackTitle } : {}),
-        ...(origin ? { url: origin } : {}),
-        truncated: false,
-      });
-    }
+    entries.push({
+      tab_id: id,
+      scope: "in-scope",
+      ...(fallbackTitle ? { title: fallbackTitle } : {}),
+      ...(origin ? { url: origin } : {}),
+      truncated: false,
+    });
   }
   return entries;
 }

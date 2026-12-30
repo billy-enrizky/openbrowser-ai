@@ -20,7 +20,6 @@ import {
   Pin,
   PinOff,
   Server,
-  ShieldCheck,
   Square,
   Terminal,
   Users,
@@ -35,7 +34,7 @@ import { projectDisplayLabel } from "../lib/project-label";
 import { THEME_LABELS, THEME_PREFERENCES, type ResolvedTheme, type ThemePreference } from "../lib/theme";
 import { activeProfileForHarness, defaultSelectionForHarness, GIT_NETWORK_TIMEOUT_MS, MAX_ATTACHMENT_CONTENT_CHARS, modelsForProfile, PICK_FOLDER_TIMEOUT_MS, profilesForHarness, selectionForProfile, usageBreakdown, userErrorMessage, type BrokerClient, type Capabilities, type Selection } from "../lib/protocol";
 import { useWorkspaceStore } from "../state/store";
-import { capturePageSnapshot, type BrowserTab } from "../lib/chrome";
+import { captureMentionPageSnapshot } from "../lib/chrome";
 import { activeSubagents, isActiveSubagent, mergeSubagent, mergeSubagentList, subagentStatusLabel } from "../lib/subagents";
 import { eventLabel, type AgentRun, type Automation, type Connector, type ImportedHarness, type ImportedSession, type ImportStatus, type Project, type RunSubagent, type Worktree, type RunTool, type SkillInventory, type Thread, type ThreadMessage, type ThreadQueueState } from "../lib/workspace-types";
 import { SessionMessages } from "./SessionMessages";
@@ -518,7 +517,6 @@ export function ThreadsView({
   const runDraftRef = useRef<RunDraft | null>(null);
   const [queueState, setQueueState] = useState<ThreadQueueState | null>(null);
   const [queueBusy, setQueueBusy] = useState<string | null>(null);
-  const [sharingTabId, setSharingTabId] = useState<string | null>(null);
   const [draftStatus, setDraftStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [draftRestored, setDraftRestored] = useState(false);
   const [mentionOpen, setMentionOpen] = useState(false);
@@ -1120,7 +1118,7 @@ export function ThreadsView({
         const state = useWorkspaceStore.getState();
         const mentionContext = await buildTabMentionContext(prompt, state.tabs, {
           agentBrowserAccess: state.preferences.agent_browser_access !== false,
-          snapshot: capturePageSnapshot,
+          snapshot: captureMentionPageSnapshot,
         });
         const run = (await broker.request("run.start", {
           thread_id: thread.thread_id,
@@ -1131,7 +1129,7 @@ export function ThreadsView({
           provenance: {
             kind: "user",
             surface: "thread-composer",
-            ...buildTabMentionProvenance(prompt, useWorkspaceStore.getState().tabs),
+            ...buildTabMentionProvenance(prompt, useWorkspaceStore.getState().tabs, mentionContext),
           },
           ...(mentionContext.length > 0 ? { mention_context: mentionContext } : {}),
         })) as AgentRun;
@@ -1160,7 +1158,7 @@ export function ThreadsView({
       const state = useWorkspaceStore.getState();
       const mentionContext = await buildTabMentionContext(prompt, state.tabs, {
         agentBrowserAccess: state.preferences.agent_browser_access !== false,
-        snapshot: capturePageSnapshot,
+        snapshot: captureMentionPageSnapshot,
       });
       await broker.request("thread.queue.add", {
         thread_id: thread.thread_id,
@@ -1174,7 +1172,7 @@ export function ThreadsView({
               provenance: {
                 kind: "user",
                 surface: "thread-composer",
-                ...buildTabMentionProvenance(prompt, state.tabs),
+                ...buildTabMentionProvenance(prompt, state.tabs, mentionContext),
               },
               mention_context: mentionContext,
             }
@@ -1209,20 +1207,6 @@ export function ThreadsView({
       toast.error(userErrorMessage(error, "Stop failed"));
     } finally {
       setStopping(false);
-    }
-  };
-
-  const shareMentionedTab = async (tab: BrowserTab) => {
-    const key = String(tab.tab_id);
-    if (sharingTabId) return;
-    setSharingTabId(key);
-    try {
-      await useWorkspaceStore.getState().toggleScope(tab);
-      toast.success(`Shared ${tabMentionLabel(tab)} with the workspace`);
-    } catch (error) {
-      toast.error(userErrorMessage(error, "Could not share tab"));
-    } finally {
-      setSharingTabId(null);
     }
   };
 
@@ -1657,21 +1641,20 @@ export function ThreadsView({
           <div className="composer-mention-chips" data-testid="composer-tab-mentions" aria-label="Mentioned browser tabs">
             {mentionedTabIds.map((tabId) => {
               const tab = tabsById.get(tabId);
-              const sharing = sharingTabId === String(tabId);
               const label = tab ? tabMentionLabel(tab) : "Tab not open";
               const disabled = store.preferences.agent_browser_access === false;
-              const status = !tab ? "missing" : disabled ? "disabled" : tab.in_scope ? "shared" : "not-shared";
+              const status = !tab ? "missing" : disabled ? "disabled" : tab.in_scope ? "shared" : "reads-on-send";
               const statusLabel = status === "shared"
                 ? "Shared"
-                : status === "not-shared"
-                  ? "Not shared"
+                : status === "reads-on-send"
+                  ? "Reads on send"
                   : status === "disabled"
                     ? "Access off"
                     : "Not open";
               const statusTitle = status === "shared"
-                ? "The next run attaches a bounded snapshot of this tab"
-                : status === "not-shared"
-                  ? "Click Share to include this tab before sending, or send without its page content"
+                ? "This tab is in scope, and sending attaches a bounded snapshot of it to the message"
+                : status === "reads-on-send"
+                  ? "Sending attaches a bounded snapshot of this tab (title, origin, visible text). The debugger attaches for the read and detaches right after."
                   : status === "disabled"
                     ? "Agent browser access is disabled in Settings"
                     : "This tab is not open in this browser";
@@ -1693,19 +1676,6 @@ export function ThreadsView({
                     <span className="composer-mention-status" title={statusTitle}>{statusLabel}</span>
                     <X size={11} aria-hidden="true" />
                   </button>
-                  {status === "not-shared" && tab ? (
-                    <button
-                      type="button"
-                      className="composer-mention-share"
-                      data-testid={`composer-tab-mention-share-${tabId}`}
-                      title={statusTitle}
-                      disabled={sharingTabId !== null}
-                      onClick={() => void shareMentionedTab(tab)}
-                    >
-                      {sharing ? <span className="spinner" aria-hidden="true" /> : <ShieldCheck size={11} aria-hidden="true" />}
-                      {sharing ? "Sharing" : "Share"}
-                    </button>
-                  ) : null}
                 </span>
               );
             })}
@@ -1830,7 +1800,7 @@ export function ThreadsView({
         {canRun && activeRun ? <p className="composer-note">Press Esc to stop the run. Runs have no automatic timeout by default.</p> : null}
         {canRun && queuePausedWithPending ? <p className="composer-note" data-testid="queue-paused-note">Queued messages are paused after stop. Resume or cancel them before sending a new message.</p> : null}
         {canRun && selectedHarness?.experimental ? <p className="composer-note">Experimental adapter: CLI help and parser are verified; an authenticated end-to-end run is not yet verified.</p> : null}
-        {canRun && !activeRun && !selectedHarness?.experimental && !queuePausedWithPending ? <p className="composer-note">Shared tabs attach a bounded page snapshot to the message that uses them, including queued follow-ups. Unshared tabs attach their id and scope only. Attachments stay in the thread. Runs have no automatic timeout by default.</p> : null}
+        {canRun && !activeRun && !selectedHarness?.experimental && !queuePausedWithPending ? <p className="composer-note">Mentioned tabs attach a bounded page snapshot to the message, including queued follow-ups, while agent browser access is on. The debugger attaches for the read and detaches after it. Attachments stay in the thread. Runs have no automatic timeout by default.</p> : null}
       </div>
       <div className="composer-context" aria-label="Workspace context">
         {store.host?.name ? (

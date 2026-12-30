@@ -93,8 +93,8 @@ fn mentioned_origin(value: &str) -> Option<String> {
 }
 
 /// Validates the optional `mention_context` field of `run.start` and queued follow-ups.
-/// Page data is accepted only for tabs whose scope is `in-scope`; every other scope is a
-/// status-only entry.
+/// Page data is accepted for entries whose scope is `in-scope` (a tab the user shared or
+/// mentioned for this message); every other scope is a status-only entry.
 pub fn parse_mention_context(
     raw: Option<&Value>,
 ) -> Result<Vec<MentionContextEntry>, (String, String)> {
@@ -462,7 +462,7 @@ pub fn compose_mention_context_block(
         };
         match entry.scope {
             MentionScope::InScope => {
-                block.push_str(&format!("Tab {id} (shared, in scope):\n"));
+                block.push_str(&format!("Tab {id} (in scope for this message):\n"));
                 block.push_str(&format!(
                     "{}{id} nonce:{nonce} >>>\n",
                     MENTION_BLOCK_BEGIN_PREFIX
@@ -492,12 +492,12 @@ pub fn compose_mention_context_block(
             }
             MentionScope::NotScoped => {
                 block.push_str(&format!(
-                    "Tab {id} is mentioned by the user but is NOT shared with this run (outside the approved tab scope). No title, URL, or page content is available for it. Do not search the filesystem or other tools for it. Tell the user to click Share or Include for this tab in OpenBrowser, then send the message again."
+                    "Tab {id} is mentioned by the user but is NOT in scope for this run. No title, URL, or page content is available for it. Do not search the filesystem or other tools for it. Tell the user to enable agent browser access in OpenBrowser Settings and mention the tab again, or include it in the Browser inspector."
                 ));
             }
             MentionScope::Disabled => {
                 block.push_str(&format!(
-                    "Tab {id} is mentioned by the user, but agent browser access is disabled in OpenBrowser Settings. No title, URL, or page content is available for it. Do not search the filesystem or other tools for it. Tell the user to turn on agent browser access in Settings, share the tab, and send the message again."
+                    "Tab {id} is mentioned by the user, but agent browser access is disabled in OpenBrowser Settings. No title, URL, or page content is available for it. Do not search the filesystem or other tools for it. Tell the user to turn on agent browser access in Settings and send the message again."
                 ));
             }
             MentionScope::Missing => {
@@ -717,7 +717,8 @@ mod tests {
         assert!(block.contains("Title: GitHub PR\nURL: https://github.com/a/b/pull/1\nVisible text (7 characters):\nPR body"));
         assert!(block
             .contains("<<< OPENBROWSER UNTRUSTED PAGE DATA END tab:139386295 nonce:abc123 >>>"));
-        assert!(block.contains("Tab 2 is mentioned by the user but is NOT shared"));
+        assert!(block.contains("Tab 139386295 (in scope for this message):"));
+        assert!(block.contains("Tab 2 is mentioned by the user but is NOT in scope"));
         assert!(
             block.contains("Tab 3 is mentioned by the user, but agent browser access is disabled")
         );
@@ -728,7 +729,7 @@ mod tests {
             "Tab 99 appears as @tab:99 in this conversation, but no page context is included"
         ));
         assert!(block.contains("Do not search the filesystem or other tools for it"));
-        assert!(!block.contains("Tab 2 (shared"));
+        assert!(!block.contains("Tab 2 (in scope"));
         assert!(block.len() <= MAX_MENTION_CONTEXT_BLOCK_BYTES);
     }
 

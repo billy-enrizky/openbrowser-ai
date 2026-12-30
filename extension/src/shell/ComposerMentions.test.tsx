@@ -122,6 +122,7 @@ function chromeTabs() {
   return [
     { id: 1, windowId: 1, title: "Release checklist", url: "https://example.com/private/checklist?token=secret", active: false, index: 0, pinned: false, mutedInfo: { muted: false }, audible: false, discarded: false, groupId: -1, status: "complete", documentId: "document-a" },
     { id: 2, windowId: 1, title: "Guide", url: "https://docs.example.com/guide?token=secret#frag", active: true, index: 1, pinned: false, mutedInfo: { muted: false }, audible: false, discarded: false, groupId: -1, status: "complete", documentId: "document-a" },
+    { id: 3, windowId: 1, title: "Other", url: "https://other.example.com/private?secret=1#frag", active: false, index: 2, pinned: false, mutedInfo: { muted: false }, audible: false, discarded: false, groupId: -1, status: "complete", documentId: "document-b" },
   ] as unknown as chrome.tabs.Tab[];
 }
 
@@ -255,8 +256,14 @@ describe("composer @ tab mentions and run defaults", () => {
     const start = calls.find((call) => call.method === "run.start");
     expect(start?.params?.timeout_seconds).toBe(0);
     expect((start?.params?.provenance as any)?.mentioned_tab_count).toBe(1);
-    expect((start?.params?.provenance as any)?.mentioned_tabs).toBe("tab:2@https://docs.example.com#not-scoped");
-    expect((start?.params as any)?.mention_context).toEqual([{ tab_id: 2, scope: "not-scoped" }]);
+    expect((start?.params?.provenance as any)?.mentioned_tabs).toBe("tab:2@https://docs.example.com#in-scope");
+    expect((start?.params as any)?.mention_context).toEqual([{
+      tab_id: 2,
+      scope: "in-scope",
+      title: "Guide",
+      url: "https://docs.example.com",
+      truncated: false,
+    }]);
     expect(JSON.stringify(start?.params)).not.toContain("guide?token");
     expect(JSON.stringify(start?.params)).not.toContain("#frag");
   });
@@ -353,6 +360,12 @@ describe("composer @ tab mentions and run defaults", () => {
     sendMessage.mockImplementation(async (message: any) => {
       if (message?.type === "debugger.attach") return { ok: true };
       if (message?.type === "debugger.page_snapshot") {
+        if (message.tabId === 3) {
+          return {
+            ok: true,
+            result: { title: "Other page", url: "https://other.example.com", text: "Other visible text", truncated: false },
+          };
+        }
         return {
           ok: true,
           result: { title: "Guide page", url: "https://docs.example.com", text: "Queued visible text", truncated: false },
@@ -456,13 +469,20 @@ describe("composer @ tab mentions and run defaults", () => {
         text: "Queued visible text",
         truncated: false,
       },
-      { tab_id: 3, scope: "not-scoped" },
+      {
+        tab_id: 3,
+        scope: "in-scope",
+        title: "Other page",
+        url: "https://other.example.com",
+        text: "Other visible text",
+        truncated: false,
+      },
     ]);
     expect(queued?.params?.provenance).toEqual({
       kind: "user",
       surface: "thread-composer",
       mentioned_tab_count: 2,
-      mentioned_tabs: "tab:2@https://docs.example.com#in-scope,tab:3@https://other.example.com#not-scoped",
+      mentioned_tabs: "tab:2@https://docs.example.com#in-scope,tab:3@https://other.example.com#in-scope",
     });
     expect(JSON.stringify(queued?.params)).not.toContain("token=secret");
     expect(JSON.stringify(queued?.params)).not.toContain("?secret=1");
@@ -474,13 +494,31 @@ describe("composer @ tab mentions and run defaults", () => {
       origin: "https://docs.example.com",
       consent: true,
     }));
+    expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: "debugger.attach",
+      tabId: 3,
+      origin: "https://other.example.com",
+      consent: true,
+    }));
     expect(sendMessage).toHaveBeenCalledWith({ type: "debugger.page_snapshot", tabId: 2 });
+    expect(sendMessage).toHaveBeenCalledWith({ type: "debugger.page_snapshot", tabId: 3 });
     expect(sendMessage).toHaveBeenCalledWith({ type: "debugger.detach", tabId: 2 });
-    expect(sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "debugger.attach", tabId: 3 }));
+    expect(sendMessage).toHaveBeenCalledWith({ type: "debugger.detach", tabId: 3 });
   });
 
-  it("offers a Share action for an unshared mentioned tab and updates its chip", async () => {
-    installChrome();
+  it("shows Reads on send for an unshared mentioned tab and reads it on send without a Share button", async () => {
+    const { sendMessage } = installChrome();
+    sendMessage.mockImplementation(async (message: any) => {
+      if (message?.type === "debugger.attach") return { ok: true };
+      if (message?.type === "debugger.page_snapshot") {
+        return {
+          ok: true,
+          result: { title: "Guide page", url: "https://docs.example.com", text: "Visible page text", truncated: false },
+        };
+      }
+      if (message?.type === "debugger.detach") return { ok: true };
+      return { ok: true, grants: [] };
+    });
     useWorkspaceStore.setState({
       scope: new Map(),
       preferences: { agent_browser_access: true },
@@ -501,11 +539,14 @@ describe("composer @ tab mentions and run defaults", () => {
         document_id: "document-a",
       }],
     });
-    const broker = makeMockBroker(async (method) => {
+    const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    const broker = makeMockBroker(async (method, params) => {
+      calls.push({ method, params });
       if (method === "thread.get") return { messages: [], queue: null };
       if (method === "run.list") return { runs: [] };
       if (method === "audit.list") return { events: [] };
       if (method === "thread.queue.list") return { queue: null };
+      if (method === "run.start") return makeRun({});
       return {};
     });
     act(() => {
@@ -517,15 +558,30 @@ describe("composer @ tab mentions and run defaults", () => {
       setNativeValue(textarea, "Check @tab:2");
     });
     await settle(20);
-    expect(container.querySelector("[data-testid=composer-tab-mention-chip-2]")?.textContent).toContain("Not shared");
-    const share = container.querySelector("[data-testid=composer-tab-mention-share-2]") as HTMLButtonElement;
-    expect(share).not.toBeNull();
-    await act(async () => {
-      share.click();
-    });
-    await settle(30);
+    expect(container.querySelector("[data-testid=composer-tab-mention-chip-2]")?.textContent).toContain("Reads on send");
     expect(container.querySelector("[data-testid=composer-tab-mention-share-2]")).toBeNull();
-    expect(container.querySelector("[data-testid=composer-tab-mention-chip-2]")?.textContent).toContain("Shared");
+    await act(async () => {
+      (container.querySelector("[data-testid=send-message]") as HTMLButtonElement).click();
+    });
+    await settle(40);
+    const start = calls.find((call) => call.method === "run.start");
+    expect((start?.params as any)?.mention_context).toEqual([{
+      tab_id: 2,
+      scope: "in-scope",
+      title: "Guide page",
+      url: "https://docs.example.com",
+      text: "Visible page text",
+      truncated: false,
+    }]);
+    expect((start?.params?.provenance as any)?.mentioned_tabs).toBe("tab:2@https://docs.example.com#in-scope");
+    expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: "debugger.attach",
+      tabId: 2,
+      origin: "https://docs.example.com",
+      consent: true,
+    }));
+    expect(sendMessage).toHaveBeenCalledWith({ type: "debugger.page_snapshot", tabId: 2 });
+    expect(sendMessage).toHaveBeenCalledWith({ type: "debugger.detach", tabId: 2 });
   });
 
   it("shows a spinner on the Queue button while the follow-up is being queued", async () => {
@@ -580,8 +636,18 @@ describe("composer @ tab mentions and run defaults", () => {
     expect(container.querySelector("[data-testid=queue-followup]")).toBeNull();
   });
 
-  it("spins only the Share button for the tab that is being shared", async () => {
-    installChrome();
+  it("shows a spinner on the send button while a mentioned tab is being read", async () => {
+    const { sendMessage } = installChrome();
+    let release: (value: any) => void = () => undefined;
+    const pending = new Promise<any>((resolve) => {
+      release = resolve;
+    });
+    sendMessage.mockImplementation(async (message: any) => {
+      if (message?.type === "debugger.attach") return { ok: true };
+      if (message?.type === "debugger.page_snapshot") return pending;
+      if (message?.type === "debugger.detach") return { ok: true };
+      return { ok: true, grants: [] };
+    });
     useWorkspaceStore.setState({
       scope: new Map(),
       preferences: { agent_browser_access: true },
@@ -620,17 +686,14 @@ describe("composer @ tab mentions and run defaults", () => {
         },
       ],
     });
-    let release: () => void = () => undefined;
-    const pending = new Promise<void>((resolve) => {
-      release = () => resolve();
-    });
-    const originalToggleScope = useWorkspaceStore.getState().toggleScope;
-    useWorkspaceStore.setState({ toggleScope: vi.fn(() => pending) });
-    const broker = makeMockBroker(async (method) => {
+    const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    const broker = makeMockBroker(async (method, params) => {
+      calls.push({ method, params });
       if (method === "thread.get") return { messages: [], queue: null };
       if (method === "run.list") return { runs: [] };
       if (method === "audit.list") return { events: [] };
       if (method === "thread.queue.list") return { queue: null };
+      if (method === "run.start") return makeRun({});
       return {};
     });
     act(() => {
@@ -642,29 +705,26 @@ describe("composer @ tab mentions and run defaults", () => {
       setNativeValue(textarea, "Compare @tab:2 and @tab:3");
     });
     await settle(20);
-    const share2 = container.querySelector("[data-testid=composer-tab-mention-share-2]") as HTMLButtonElement;
-    const share3 = container.querySelector("[data-testid=composer-tab-mention-share-3]") as HTMLButtonElement;
-    expect(share2).not.toBeNull();
-    expect(share3).not.toBeNull();
+    expect(container.querySelector("[data-testid=composer-tab-mention-chip-2]")?.textContent).toContain("Reads on send");
+    expect(container.querySelector("[data-testid=composer-tab-mention-chip-3]")?.textContent).toContain("Reads on send");
     await act(async () => {
-      share2.click();
+      (container.querySelector("[data-testid=send-message]") as HTMLButtonElement).click();
     });
     await settle(10);
-    const busy2 = container.querySelector("[data-testid=composer-tab-mention-share-2]") as HTMLButtonElement;
-    const idle3 = container.querySelector("[data-testid=composer-tab-mention-share-3]") as HTMLButtonElement;
-    expect(busy2.textContent).toContain("Sharing");
-    expect(busy2.querySelector(".spinner")).not.toBeNull();
-    expect(busy2.disabled).toBe(true);
-    expect(idle3.textContent?.trim()).toBe("Share");
-    expect(idle3.querySelector(".spinner")).toBeNull();
-    expect(idle3.disabled).toBe(true);
+    const busy = container.querySelector("[data-testid=send-message]") as HTMLButtonElement;
+    expect(busy).not.toBeNull();
+    expect(busy.disabled).toBe(true);
+    expect(busy.getAttribute("aria-busy")).toBe("true");
+    expect(busy.querySelector(".spinner")).not.toBeNull();
 
     await act(async () => {
-      release();
+      release({ ok: true, result: { title: "Guide page", url: "https://docs.example.com", text: "Visible", truncated: false } });
       await pending;
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await new Promise((resolve) => setTimeout(resolve, 40));
     });
-    useWorkspaceStore.setState({ toggleScope: originalToggleScope });
+    expect(calls.find((call) => call.method === "run.start")).toBeTruthy();
+    expect(sendMessage).toHaveBeenCalledWith({ type: "debugger.detach", tabId: 2 });
+    expect(sendMessage).toHaveBeenCalledWith({ type: "debugger.detach", tabId: 3 });
   });
 
   it("fills and focuses the composer when a worker follow-up asks for a draft", async () => {

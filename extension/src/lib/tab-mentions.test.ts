@@ -111,12 +111,15 @@ describe("tab mention filtering and provenance", () => {
     expect(filterTabMentions(tabs, "docs runbook").map((item) => item.tab_id)).toEqual([2]);
   });
 
-  it("builds provenance with tab id, origin, and scope only", () => {
+  it("builds provenance with tab id, origin, and the context scope only", () => {
     const text = "check @tab:1 and @tab:2";
-    const provenance = buildTabMentionProvenance(text, tabs);
+    const provenance = buildTabMentionProvenance(text, tabs, [
+      { tab_id: 1, scope: "in-scope" },
+      { tab_id: 2, scope: "in-scope" },
+    ]);
     expect(provenance).toEqual({
       mentioned_tab_count: 2,
-      mentioned_tabs: "tab:1@https://github.com#not-scoped,tab:2@https://docs.example.com#not-scoped",
+      mentioned_tabs: "tab:1@https://github.com#in-scope,tab:2@https://docs.example.com#in-scope",
     });
     const serialized = JSON.stringify(provenance);
     expect(serialized).not.toContain("/private/path");
@@ -126,32 +129,36 @@ describe("tab mention filtering and provenance", () => {
     expect(serialized).not.toContain("GitHub pull request");
   });
 
-  it("marks unknown tabs as missing and reflects live scope state", () => {
+  it("marks unknown tabs as missing and reflects the live mention context scope", () => {
     const scoped = tabs.map((item) => (item.tab_id === 1 ? { ...item, in_scope: true } : item));
-    expect(buildTabMentionProvenance("@tab:1 @tab:99", scoped)).toEqual({
+    expect(buildTabMentionProvenance("@tab:1 @tab:99", scoped, [
+      { tab_id: 1, scope: "in-scope" },
+      { tab_id: 99, scope: "missing" },
+    ])).toEqual({
       mentioned_tab_count: 2,
       mentioned_tabs: "tab:1@https://github.com#in-scope,tab:99@missing#unknown",
     });
-    expect(buildTabMentionProvenance("@tab:3", tabs).mentioned_tabs).toBe("tab:3@non-web#not-scoped");
+    expect(buildTabMentionProvenance("@tab:3", tabs, [{ tab_id: 3, scope: "in-scope" }]).mentioned_tabs).toBe("tab:3@non-web#in-scope");
+    expect(buildTabMentionProvenance("@tab:1", tabs, [{ tab_id: 1, scope: "disabled" }]).mentioned_tabs).toBe("tab:1@https://github.com#disabled");
     expect(buildTabMentionProvenance("no mentions", tabs)).toEqual({ mentioned_tab_count: 0 });
   });
 
-  it("attaches a bounded snapshot only for in-scope mentions and keeps origins sanitized", async () => {
-    const scoped = [
+  it("attaches a bounded snapshot for every mentioned web tab and keeps origins sanitized", async () => {
+    const mentioned = [
       tab({ tab_id: 1, title: "GitHub pull request", url: "https://github.com/a/b/pull/1?token=secret#frag", in_scope: true }),
       tab({ tab_id: 2, title: "Docs", url: "https://docs.example.com/runbook", in_scope: false }),
     ];
-    const snapshot = vi.fn(async () => ({
-      title: "Pull request page",
-      url: "https://github.com/a/b/pull/1?token=secret",
-      text: "Visible body",
+    const snapshot = vi.fn(async (item: BrowserTab) => ({
+      title: item.tab_id === 1 ? "Pull request page" : "Docs page",
+      url: item.url,
+      text: item.tab_id === 1 ? "Visible body" : "Docs body",
       truncated: false,
     }));
-    const context = await buildTabMentionContext("@tab:1 @tab:2 @tab:99", scoped, {
+    const context = await buildTabMentionContext("@tab:1 @tab:2 @tab:99", mentioned, {
       agentBrowserAccess: true,
       snapshot,
     });
-    expect(snapshot).toHaveBeenCalledTimes(1);
+    expect(snapshot).toHaveBeenCalledTimes(2);
     expect(context).toEqual([
       {
         tab_id: 1,
@@ -161,13 +168,37 @@ describe("tab mention filtering and provenance", () => {
         text: "Visible body",
         truncated: false,
       },
-      { tab_id: 2, scope: "not-scoped" },
+      {
+        tab_id: 2,
+        scope: "in-scope",
+        title: "Docs page",
+        url: "https://docs.example.com",
+        text: "Docs body",
+        truncated: false,
+      },
       { tab_id: 99, scope: "missing" },
     ]);
     const serialized = JSON.stringify(context);
     expect(serialized).not.toContain("/a/b/pull/1");
     expect(serialized).not.toContain("token=secret");
     expect(serialized).not.toContain("#frag");
+    expect(serialized).not.toContain("/runbook");
+  });
+
+  it("sends title metadata for a non-web mentioned tab without calling the snapshot", async () => {
+    const snapshot = vi.fn();
+    const context = await buildTabMentionContext(
+      "@tab:3",
+      [tab({ tab_id: 3, title: "Settings", url: "chrome://settings/privacy", in_scope: false })],
+      { agentBrowserAccess: true, snapshot },
+    );
+    expect(snapshot).not.toHaveBeenCalled();
+    expect(context).toEqual([{
+      tab_id: 3,
+      scope: "in-scope",
+      title: "Settings",
+      truncated: false,
+    }]);
   });
 
   it("marks mentions disabled when agent browser access is off and never reads them", async () => {
@@ -184,10 +215,10 @@ describe("tab mention filtering and provenance", () => {
     ]);
   });
 
-  it("falls back to in-scope metadata when a snapshot fails and clips oversized fields", async () => {
+  it("falls back to metadata for an unshared mention when its snapshot fails and clips oversized fields", async () => {
     const failed = await buildTabMentionContext(
       "@tab:1",
-      [tab({ tab_id: 1, title: "Example", url: "https://example.com/private", in_scope: true })],
+      [tab({ tab_id: 1, title: "Example", url: "https://example.com/private?token=secret", in_scope: false })],
       { snapshot: vi.fn(async () => { throw new Error("debugger unavailable"); }) },
     );
     expect(failed).toEqual([
@@ -196,7 +227,7 @@ describe("tab mention filtering and provenance", () => {
 
     const clipped = await buildTabMentionContext(
       "@tab:1",
-      [tab({ tab_id: 1, in_scope: true })],
+      [tab({ tab_id: 1, in_scope: false })],
       {
         snapshot: vi.fn(async () => ({
           title: "t".repeat(400),
