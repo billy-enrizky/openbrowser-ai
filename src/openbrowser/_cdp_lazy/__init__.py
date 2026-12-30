@@ -137,9 +137,19 @@ def install() -> None:
     mode = os.environ.get("OPENBROWSER_CDP_IMPORT_MODE", "lazy").strip().lower()
     if mode != "lazy" or "cdp_use.cdp" in sys.modules:
         return
-    if any(finder is _Finder for finder in sys.meta_path):
+    if any(finder is _Finder or getattr(finder, "_openbrowser_cdp_lazy_hook", False) for finder in sys.meta_path):
         return
     for index, finder in enumerate(sys.meta_path):
         if finder is PathFinder:
             sys.meta_path.insert(index, _Finder)
             return
+
+
+def find_spec(fullname: str, path: Sequence[str] | None = None, target: ModuleType | None = None) -> ModuleSpec | None:
+    """Return the lazy CDP spec for a replaced module, or None for an ordinary import."""
+    return _Finder.find_spec(fullname, path, target)
+
+
+def invalidate_caches() -> None:
+    """Reset the cached SDK compatibility decision."""
+    _Finder.invalidate_caches()

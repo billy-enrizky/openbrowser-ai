@@ -11,7 +11,7 @@
 
 ## 1. Behavior
 
-OpenBrowser loads supported CDP domain bindings on first attribute access. The installed SDK supplies commands, events, types, registry, and WebSocket transport. Domain objects keep their public names, signatures, and serialized state. `dir()` lists every available domain. Instance dictionaries contain the materialized clients.
+OpenBrowser loads supported CDP domain bindings on first attribute access. A lightweight import hook installs at package import and imports this adapter only when one of the replaced `cdp_use.cdp` modules is imported, so `import openbrowser` skips `importlib.machinery` and the adapter modules. The installed SDK supplies commands, events, types, registry, and WebSocket transport. Domain objects keep their public names, signatures, and serialized state. `dir()` lists every available domain. Instance dictionaries contain the materialized clients.
 
 ## 2. Compatibility
 
