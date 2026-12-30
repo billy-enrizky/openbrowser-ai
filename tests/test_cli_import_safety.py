@@ -118,6 +118,90 @@ def test_cli_fast_path_import_skips_typing_collections_glob_and_socket():
     assert result.stdout.strip().splitlines()[-1] == "False False False False"
 
 
+@pytest.mark.parametrize(
+    'args',
+    [
+        ['--version'],
+        ['daemon', 'list'],
+        ['daemon', 'status'],
+        ['daemon', 'doctor'],
+        ['config', '--help'],
+        ['--help'],
+    ],
+)
+def test_cli_fast_path_import_skips_enum(args):
+    result = _run_python(
+        "import sys\n"
+        f"sys.argv = ['openbrowser-ai', *{args!r}]\n"
+        "import openbrowser.cli_entry\n"
+        "print('enum' in sys.modules)\n"
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().splitlines()[-1] == 'False'
+
+
+_CLI_MODE_VALUES = {
+    'MCP': 'mcp',
+    'EXECUTE_CODE': 'execute_code',
+    'VERSION': 'version',
+    'WEB_SEARCH': 'web_search',
+    'SCRAPE': 'scrape',
+    'CONFIG': 'config',
+    'DAEMON': 'daemon',
+    'WARM': 'warm',
+    'INSTALL': 'install',
+    'INIT': 'init',
+    'TEMPLATE': 'template',
+    'HELP': 'help',
+}
+
+
+@pytest.mark.parametrize(
+    'args',
+    [
+        ['--version'],
+        ['config', '--help'],
+        ['daemon', '--help'],
+        ['--help'],
+    ],
+)
+def test_cli_help_and_version_fast_paths_finish_without_enum(args):
+    result = _run_python(
+        "import contextlib, io, sys\n"
+        f"sys.argv = ['openbrowser-ai', *{args!r}]\n"
+        "import openbrowser.cli_entry as entry\n"
+        "with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):\n"
+        "    try:\n"
+        "        entry.cli()\n"
+        "    except SystemExit:\n"
+        "        pass\n"
+        "print('enum' in sys.modules, 'typing' in sys.modules,"
+        " 'collections.abc' in sys.modules, 'openbrowser.cli' in sys.modules)\n"
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().splitlines()[-1] == 'False False False False'
+
+
+def test_cli_mode_members_keep_the_enum_surface():
+    for name, value in _CLI_MODE_VALUES.items():
+        mode = getattr(CliMode, name)
+        assert isinstance(mode, str)
+        assert isinstance(mode, CliMode)
+        assert mode.name == name
+        assert mode.value == value
+        assert str(mode) == value
+        assert repr(mode) == f'<CliMode.{name}: {value!r}>'
+        assert mode == value
+        assert hash(mode) == hash(value)
+
+
+def test_cli_mode_members_are_singletons():
+    for name in _CLI_MODE_VALUES:
+        assert getattr(CliMode, name) is getattr(CliMode, name)
+    assert select_cli_mode(['--mcp']) is CliMode.MCP
+    assert select_cli_mode(['config', 'status']) is CliMode.CONFIG
+
+
 def test_top_level_help_does_not_import_logging_config():
     result = _run_python(
         "import os, sys, tempfile\n"

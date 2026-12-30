@@ -2,24 +2,56 @@
 
 from __future__ import annotations
 
-from enum import StrEnum
+
+class CliMode(str):
+    """Explicit CLI modes with a fast path around Click.
+
+    A tiny ``str`` subclass with pre-built singletons instead of
+    ``enum.StrEnum``: the CLI fast paths run before Click loads, so they do not
+    pay for the ``enum`` import (about 4 ms per invocation). Members keep the
+    enum surface used by the CLI: ``name``, ``value``, ``str()``, string
+    equality, hashing, and identity comparisons.
+    """
+
+    __slots__ = ()
+
+    MCP: CliMode
+    EXECUTE_CODE: CliMode
+    VERSION: CliMode
+    WEB_SEARCH: CliMode
+    SCRAPE: CliMode
+    CONFIG: CliMode
+    DAEMON: CliMode
+    WARM: CliMode
+    INSTALL: CliMode
+    INIT: CliMode
+    TEMPLATE: CliMode
+    HELP: CliMode
+
+    @property
+    def value(self) -> str:
+        return str(self)
+
+    @property
+    def name(self) -> str:
+        return self.upper()
+
+    def __repr__(self) -> str:
+        return f"<CliMode.{self.upper()}: {str(self)!r}>"
 
 
-class CliMode(StrEnum):
-    """Explicit CLI modes with a fast path around Click."""
-
-    MCP = "mcp"
-    EXECUTE_CODE = "execute_code"
-    VERSION = "version"
-    WEB_SEARCH = "web_search"
-    SCRAPE = "scrape"
-    CONFIG = "config"
-    DAEMON = "daemon"
-    WARM = "warm"
-    INSTALL = "install"
-    INIT = "init"
-    TEMPLATE = "template"
-    HELP = "help"
+CliMode.MCP = CliMode("mcp")
+CliMode.EXECUTE_CODE = CliMode("execute_code")
+CliMode.VERSION = CliMode("version")
+CliMode.WEB_SEARCH = CliMode("web_search")
+CliMode.SCRAPE = CliMode("scrape")
+CliMode.CONFIG = CliMode("config")
+CliMode.DAEMON = CliMode("daemon")
+CliMode.WARM = CliMode("warm")
+CliMode.INSTALL = CliMode("install")
+CliMode.INIT = CliMode("init")
+CliMode.TEMPLATE = CliMode("template")
+CliMode.HELP = CliMode("help")
 
 
 def classify_warm_args(args: list[str]) -> str:
