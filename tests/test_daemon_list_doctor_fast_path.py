@@ -88,11 +88,13 @@ def _env(home: Path, socket: str) -> dict[str, str]:
     }
 
 
-def _run(module: str, args: list[str], *, home: Path, socket: str) -> subprocess.CompletedProcess:
+def _run(
+    module: str, args: list[str], *, home: Path, socket: str, cwd: Path | None = None
+) -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, "-B", "-m", module, *args],
         check=False,
-        cwd=str(ROOT),
+        cwd=str(cwd or ROOT),
         env=_env(home, socket),
         capture_output=True,
         text=True,
@@ -101,10 +103,10 @@ def _run(module: str, args: list[str], *, home: Path, socket: str) -> subprocess
 
 
 def _pair(
-    args: list[str], *, home: Path, socket: str
+    args: list[str], *, home: Path, socket: str, cwd: Path | None = None
 ) -> tuple[subprocess.CompletedProcess, subprocess.CompletedProcess]:
-    heavy = _run("openbrowser.cli", args, home=home, socket=socket)
-    fast = _run("openbrowser.cli_entry", args, home=home, socket=socket)
+    heavy = _run("openbrowser.cli", args, home=home, socket=socket, cwd=cwd)
+    fast = _run("openbrowser.cli_entry", args, home=home, socket=socket, cwd=cwd)
     return heavy, fast
 
 
@@ -151,6 +153,10 @@ def test_daemon_list_socket_candidates_match_heavy_path(tmp_path):
     (daemon_dir / "daemon.sock").write_text("")
     (daemon_dir / "one.sock").write_text("")
     (daemon_dir / "one.pid").write_text("123")
+    (daemon_dir / ".hidden.sock").write_text("")
+    (daemon_dir / ".hidden.pid").write_text("123")
+    (daemon_dir / ".sock").write_text("")
+    (daemon_dir / ".sock.pid").write_text("123")
     (daemon_dir / "unrelated.sock").write_text("")
     override = tmp_path / "override.sock"
 
@@ -171,7 +177,32 @@ def test_daemon_list_socket_candidates_match_heavy_path(tmp_path):
     assert str(override) in sockets
     assert str(daemon_dir / "daemon.sock") in sockets
     assert str(daemon_dir / "one.sock") in sockets
+    assert str(daemon_dir / ".hidden.sock") in sockets
+    assert str(daemon_dir / ".sock") in sockets
     assert str(daemon_dir / "unrelated.sock") not in sockets
+
+
+def test_daemon_list_socket_candidates_match_heavy_path_for_filename_override(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "selected.sock").write_text("")
+    (project / "sibling.sock").write_text("")
+    (project / "sibling.pid").write_text("123")
+    (project / "unrelated.sock").write_text("")
+
+    heavy, fast = _pair(["daemon", "list"], home=tmp_path, socket="selected.sock", cwd=project)
+
+    assert heavy.returncode == fast.returncode == 0
+    assert heavy.stderr == fast.stderr
+    heavy_payload = json.loads(heavy.stdout)
+    fast_payload = json.loads(fast.stdout)
+    assert isinstance(heavy_payload.pop("processes"), list)
+    assert isinstance(fast_payload.pop("processes"), list)
+    assert heavy_payload == fast_payload
+    sockets = [row["socket"] for row in fast_payload["sockets"]]
+    assert "selected.sock" in sockets
+    assert "sibling.sock" in sockets
+    assert "unrelated.sock" not in sockets
 
 
 def _run_with_server(module: str, args: list[str], reply: object, tmp_path: Path, socket_path: Path):
@@ -366,9 +397,15 @@ def test_daemon_list_skips_dotenv_and_socket_when_env_file_is_irrelevant(tmp_pat
     project.mkdir()
     (project / ".env").write_text("OPENAI_API_KEY=unused\n", encoding="utf-8")
     env = _env(tmp_path, str(socket_path))
-    payload = _light(["daemon", "list"], ["dotenv"], cwd=project, env=env)
+    payload = _light(["daemon", "list"], ["dotenv", "psutil", "socket", "_socket"], cwd=project, env=env)
     assert payload["rc"] == 0
     assert "dotenv" not in payload["loaded"]
+    # A daemon subprocess started by another test in a parallel worker sends
+    # daemon list through psutil, and psutil imports socket. Without one, the
+    # fast path must not import either socket module.
+    if "psutil" not in payload["loaded"]:
+        assert "socket" not in payload["loaded"]
+        assert "_socket" not in payload["loaded"]
 
 
 def test_daemon_list_loads_dotenv_when_it_names_a_relevant_key(tmp_path, socket_path):
@@ -380,12 +417,14 @@ def test_daemon_list_loads_dotenv_when_it_names_a_relevant_key(tmp_path, socket_
     env = _env(tmp_path, str(socket_path))
     env.pop("OPENBROWSER_SOCKET")
     try:
-        payload = _light(["daemon", "list"], ["dotenv", "socket"], cwd=project, env=env)
+        payload = _light(["daemon", "list"], ["dotenv", "psutil", "_socket", "socket"], cwd=project, env=env)
     finally:
         server.join()
     assert payload["rc"] == 0
     assert "dotenv" in payload["loaded"]
-    assert "socket" in payload["loaded"]
+    assert "_socket" in payload["loaded"]
+    if "psutil" not in payload["loaded"]:
+        assert "socket" not in payload["loaded"]
 
 
 STATUS_PROBE = (
@@ -393,10 +432,11 @@ STATUS_PROBE = (
     "os.environ['OPENBROWSER_SOCKET'] = sys.argv[1]\n"
     "sys.argv = ['openbrowser-ai', 'daemon', 'status']\n"
     "from openbrowser.cli_entry import _daemon_status_probe, _daemon_status_result\n"
-    "before = 'socket' in sys.modules\n"
+    "before = ('socket' in sys.modules, '_socket' in sys.modules)\n"
     "result = _daemon_status_result()\n"
     "probe = _daemon_status_probe()\n"
-    "print('@@' + json.dumps({'before': before, 'after': 'socket' in sys.modules,"
+    "after = ('socket' in sys.modules, '_socket' in sys.modules)\n"
+    "print('@@' + json.dumps({'before': before, 'after': after,"
     " 'error_code': result.error_code, 'success': result.success, 'probe': probe}))\n"
 )
 
@@ -413,8 +453,8 @@ def test_status_fast_paths_skip_socket_import_when_socket_path_is_missing(tmp_pa
     )
     line = next(line for line in result.stdout.splitlines() if line.startswith("@@"))
     payload = json.loads(line[2:])
-    assert payload["before"] is False
-    assert payload["after"] is False
+    assert payload["before"] == [False, False]
+    assert payload["after"] == [False, False]
     assert payload["success"] is False
     assert payload["error_code"] == "daemon_not_running"
     assert payload["probe"] is None

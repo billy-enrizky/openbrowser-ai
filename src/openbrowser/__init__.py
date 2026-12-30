@@ -8,12 +8,14 @@ Performance optimizations:
 - CLI fast paths skip logging setup, asyncio, and configuration imports
 """
 
+from __future__ import annotations
+
 import os
 import sys
-from collections.abc import Mapping
-from typing import TYPE_CHECKING
 
 from openbrowser._cdp_lazy import install as _install_lazy_cdp
+
+TYPE_CHECKING = False
 
 _install_lazy_cdp()
 
@@ -121,6 +123,8 @@ def _install_asyncio_del_guard() -> None:
 
 # Type stubs for lazy imports - fixes linter warnings
 if TYPE_CHECKING:
+	from collections.abc import Mapping
+
 	from openbrowser.agent.prompts import SystemPrompt
 	from openbrowser.agent.service import Agent
 	from openbrowser.agent.service import Agent as BrowserAgent  # Alias

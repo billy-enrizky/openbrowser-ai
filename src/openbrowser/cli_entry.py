@@ -9,13 +9,14 @@ normal library import of `openbrowser.cli` execute a command.
 from __future__ import annotations
 
 import sys
-from typing import TYPE_CHECKING, NoReturn
 
 from openbrowser.cli_help_text import installed_static_help_text
 from openbrowser.cli_modes import CliMode, config_help_text, daemon_help_text, mcp_command_hint, select_cli_mode
 
+TYPE_CHECKING = False
 if TYPE_CHECKING:
     from pathlib import Path
+    from typing import NoReturn
 
 
 class _LazyRunpy:
@@ -185,9 +186,9 @@ def _daemon_command_request(request: dict, timeout: float) -> dict:
     response line. Prints a failure response and exits 1 on every transport,
     timeout, or parse error; returns the payload dict on success.
     """
+    import _socket as socket
     import json
     import os
-    import socket
 
     sock = None
     try:
@@ -318,7 +319,7 @@ def _daemon_status_probe() -> _DaemonStatusReply | None:
         address = _daemon_socket_path()
         if not os.path.exists(address):
             return None
-    import socket
+    import _socket as socket
 
     sock = None
     raw = b""
@@ -484,9 +485,9 @@ def _daemon_status_fast_path(argv: list[str]) -> bool:
     if argv[1:] not in (["daemon"], ["daemon", "status"]):
         return False
     _load_dotenv_if_present()
+    import _socket as socket
     import json
     import os
-    import socket
 
     if os.name == "nt":
         address: str | tuple[str, int] = ("127.0.0.1", _DAEMON_WINDOWS_PORT)
@@ -576,7 +577,7 @@ def _daemon_status_result() -> _DaemonStatusResult:
         address = _daemon_socket_path()
         if not os.path.exists(address):
             return _DaemonStatusResult(False, "", "Daemon not running", "daemon_not_running")
-    import socket
+    import _socket as socket
 
     sock = None
     try:
@@ -638,7 +639,6 @@ def _daemon_status_result() -> _DaemonStatusResult:
 
 def _daemon_socket_candidates() -> list[str]:
     """Return the current socket plus owned daemon sockets, matching socket_candidates()."""
-    import glob
     import os
 
     current = os.path.normpath(_daemon_socket_path())
@@ -647,10 +647,18 @@ def _daemon_socket_candidates() -> list[str]:
     default_socket = os.path.join(daemon_dir, "daemon.sock")
     sockets = {current}
     for directory in {daemon_dir, os.path.dirname(current)}:
-        for path in glob.glob(os.path.join(directory, "*.sock"), include_hidden=True):
-            stem = os.path.splitext(os.path.basename(path))[0]
-            if path == default_socket or os.path.exists(os.path.join(directory, stem + ".pid")):
-                sockets.add(path)
+        try:
+            entries = os.scandir(directory or ".")
+        except OSError:
+            continue
+        with entries:
+            for entry in entries:
+                if not entry.name.endswith(".sock"):
+                    continue
+                path = os.path.join(directory, entry.name)
+                stem = os.path.splitext(entry.name)[0]
+                if path == default_socket or os.path.exists(os.path.join(directory, stem + ".pid")):
+                    sockets.add(path)
     return sorted(sockets, key=lambda path: tuple(path.split(os.sep)))
 
 
