@@ -99,10 +99,11 @@ export function SetupPage({ setup, onNavigate, onStartChat, platform }: SetupPag
 
   const stepNumber = STEP_NUMBER[shown];
   const back = BACK[shown];
+  const startupFailed = shown === "install" && setup.error !== null;
 
   return (
     <div className="setup-frame" data-testid="setup-page" data-step={shown}>
-      <ActivityRail active="threads" onChange={onNavigate} />
+      <ActivityRail active="threads" onChange={onNavigate} locked={startupFailed} />
       <main className="setup">
         <div className="setup-top">
           <span className="setup-brand">OpenBrowser</span>

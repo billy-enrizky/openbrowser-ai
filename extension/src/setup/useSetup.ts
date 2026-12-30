@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { RUNTIME_NOT_INSTALLED } from "../lib/native-host";
+import { FORBIDDEN_MESSAGE, RUNTIME_FORBIDDEN, RUNTIME_NOT_INSTALLED } from "../lib/native-host";
 import { PICK_FOLDER_TIMEOUT_MS, userErrorMessage, type BrokerClient } from "../lib/protocol";
 import type {
   AgentAccountSaveInput,
@@ -234,6 +234,8 @@ export function useSetup(broker: BrokerClient): UseSetupResult {
         await refreshStatus();
       } else if (result.code === RUNTIME_NOT_INSTALLED) {
         setError((current) => (current === SETUP_UNAVAILABLE ? null : current));
+      } else if (result.code === RUNTIME_FORBIDDEN) {
+        setError(result.reason || FORBIDDEN_MESSAGE);
       } else {
         setError(SETUP_UNAVAILABLE);
       }

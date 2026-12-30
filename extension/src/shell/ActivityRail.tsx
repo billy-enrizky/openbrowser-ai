@@ -54,28 +54,49 @@ function RailButton({
   );
 }
 
-export function ActivityRail({ active, onChange }: { active: ViewId; onChange: (view: ViewId) => void }) {
+export function ActivityRail({
+  active,
+  onChange,
+  locked = false,
+}: {
+  active: ViewId;
+  onChange: (view: ViewId) => void;
+  locked?: boolean;
+}) {
   const [expanded, setExpanded] = useState(false);
+  // While the setup page says OpenBrowser could not start, the optional views stay folded
+  // and the more toggle cannot be pressed until startup succeeds.
+  const open = expanded && !locked;
   const activeOptional = OPTIONAL.find((item) => item.id === active);
   return (
-    <nav className="activity-rail" aria-label="Workspace sections" data-expanded={expanded ? "true" : "false"}>
+    <nav
+      className="activity-rail"
+      aria-label="Workspace sections"
+      data-expanded={open ? "true" : "false"}
+      data-locked={locked ? "true" : "false"}
+    >
       {PRIMARY.map((item) => (
         <RailButton key={item.id} item={item} active={active} onChange={onChange} />
       ))}
-      {!expanded && activeOptional ? <RailButton item={activeOptional} active={active} onChange={onChange} /> : null}
+      {!open && activeOptional && !locked ? <RailButton item={activeOptional} active={active} onChange={onChange} /> : null}
       <button
         type="button"
         className="rail-button rail-more"
-        aria-label={expanded ? "Show fewer views" : "More views"}
-        aria-expanded={expanded}
-        title={expanded ? "Show fewer views" : "More views"}
+        aria-label={open ? "Show fewer views" : "More views"}
+        aria-expanded={open}
+        aria-disabled={locked || undefined}
+        disabled={locked}
+        title={locked ? "Setup is not finished yet" : open ? "Show fewer views" : "More views"}
         data-testid="activity-rail-more"
-        onClick={() => setExpanded((value) => !value)}
+        onClick={() => {
+          if (locked) return;
+          setExpanded((value) => !value);
+        }}
       >
-        {expanded ? <ChevronUp size={16} strokeWidth={1.75} /> : <ChevronDown size={16} strokeWidth={1.75} />}
-        <span className="sr-only">{expanded ? "Show fewer views" : "More views"}</span>
+        {open ? <ChevronUp size={16} strokeWidth={1.75} /> : <ChevronDown size={16} strokeWidth={1.75} />}
+        <span className="sr-only">{open ? "Show fewer views" : "More views"}</span>
       </button>
-      {expanded
+      {open
         ? OPTIONAL.map((item) => (
             <RailButton key={item.id} item={item} active={active} onChange={onChange} />
           ))

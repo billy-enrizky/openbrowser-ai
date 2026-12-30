@@ -215,6 +215,96 @@ fn mac_manifest_reaches_new_and_old_chrome_for_testing() {
     }
 }
 
+#[test]
+fn install_user_keeps_every_extension_id_in_one_manifest() {
+    let home = tempfile::tempdir().unwrap();
+    let other = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let output = Command::new(bin_path())
+        .args(["--install-user", "--browser", "chrome-for-testing"])
+        .args(["--extension-id", EXT_ID, "--extension-id", other])
+        .env("HOME", home.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        receipt["extension_ids"],
+        json!([EXT_ID, other]),
+        "receipt: {receipt}"
+    );
+    let manifest_path = if cfg!(target_os = "macos") {
+        home.path()
+            .join("Library/Application Support/Google/ChromeForTesting/NativeMessagingHosts/com.openbrowser.broker.json")
+    } else if cfg!(target_os = "linux") {
+        home.path().join(
+            ".config/google-chrome-for-testing/NativeMessagingHosts/com.openbrowser.broker.json",
+        )
+    } else {
+        return;
+    };
+    let manifest: Value =
+        serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    assert_eq!(
+        manifest["allowed_origins"],
+        json!([
+            format!("chrome-extension://{EXT_ID}/"),
+            format!("chrome-extension://{other}/")
+        ]),
+        "manifest: {manifest}"
+    );
+}
+
+#[test]
+fn broker_pinned_to_another_extension_is_not_reused() {
+    use std::net::TcpListener;
+    let home = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let other = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let data_dir = home.path().join(".openbrowser").join("broker");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::write(
+        data_dir.join("runtime.json"),
+        serde_json::to_string(&json!({
+            "schema_version": 1,
+            "data": {
+                "extension_id": other,
+                "host": "127.0.0.1",
+                "port": port,
+                "pid": std::process::id(),
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let host = copy_to(bin_path(), home.path(), "host");
+    let mut child = Command::new(host)
+        .env("OPENBROWSER_BROKER_HOME", home.path())
+        .env("OPENBROWSER_BROKER_SHELL_PROBE", "0")
+        .env_remove("OPENBROWSER_BROKER_BIN")
+        .env_remove("OPENBROWSER_BROKER_DATA_DIR")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let request = json!({"v": 1, "id": "m1", "type": "native.ensure_runtime", "payload": {"extension_id": EXT_ID, "port": port}});
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&frame_encode(&request))
+        .unwrap();
+    let reply = frame_decode(&mut child.stdout.take().unwrap());
+    child.wait().unwrap();
+    assert_eq!(reply["type"], "native.ensure_runtime.error", "{reply}");
+    assert_eq!(reply["code"], "broker_extension_mismatch", "{reply}");
+    drop(listener);
+}
+
 #[cfg(unix)]
 #[test]
 fn broker_that_already_runs_is_reported_at_once() {

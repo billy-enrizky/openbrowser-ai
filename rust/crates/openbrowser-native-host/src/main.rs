@@ -10,7 +10,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use clap::Parser;
 use openbrowser_broker_core::native_manifest::{
-    build_native_manifest, install_user_manifests, NATIVE_HOST_NAME,
+    build_native_manifest_for_ids, install_user_manifests, NATIVE_HOST_NAME,
 };
 use openbrowser_broker_core::protocol::{
     canonical_json, error_response, is_loopback_host, ok_response, valid_extension_id,
@@ -55,9 +55,10 @@ struct Args {
     #[arg(long)]
     manifest_dir: Option<PathBuf>,
 
-    /// 32-character Chrome extension ID (characters a-p).
-    #[arg(long)]
-    extension_id: Option<String>,
+    /// 32-character Chrome extension ID (characters a-p). May be repeated so one manifest
+    /// allows every installed copy of the extension.
+    #[arg(long = "extension-id")]
+    extension_id: Vec<String>,
 
     /// Absolute path to this binary written into the generated manifest.
     #[arg(long)]
@@ -261,6 +262,107 @@ fn read_runtime_json(data_dir: &Path) -> Option<Value> {
     parsed.get("data").cloned().or(Some(parsed))
 }
 
+/// True when the pid recorded in `runtime.json` is still our broker binary, so a recycled
+/// pid is never signalled.
+fn pid_is_openbrowser_broker(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        let Ok(output) = Command::new("ps")
+            .args(["-p", &pid.to_string(), "-o", "command="])
+            .output()
+        else {
+            return false;
+        };
+        let command = String::from_utf8_lossy(&output.stdout).to_lowercase();
+        command.contains("openbrowser-broker")
+    }
+    #[cfg(windows)]
+    {
+        let Ok(output) = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .output()
+        else {
+            return false;
+        };
+        String::from_utf8_lossy(&output.stdout)
+            .to_lowercase()
+            .contains("openbrowser-broker")
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+fn signal_broker_stop(pid: u32) {
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(pid as i32, libc::SIGTERM);
+    }
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .status();
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = pid;
+    }
+}
+
+fn signal_broker_kill(pid: u32) {
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(pid as i32, libc::SIGKILL);
+    }
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .status();
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = pid;
+    }
+}
+
+/// Stops a broker that was started for a different Chrome extension id. Its WebSocket
+/// origin allowlist rejects this extension with 403, so reusing it would keep the setup
+/// page on "OpenBrowser could not start." after the extension id changed (new unpacked
+/// folder path or a reinstalled extension). Returns true once the port is free.
+fn stop_stale_broker(runtime: &Value, host: &str, port: u16) -> bool {
+    let Some(pid) = runtime
+        .get("pid")
+        .and_then(Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
+    else {
+        return false;
+    };
+    if !pid_is_openbrowser_broker(pid) {
+        return false;
+    }
+    signal_broker_stop(pid);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        if !tcp_loopback_listening(host, port) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    signal_broker_kill(pid);
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < deadline {
+        if !tcp_loopback_listening(host, port) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
 fn ensure_runtime(payload: &Value, caller_ext_id: Option<&str>) -> Result<Value, RuntimeError> {
     let home = std::env::var("OPENBROWSER_BROKER_HOME")
         .ok()
@@ -344,6 +446,31 @@ fn ensure_runtime(payload: &Value, caller_ext_id: Option<&str>) -> Result<Value,
                     "engine": rt.get("engine").and_then(Value::as_str).unwrap_or("openbrowser-broker"),
                     "env_summary": shell_env.sanitized_summary(),
                 }));
+            }
+        }
+    }
+
+    // A broker kept running from another extension id still owns the data folder and
+    // rejects this extension's WebSocket origin. Stop it and start a broker for this id.
+    if let Some(rt) = read_runtime_json(&data_dir) {
+        let rt_ext = rt.get("extension_id").and_then(Value::as_str).unwrap_or("");
+        let rt_host = rt
+            .get("host")
+            .and_then(Value::as_str)
+            .unwrap_or("127.0.0.1");
+        let rt_port = rt
+            .get("port")
+            .and_then(Value::as_u64)
+            .and_then(|value| u16::try_from(value).ok());
+        if rt_ext != ext_id && is_loopback_host(rt_host) {
+            if let Some(p) = rt_port {
+                if tcp_loopback_listening(rt_host, p) && !stop_stale_broker(&rt, rt_host, p) {
+                    return Err(RuntimeError {
+                        code: "broker_extension_mismatch",
+                        message: "OpenBrowser is running for a different extension. Quit it and try again."
+                            .into(),
+                    });
+                }
             }
         }
     }
@@ -551,18 +678,20 @@ fn main() {
         || args.install_user
         || args.manifest_dir.is_some()
     {
-        let ext_id = args.extension_id.unwrap_or_else(|| {
+        let ext_ids = args.extension_id;
+        if ext_ids.is_empty() {
             eprintln!("--extension-id is required to generate a native messaging manifest");
             std::process::exit(2);
-        });
+        }
         let bin = args
             .binary_path
             .or_else(|| std::env::current_exe().ok())
             .unwrap_or_else(|| PathBuf::from("/usr/local/bin/openbrowser-native-host"));
-        let manifest = build_native_manifest(&ext_id, &bin.to_string_lossy()).unwrap_or_else(|e| {
-            eprintln!("{e}");
-            std::process::exit(2);
-        });
+        let manifest = build_native_manifest_for_ids(&ext_ids, &bin.to_string_lossy())
+            .unwrap_or_else(|e| {
+                eprintln!("{e}");
+                std::process::exit(2);
+            });
         let text = serde_json::to_string_pretty(&manifest).unwrap() + "\n";
         let mut installed_paths: Vec<String> = Vec::new();
         if let Some(target) = args.install_manifest {
@@ -587,7 +716,7 @@ fn main() {
         if args.install_user {
             let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
             match install_user_manifests(
-                &ext_id,
+                &ext_ids,
                 &bin.to_string_lossy(),
                 &home,
                 std::env::consts::OS,
@@ -608,7 +737,7 @@ fn main() {
                 json!({
                     "ok": true,
                     "host": NATIVE_HOST_NAME,
-                    "extension_id": ext_id,
+                    "extension_ids": ext_ids,
                     "binary": bin.to_string_lossy(),
                     "manifests": installed_paths,
                 })
@@ -661,17 +790,46 @@ mod tests {
     }
 
     #[test]
-    fn manifest_pins_extension_origin() {
-        let m = build_native_manifest(
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "/usr/local/bin/openbrowser-native-host",
-        )
-        .unwrap();
+    fn manifest_pins_every_extension_origin() {
+        let ids = vec![
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string(),
+        ];
+        let m =
+            build_native_manifest_for_ids(&ids, "/usr/local/bin/openbrowser-native-host").unwrap();
         assert_eq!(
-            m["allowed_origins"][0],
-            "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"
+            m["allowed_origins"],
+            json!([
+                "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/",
+                "chrome-extension://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/"
+            ])
         );
-        assert!(build_native_manifest("bad-id", "/usr/local/bin/openbrowser-native-host").is_err());
+        let bad = vec!["bad-id".to_string()];
+        assert!(
+            build_native_manifest_for_ids(&bad, "/usr/local/bin/openbrowser-native-host").is_err()
+        );
+    }
+
+    #[test]
+    fn pid_check_rejects_a_foreign_process() {
+        assert!(!pid_is_openbrowser_broker(std::process::id()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pid_check_matches_a_broker_command_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("openbrowser-broker");
+        // Run the fake pathname through sh so no file is executed right after a
+        // write (ETXTBSY under a multithreaded test runner) and the command line
+        // keeps the broker pathname on Linux and macOS alike.
+        fs::write(&fake, "while true; do sleep 1; done\n").unwrap();
+        let mut child = Command::new("/bin/sh").arg(&fake).spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let matched = pid_is_openbrowser_broker(child.id());
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(matched);
     }
 
     #[test]
