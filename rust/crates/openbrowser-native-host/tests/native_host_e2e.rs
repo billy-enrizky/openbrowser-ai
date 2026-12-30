@@ -156,19 +156,37 @@ fn copy_to(source: &str, dir: &std::path::Path, name: &str) -> std::path::PathBu
     target
 }
 
+/// Spawns a command whose program another test thread may still be writing.
+///
+/// Linux `execve` returns `ExecutableFileBusy` (ETXTBSY) while any process that
+/// forked during the copy still holds the inherited write handle. That child
+/// closes it on its own `execve`, so retry briefly instead of failing the test.
+fn spawn_after_copy(command: &mut Command) -> std::process::Child {
+    for _ in 0..200 {
+        match command.spawn() {
+            Ok(child) => return child,
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(error) => panic!("could not spawn copied program: {error}"),
+        }
+    }
+    panic!("copied program kept reporting ExecutableFileBusy");
+}
+
 /// Asks a host in an empty home folder, with only `programs` on `PATH`, to start the runtime.
 fn ensure_runtime(home: &std::path::Path, programs: &std::path::Path) -> Value {
     let host = copy_to(bin_path(), home, "host");
-    let mut child = Command::new(host)
+    let mut command = Command::new(host);
+    command
         .env("OPENBROWSER_BROKER_HOME", home)
         .env("OPENBROWSER_BROKER_SHELL_PROBE", "0")
         .env("PATH", programs)
         .env_remove("OPENBROWSER_BROKER_BIN")
         .env_remove("OPENBROWSER_BROKER_DATA_DIR")
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stdout(Stdio::piped());
+    let mut child = spawn_after_copy(&mut command);
     // Nothing listens on port 1. The default port can belong to the developer's own broker.
     let request = json!({"v": 1, "id": "m1", "type": "native.ensure_runtime", "payload": {"extension_id": EXT_ID, "port": 1}});
     child
@@ -282,15 +300,15 @@ fn broker_pinned_to_another_extension_is_not_reused() {
     )
     .unwrap();
     let host = copy_to(bin_path(), home.path(), "host");
-    let mut child = Command::new(host)
+    let mut command = Command::new(host);
+    command
         .env("OPENBROWSER_BROKER_HOME", home.path())
         .env("OPENBROWSER_BROKER_SHELL_PROBE", "0")
         .env_remove("OPENBROWSER_BROKER_BIN")
         .env_remove("OPENBROWSER_BROKER_DATA_DIR")
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stdout(Stdio::piped());
+    let mut child = spawn_after_copy(&mut command);
     let request = json!({"v": 1, "id": "m1", "type": "native.ensure_runtime", "payload": {"extension_id": EXT_ID, "port": port}});
     child
         .stdin
