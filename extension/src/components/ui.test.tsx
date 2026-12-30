@@ -43,4 +43,11 @@ describe("loading primitives", () => {
     expect(button?.querySelector(".spinner")).not.toBeNull();
     expect(button?.textContent).toContain("Save");
   });
+
+  it("Button exposes aria-busy only while loading", () => {
+    act(() => root.render(<Button loading>Save</Button>));
+    expect(container.querySelector("button")?.getAttribute("aria-busy")).toBe("true");
+    act(() => root.render(<Button>Save</Button>));
+    expect(container.querySelector("button")?.hasAttribute("aria-busy")).toBe(false);
+  });
 });

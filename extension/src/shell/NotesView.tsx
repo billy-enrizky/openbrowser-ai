@@ -85,6 +85,19 @@ export function NotesView({
   const [snapshotLabel, setSnapshotLabel] = useState("");
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const loadSequence = useRef(0);
+  const busyRef = useRef<string | null>(null);
+
+  const beginBusy = (action: string): boolean => {
+    if (busyRef.current) return false;
+    busyRef.current = action;
+    setBusyAction(action);
+    return true;
+  };
+
+  const endBusy = () => {
+    busyRef.current = null;
+    setBusyAction(null);
+  };
 
   const load = useCallback(async (preferredProjectId?: string) => {
     const sequence = ++loadSequence.current;
@@ -184,6 +197,7 @@ export function NotesView({
   };
 
   const changeProject = (nextProjectId: string) => {
+    if (busyRef.current) return;
     setProjectId(nextProjectId);
     setEditingNoteId(null);
     setDeleteNoteConfirmId(null);
@@ -205,7 +219,7 @@ export function NotesView({
       return;
     }
 
-    setBusyAction("note-create");
+    if (!beginBusy("note-create")) return;
     setActionError(null);
     try {
       const result = await broker.request("notes.save", {
@@ -228,7 +242,7 @@ export function NotesView({
       setActionError(message);
       toast.error(message);
     } finally {
-      setBusyAction(null);
+      endBusy();
     }
   };
 
@@ -254,7 +268,7 @@ export function NotesView({
     }
 
     const action = `note-edit:${note.note_id}`;
-    setBusyAction(action);
+    if (!beginBusy(action)) return;
     setActionError(null);
     try {
       const result = await broker.request("notes.save", {
@@ -278,7 +292,7 @@ export function NotesView({
       setActionError(message);
       toast.error(message);
     } finally {
-      setBusyAction(null);
+      endBusy();
     }
   };
 
@@ -290,7 +304,7 @@ export function NotesView({
     }
 
     const action = `note-delete:${note.note_id}`;
-    setBusyAction(action);
+    if (!beginBusy(action)) return;
     setActionError(null);
     try {
       await broker.request("notes.delete", {
@@ -307,7 +321,7 @@ export function NotesView({
       setActionError(message);
       toast.error(message);
     } finally {
-      setBusyAction(null);
+      endBusy();
     }
   };
 
@@ -321,7 +335,7 @@ export function NotesView({
       return;
     }
 
-    setBusyAction("snapshot-create");
+    if (!beginBusy("snapshot-create")) return;
     setActionError(null);
     try {
       const label = snapshotLabel.trim() || "Snapshot";
@@ -355,7 +369,7 @@ export function NotesView({
       setActionError(message);
       toast.error(message);
     } finally {
-      setBusyAction(null);
+      endBusy();
     }
   };
 
@@ -371,7 +385,7 @@ export function NotesView({
     }
 
     const action = `snapshot-restore:${snapshot.snapshot_id}`;
-    setBusyAction(action);
+    if (!beginBusy(action)) return;
     setActionError(null);
     try {
       const result = await broker.request("snapshots.restore", {
@@ -386,7 +400,7 @@ export function NotesView({
       setActionError(message);
       toast.error(message);
     } finally {
-      setBusyAction(null);
+      endBusy();
     }
   };
 
@@ -398,7 +412,7 @@ export function NotesView({
     }
 
     const action = `snapshot-delete:${snapshot.snapshot_id}`;
-    setBusyAction(action);
+    if (!beginBusy(action)) return;
     setActionError(null);
     try {
       await broker.request("snapshots.delete", {
@@ -414,12 +428,14 @@ export function NotesView({
       setActionError(message);
       toast.error(message);
     } finally {
-      setBusyAction(null);
+      endBusy();
     }
   };
 
+  const busy = busyAction !== null;
+
   return (
-    <div className="notes-page" data-testid="notes-view">
+    <div className="notes-page" data-testid="notes-view" aria-busy={busy ? true : undefined}>
       <header className="notes-page-header">
         <div className="notes-page-heading">
           <h1>Notes and Snapshots</h1>
@@ -435,7 +451,7 @@ export function NotesView({
             data-testid="notes-project-select"
             aria-label="Workspace"
             value={projectId}
-            disabled={loading}
+            disabled={loading || busy}
             onChange={(event) => changeProject(event.target.value)}
           >
             {projects.length === 0 ? (
@@ -491,7 +507,7 @@ export function NotesView({
                 placeholder="Note title"
                 maxLength={NOTE_TITLE_MAX}
                 value={newTitle}
-                disabled={!projectId}
+                disabled={!projectId || busy}
                 onChange={(event) => setNewTitle(event.target.value)}
               />
               <Button
@@ -500,7 +516,7 @@ export function NotesView({
                 size="sm"
                 data-testid="notes-save"
                 loading={busyAction === "note-create"}
-                disabled={!projectId || busyAction === "note-create"}
+                disabled={!projectId || busy}
                 onClick={() => void createNote()}
               >
                 Save note
@@ -513,7 +529,7 @@ export function NotesView({
               placeholder="Write note details (optional)"
               maxLength={NOTE_BODY_MAX}
               value={newBody}
-              disabled={!projectId}
+              disabled={!projectId || busy}
               onChange={(event) => setNewBody(event.target.value)}
             />
 
@@ -544,6 +560,7 @@ export function NotesView({
                               placeholder="Note title"
                               maxLength={NOTE_TITLE_MAX}
                               value={editTitle}
+                              disabled={busy}
                               onChange={(event) => setEditTitle(event.target.value)}
                             />
                             <textarea
@@ -553,6 +570,7 @@ export function NotesView({
                               placeholder="Note body"
                               maxLength={NOTE_BODY_MAX}
                               value={editBody}
+                              disabled={busy}
                               onChange={(event) => setEditBody(event.target.value)}
                             />
                           </div>
@@ -563,7 +581,7 @@ export function NotesView({
                               size="sm"
                               data-testid={`note-edit-save-${note.note_id}`}
                               loading={busyAction === `note-edit:${note.note_id}`}
-                              disabled={busyAction === `note-edit:${note.note_id}`}
+                              disabled={busy}
                               onClick={() => void saveEditedNote(note)}
                             >
                               Save changes
@@ -573,6 +591,7 @@ export function NotesView({
                               variant="ghost"
                               size="sm"
                               data-testid={`note-edit-cancel-${note.note_id}`}
+                              disabled={busy}
                               onClick={() => setEditingNoteId(null)}
                             >
                               Cancel
@@ -592,6 +611,7 @@ export function NotesView({
                                 variant="secondary"
                                 size="sm"
                                 data-testid={`note-edit-${note.note_id}`}
+                                disabled={busy}
                                 onClick={() => beginEdit(note)}
                               >
                                 Edit
@@ -604,7 +624,7 @@ export function NotesView({
                                     size="sm"
                                     data-testid={`note-delete-confirm-${note.note_id}`}
                                     loading={deleting}
-                                    disabled={deleting}
+                                    disabled={busy}
                                     onClick={() => void deleteNote(note)}
                                   >
                                     Confirm delete
@@ -613,6 +633,7 @@ export function NotesView({
                                     type="button"
                                     variant="ghost"
                                     size="sm"
+                                    disabled={busy}
                                     onClick={() => setDeleteNoteConfirmId(null)}
                                   >
                                     Cancel
@@ -624,6 +645,7 @@ export function NotesView({
                                   variant="danger"
                                   size="sm"
                                   data-testid={`note-delete-${note.note_id}`}
+                                  disabled={busy}
                                   onClick={() => {
                                     setDeleteNoteConfirmId(note.note_id);
                                     setEditingNoteId(null);
@@ -689,6 +711,7 @@ export function NotesView({
                 placeholder="Snapshot label (optional)"
                 maxLength={200}
                 value={snapshotLabel}
+                disabled={busy}
                 onChange={(event) => setSnapshotLabel(event.target.value)}
               />
               <Button
@@ -697,7 +720,7 @@ export function NotesView({
                 size="sm"
                 data-testid="snapshot-create"
                 loading={busyAction === "snapshot-create"}
-                disabled={!snapshotsEnabled || !projectId || busyAction === "snapshot-create"}
+                disabled={!snapshotsEnabled || !projectId || busy}
                 title={!snapshotsEnabled ? "Enable snapshots in Settings to create one" : undefined}
                 onClick={() => void createSnapshot()}
               >
@@ -741,7 +764,7 @@ export function NotesView({
                                 size="sm"
                                 data-testid={`notes-snapshot-restore-confirm-${snapshot.snapshot_id}`}
                                 loading={restoring}
-                                disabled={restoring}
+                                disabled={busy}
                                 onClick={() => void restoreSnapshot(snapshot)}
                               >
                                 Confirm restore
@@ -750,6 +773,7 @@ export function NotesView({
                                 type="button"
                                 variant="ghost"
                                 size="sm"
+                                disabled={busy}
                                 onClick={() => setRestoreSnapshotConfirmId(null)}
                               >
                                 Cancel
@@ -761,7 +785,7 @@ export function NotesView({
                               variant="secondary"
                               size="sm"
                               data-testid={`notes-snapshot-restore-${snapshot.snapshot_id}`}
-                              disabled={!snapshotsEnabled || restoring}
+                              disabled={!snapshotsEnabled || busy}
                               title={!snapshotsEnabled ? "Enable snapshots in Settings to restore" : undefined}
                               onClick={() => {
                                 setRestoreSnapshotConfirmId(snapshot.snapshot_id);
@@ -780,7 +804,7 @@ export function NotesView({
                                 size="sm"
                                 data-testid={`notes-snapshot-delete-confirm-${snapshot.snapshot_id}`}
                                 loading={deleting}
-                                disabled={deleting}
+                                disabled={busy}
                                 onClick={() => void deleteSnapshot(snapshot)}
                               >
                                 Confirm delete
@@ -789,6 +813,7 @@ export function NotesView({
                                 type="button"
                                 variant="ghost"
                                 size="sm"
+                                disabled={busy}
                                 onClick={() => setDeleteSnapshotConfirmId(null)}
                               >
                                 Cancel
@@ -800,7 +825,7 @@ export function NotesView({
                               variant="danger"
                               size="sm"
                               data-testid={`notes-snapshot-delete-${snapshot.snapshot_id}`}
-                              disabled={deleting}
+                              disabled={busy}
                               onClick={() => {
                                 setDeleteSnapshotConfirmId(snapshot.snapshot_id);
                                 setRestoreSnapshotConfirmId(null);

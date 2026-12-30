@@ -126,6 +126,7 @@ export function SettingsModal({
   const [restoreSnapshotConfirmId, setRestoreSnapshotConfirmId] = useState<string | null>(null);
   const [deleteSnapshotConfirmId, setDeleteSnapshotConfirmId] = useState<string | null>(null);
   const [snapshotBusy, setSnapshotBusy] = useState<string | null>(null);
+  const snapshotBusyRef = useRef<string | null>(null);
   const [kbSaving, setKbSaving] = useState(false);
   const [savingCount, setSavingCount] = useState(0);
   const activeThemePreference: ThemePreference = themePreference ?? theme;
@@ -412,6 +413,8 @@ export function SettingsModal({
       toast.error("Select a project before creating a snapshot");
       return;
     }
+    if (snapshotBusyRef.current) return;
+    snapshotBusyRef.current = "create";
     setSnapshotBusy("create");
     try {
       const result = await broker.request("snapshots.create", {
@@ -437,6 +440,7 @@ export function SettingsModal({
     } catch (err) {
       toast.error(userErrorMessage(err, "Snapshot failed"));
     } finally {
+      snapshotBusyRef.current = null;
       setSnapshotBusy(null);
     }
   };
@@ -454,6 +458,8 @@ export function SettingsModal({
       toast.error("Select a project before restoring a snapshot");
       return;
     }
+    if (snapshotBusyRef.current) return;
+    snapshotBusyRef.current = `restore:${snapshotId}`;
     setSnapshotBusy(`restore:${snapshotId}`);
     try {
       await broker.request("snapshots.restore", {
@@ -466,6 +472,7 @@ export function SettingsModal({
     } catch (err) {
       toast.error(userErrorMessage(err, "Snapshot restore failed"));
     } finally {
+      snapshotBusyRef.current = null;
       setSnapshotBusy(null);
     }
   };
@@ -479,6 +486,8 @@ export function SettingsModal({
       toast.error("Select a project before deleting a snapshot");
       return;
     }
+    if (snapshotBusyRef.current) return;
+    snapshotBusyRef.current = `delete:${snapshotId}`;
     setSnapshotBusy(`delete:${snapshotId}`);
     try {
       await broker.request("snapshots.delete", {
@@ -492,6 +501,7 @@ export function SettingsModal({
     } catch (err) {
       toast.error(userErrorMessage(err, "Snapshot delete failed"));
     } finally {
+      snapshotBusyRef.current = null;
       setSnapshotBusy(null);
     }
   };
@@ -952,7 +962,11 @@ export function SettingsModal({
             )}
 
             {section === "snapshots" && (
-              <div data-testid="settings-snapshots-pane" className="settings-snapshots-pane">
+              <div
+                data-testid="settings-snapshots-pane"
+                className="settings-snapshots-pane"
+                aria-busy={snapshotBusy !== null ? true : undefined}
+              >
                 <label className="settings-checkbox-row">
                   <input
                     type="checkbox"
@@ -973,7 +987,9 @@ export function SettingsModal({
                     aria-label="Snapshot project"
                     data-testid="settings-snapshot-project-select"
                     value={snapshotProjectId}
+                    disabled={snapshotBusy !== null}
                     onChange={(e) => {
+                      if (snapshotBusyRef.current) return;
                       setSnapshotProjectId(e.target.value);
                       setRestoreSnapshotConfirmId(null);
                       setDeleteSnapshotConfirmId(null);
@@ -992,7 +1008,8 @@ export function SettingsModal({
                   <button
                     type="button"
                     data-testid="settings-create-snapshot"
-                    disabled={!snapshotsEnabled || !snapshotProjectId || snapshotBusy === "create"}
+                    disabled={!snapshotsEnabled || !snapshotProjectId || snapshotBusy !== null}
+                    aria-busy={snapshotBusy === "create" ? true : undefined}
                     onClick={() => void createSettingsSnapshot()}
                   >
                     {snapshotBusy === "create" ? <span className="spinner" aria-hidden="true" /> : null}
@@ -1027,13 +1044,18 @@ export function SettingsModal({
                                 <button
                                   type="button"
                                   data-testid={`settings-snapshot-restore-confirm-${snap.snapshot_id}`}
-                                  disabled={!snapshotsEnabled || restoreBusy}
+                                  disabled={!snapshotsEnabled || snapshotBusy !== null}
+                                  aria-busy={restoreBusy ? true : undefined}
                                   onClick={() => void restoreSettingsSnapshot(String(snap.snapshot_id))}
                                 >
                                   {restoreBusy ? <span className="spinner" aria-hidden="true" /> : null}
                                   Confirm restore
                                 </button>
-                                <button type="button" onClick={() => setRestoreSnapshotConfirmId(null)}>
+                                <button
+                                  type="button"
+                                  disabled={snapshotBusy !== null}
+                                  onClick={() => setRestoreSnapshotConfirmId(null)}
+                                >
                                   Cancel
                                 </button>
                               </>
@@ -1041,7 +1063,7 @@ export function SettingsModal({
                               <button
                                 type="button"
                                 data-testid={`settings-snapshot-restore-${snap.snapshot_id}`}
-                                disabled={!snapshotsEnabled || restoreBusy}
+                                disabled={!snapshotsEnabled || snapshotBusy !== null}
                                 onClick={() => {
                                   setRestoreSnapshotConfirmId(String(snap.snapshot_id));
                                   setDeleteSnapshotConfirmId(null);
@@ -1055,13 +1077,18 @@ export function SettingsModal({
                                 <button
                                   type="button"
                                   data-testid={`settings-snapshot-delete-confirm-${snap.snapshot_id}`}
-                                  disabled={deleteBusy}
+                                  disabled={snapshotBusy !== null}
+                                  aria-busy={deleteBusy ? true : undefined}
                                   onClick={() => void deleteSettingsSnapshot(String(snap.snapshot_id))}
                                 >
                                   {deleteBusy ? <span className="spinner" aria-hidden="true" /> : null}
                                   Confirm delete
                                 </button>
-                                <button type="button" onClick={() => setDeleteSnapshotConfirmId(null)}>
+                                <button
+                                  type="button"
+                                  disabled={snapshotBusy !== null}
+                                  onClick={() => setDeleteSnapshotConfirmId(null)}
+                                >
                                   Cancel
                                 </button>
                               </>
@@ -1069,7 +1096,7 @@ export function SettingsModal({
                               <button
                                 type="button"
                                 data-testid={`settings-snapshot-delete-${snap.snapshot_id}`}
-                                disabled={deleteBusy}
+                                disabled={snapshotBusy !== null}
                                 onClick={() => {
                                   setDeleteSnapshotConfirmId(String(snap.snapshot_id));
                                   setRestoreSnapshotConfirmId(null);
