@@ -197,7 +197,7 @@ Prefer indexed actions whenever an element index exists. Coordinate actions use 
 
 Last updated: December 29, 2026.
 
-The benchmark reports OpenBrowser `0.1.268`. This cohort measured the source candidate and its native benchmark binary (`f2e5887b`), so it has no published wheel hash. Raw artifacts preserve the measured version strings, measured source commit `5cbb5269`, and release source commit `5cbb5269`. Lane load peaks were `1.191` to `2.81` against the `4.0` threshold. Every lane ran on one host group: `x86_64`, `Linux-7.0.0-1020-azure-x86_64-with-glibc2.39`, Python `3.12.3`.
+The benchmark reports OpenBrowser `0.1.268`, the cohort release. This cohort measured the source candidate and its native benchmark binary (`f2e5887b`), so it has no published wheel hash. Raw artifacts preserve the measured version strings, measured source commit `5cbb5269`, and release source commit `5cbb5269`. Lane load peaks were `1.191` to `2.81` against the `4.0` threshold. Every lane ran on one host group: `x86_64`, `Linux-7.0.0-1020-azure-x86_64-with-glibc2.39`, Python `3.12.3`.
 
 Scraping lanes use OpenBrowser `0.1.268` from the same measured source. The latency lane runs the Python `scrape_page` source path at measured source commit `5cbb5269`; its artifact records the source manifest string `0.1.267`. The resource lane runs the native candidate binary (SHA-256 `f2e5887b`). Comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.11`, Playwright CLI `0.1.27`, Playwright MCP `0.0.88`, and ego lite `0.6.5.36`. The render path uses QuickJS `0.15.0`.
 
@@ -265,7 +265,7 @@ The fast search chain has a `2.02 s` median and zero zero-result runs in the con
 
 Use `openbrowser-ai web-search "your query"` to search with the package-native DDGS client and a relevance-checked, deadline-bounded provider fallback plus a headless Bing fallback when keyless providers miss, honoring region and safe search. The fast path is browserless. The command runs the package DDGS client in process. Use `--json` for a JSON array or `--urls-only` for one URL per line. Search snippets are discovery previews. Scrape and read source pages before you cite them.
 
-OpenBrowser `0.1.268` provides `openbrowser-ai web-search`. To make it available in your shell, run `uv tool install --upgrade openbrowser-ai`. For a one-off run, use `uvx openbrowser-ai web-search "OpenBrowser MCP docs"`.
+OpenBrowser `0.1.269` provides `openbrowser-ai web-search`. To make it available in your shell, run `uv tool install --upgrade openbrowser-ai`. For a one-off run, use `uvx openbrowser-ai web-search "OpenBrowser MCP docs"`.
 
 ```bash
 openbrowser-ai web-search "OpenBrowser MCP docs" --json --output web-search-results.json
