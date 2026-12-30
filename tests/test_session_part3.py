@@ -14,6 +14,7 @@ take_screenshot, screenshot_element, _get_element_bounds.
 
 import asyncio
 import base64
+import inspect
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1372,6 +1373,19 @@ class TestCdpClientForFrame:
             with patch.object(BrowserSession, "find_frame_target", new_callable=AsyncMock, return_value=None):
                 with pytest.raises(ValueError, match="not found"):
                     await session.cdp_client_for_frame("missing-frame")
+
+    async def test_docstring_describes_single_async_cdp_session(self):
+        fn = BrowserSession.cdp_client_for_frame
+        doc = fn.__doc__ or ""
+        assert inspect.iscoroutinefunction(fn)
+        assert inspect.signature(fn).return_annotation is CDPSession
+        assert "Returns:" in doc
+        assert "CDPSession for the target containing the frame" in doc
+        assert "Await this coroutine" in doc
+        assert "Raises:" in doc
+        assert "ValueError" in doc
+        assert "tuple" not in doc.lower()
+        assert "target_id" not in doc
 
 
 # ===========================================================================
