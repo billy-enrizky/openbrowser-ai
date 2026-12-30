@@ -6,15 +6,18 @@ import os
 import sys
 
 DAEMON_MODULE = "openbrowser.daemon.server"
-DARWIN_LIBPROC_PATH = "/usr/lib/libproc.dylib"
 DARWIN_LIBSYSTEM_PATH = "/usr/lib/libSystem.B.dylib"
-DARWIN_PROC_ALL_PIDS = 1
 DARWIN_CTL_KERN = 1
+DARWIN_KERN_PROC = 14
+DARWIN_KERN_PROC_ALL = 0
 DARWIN_KERN_PROCARGS2 = 49
-DARWIN_PATH_MAX = 4096
+DARWIN_KINFO_PROC_SIZE = 648
+DARWIN_KINFO_PID_OFFSET = 40
+DARWIN_KINFO_COMM_OFFSET = 243
+DARWIN_KINFO_COMM_SIZE = 17
+DARWIN_MAX_PROC_TABLE_BYTES = 64 << 20
 DARWIN_MAX_PROCARGS2_BYTES = 1 << 20
 
-_DARWIN_LIBPROC = None
 _DARWIN_LIBSYSTEM = None
 
 
@@ -136,19 +139,6 @@ def _parse_procargs2(raw: bytes) -> list[str] | None:
     return arguments
 
 
-def _darwin_libproc():
-    """Return the cached libproc handle, or None when it cannot load."""
-    global _DARWIN_LIBPROC
-    if _DARWIN_LIBPROC is None:
-        import ctypes
-
-        try:
-            _DARWIN_LIBPROC = ctypes.CDLL(DARWIN_LIBPROC_PATH)
-        except OSError:
-            return None
-    return _DARWIN_LIBPROC
-
-
 def _darwin_libsystem():
     """Return the cached libSystem handle, or None when it cannot load."""
     global _DARWIN_LIBSYSTEM
@@ -162,42 +152,67 @@ def _darwin_libsystem():
     return _DARWIN_LIBSYSTEM
 
 
-def _macos_pids() -> list[int] | None:
-    """Return every macOS PID from libproc, or None when it cannot answer."""
+def _valid_proc_table_size(size: int) -> bool:
+    """Return True for a complete KERN_PROC_ALL kinfo_proc table length."""
+    return DARWIN_KINFO_PROC_SIZE <= size <= DARWIN_MAX_PROC_TABLE_BYTES and size % DARWIN_KINFO_PROC_SIZE == 0
+
+
+def _macos_python_pids() -> list[int] | None:
+    """Return macOS PIDs whose kernel comm starts with python or pypy.
+
+    One ``KERN_PROC_ALL`` sysctl fetches the process table. A PID that exits
+    before the fetch shortens the returned table; a growth between the size
+    probe and the fetch is retried once. Malformed or unreadable tables return
+    ``None`` so the psutil fallback still runs.
+    """
     import ctypes
 
-    libproc = _darwin_libproc()
-    if libproc is None:
+    libsystem = _darwin_libsystem()
+    if libsystem is None:
         return None
     try:
-        byte_count = libproc.proc_listpids(DARWIN_PROC_ALL_PIDS, 0, None, 0)
-        if byte_count <= 0:
+        mib = (ctypes.c_int * 3)(DARWIN_CTL_KERN, DARWIN_KERN_PROC, DARWIN_KERN_PROC_ALL)
+        size = ctypes.c_size_t(0)
+        if libsystem.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0:
             return None
-        int_size = ctypes.sizeof(ctypes.c_int)
-        buffer = (ctypes.c_int * (byte_count // int_size + 1))()
-        written = libproc.proc_listpids(DARWIN_PROC_ALL_PIDS, 0, buffer, ctypes.sizeof(buffer))
-        if written <= 0:
+        if not _valid_proc_table_size(size.value):
             return None
-    except (OSError, AttributeError, TypeError, ValueError):
+        raw: memoryview | None = None
+        for _attempt in range(2):
+            buffer = ctypes.create_string_buffer(size.value)
+            requested = ctypes.c_size_t(size.value)
+            status = libsystem.sysctl(mib, 3, buffer, ctypes.byref(requested), None, 0)
+            actual = requested.value
+            if not _valid_proc_table_size(actual):
+                return None
+            if status == 0:
+                if actual > size.value:
+                    return None
+                raw = memoryview(buffer)[:actual]
+                break
+            if actual <= size.value:
+                return None
+            size = ctypes.c_size_t(actual)
+        if raw is None:
+            return None
+    except (OSError, AttributeError, TypeError, ValueError, OverflowError):
         return None
-    return [buffer[index] for index in range(written // int_size) if buffer[index] > 0]
 
-
-def _macos_command_name(pid: int) -> str | None:
-    """Return the lowercased executable name of one macOS process."""
-    import ctypes
-
-    libproc = _darwin_libproc()
-    if libproc is None:
-        return None
-    try:
-        buffer = ctypes.create_string_buffer(DARWIN_PATH_MAX)
-        length = libproc.proc_pidpath(pid, buffer, DARWIN_PATH_MAX)
-    except (OSError, AttributeError, TypeError, ValueError):
-        return None
-    if length <= 0:
-        return None
-    return _command_name(buffer.value.decode("utf-8", "surrogateescape"))
+    pids: list[int] = []
+    for offset in range(0, actual, DARWIN_KINFO_PROC_SIZE):
+        comm_offset = offset + DARWIN_KINFO_COMM_OFFSET
+        comm = bytes(raw[comm_offset : comm_offset + DARWIN_KINFO_COMM_SIZE])
+        nul = comm.find(b"\0")
+        if nul >= 0:
+            comm = comm[:nul]
+        name = comm.decode("utf-8", "surrogateescape").lower()
+        if not _is_python_command_name(name):
+            continue
+        pid_offset = offset + DARWIN_KINFO_PID_OFFSET
+        pid = int.from_bytes(raw[pid_offset : pid_offset + 4], "little", signed=True)
+        if pid > 0:
+            pids.append(pid)
+    return pids
 
 
 def _macos_proc_cmdline(pid: int) -> list[str]:
@@ -226,20 +241,17 @@ def macos_daemon_candidates() -> list[int] | None:
     """Return macOS PIDs whose command line runs the daemon module.
 
     Returns None when the prefilter cannot answer, so the psutil scan still
-    runs on every other platform and after any libproc failure. The executable
-    name filter is a superset of the interpreter check in
+    runs on every other platform and after any KERN_PROC_ALL failure. The
+    kernel ``p_comm`` name filter is a superset of the interpreter check in
     ``is_daemon_cmdline``, which is then applied to the real argv.
     """
     if sys.platform != "darwin":
         return None
-    pids = _macos_pids()
+    pids = _macos_python_pids()
     if pids is None:
         return None
     candidates: list[int] = []
     for pid in pids:
-        name = _macos_command_name(pid)
-        if name is None or not _is_python_command_name(name):
-            continue
         if is_daemon_cmdline(_macos_proc_cmdline(pid)):
             candidates.append(pid)
     return candidates
