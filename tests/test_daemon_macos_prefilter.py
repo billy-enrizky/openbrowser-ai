@@ -132,6 +132,71 @@ def test_macos_python_pids_parses_records_comm_and_pid(monkeypatch):
     ]
 
 
+def _reference_python_pids(table: bytes) -> list[int]:
+    pids: list[int] = []
+    for offset in range(0, len(table), KINFO_PROC_SIZE):
+        comm = table[offset + KINFO_COMM_OFFSET : offset + KINFO_COMM_OFFSET + KINFO_COMM_SIZE]
+        nul = comm.find(b"\0")
+        if nul >= 0:
+            comm = comm[:nul]
+        name = comm.decode("utf-8", "surrogateescape").lower()
+        if not daemon_scan._is_python_command_name(name):
+            continue
+        pid = int.from_bytes(table[offset + KINFO_PID_OFFSET : offset + KINFO_PID_OFFSET + 4], "little", signed=True)
+        if pid > 0:
+            pids.append(pid)
+    return pids
+
+
+def _serve_table(monkeypatch, table: bytes) -> None:
+    def sysctl(mib, namelen, oldp, oldlenp, newp, newlen):
+        if oldp is None:
+            _oldlen(oldlenp).value = len(table)
+            return 0
+        _write_buffer(oldp, table)
+        _oldlen(oldlenp).value = len(table)
+        return 0
+
+    _install_sysctl(monkeypatch, sysctl)
+
+
+def test_macos_python_pids_prefilter_keeps_both_p_cases(monkeypatch):
+    table = _kinfo_table(
+        (101, b"Python3\0"),
+        (102, b"pypy3\0"),
+        (103, b"pYpY\0"),
+        (104, b"PYTHON\0"),
+        (105, b"python\0"),
+        (106, b"P\0"),
+        (107, b"p\0"),
+        (108, b"notpython\0"),
+        (109, b"xpython\0"),
+        (110, b"\0python3"),
+        (111, b"\xffpython\0"),
+        (112, b"\0" * KINFO_COMM_SIZE),
+    )
+    _serve_table(monkeypatch, table)
+    assert daemon_scan._macos_python_pids() == [101, 102, 103, 104, 105]
+    assert daemon_scan._macos_python_pids() == _reference_python_pids(table)
+
+
+def test_macos_python_pids_prefilter_matches_reference_on_random_comm_names(monkeypatch):
+    import random
+
+    rng = random.Random(20261230)
+    prefixes = [b"python", b"Python", b"pypy", b"PyPy", b"PYTHON", b"node", b"ruby", b"", b"p", b"P", b"xpython"]
+    suffixes = [b"3", b"3.12", b"", b"\0tail", b"\xff", b" " * 8]
+    entries: list[tuple[int, bytes]] = []
+    for index in range(1, 120):
+        name = rng.choice(prefixes) + rng.choice(suffixes)
+        if rng.random() < 0.35:
+            name = bytes(rng.randrange(256) for _ in range(rng.randrange(KINFO_COMM_SIZE + 1)))
+        entries.append((index, name[:KINFO_COMM_SIZE]))
+    table = _kinfo_table(*entries)
+    _serve_table(monkeypatch, table)
+    assert daemon_scan._macos_python_pids() == _reference_python_pids(table)
+
+
 def test_macos_python_pids_accepts_shrunk_table(monkeypatch):
     initial = _kinfo_table((10, b"python3\0"), (11, b"node\0"))
     shrunk = _kinfo_table((10, b"python3\0"))

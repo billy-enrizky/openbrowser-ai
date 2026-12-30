@@ -188,7 +188,7 @@ def _macos_python_pids() -> list[int] | None:
             if status == 0:
                 if actual > size.value:
                     return None
-                raw = memoryview(buffer)[:actual]
+                raw = memoryview(buffer).cast("B")[:actual]
                 break
             if actual <= size.value:
                 return None
@@ -201,6 +201,9 @@ def _macos_python_pids() -> list[int] | None:
     pids: list[int] = []
     for offset in range(0, actual, DARWIN_KINFO_PROC_SIZE):
         comm_offset = offset + DARWIN_KINFO_COMM_OFFSET
+        # python* and pypy* both start with p or P; skip the decode otherwise.
+        if raw[comm_offset] not in (0x70, 0x50):
+            continue
         comm = bytes(raw[comm_offset : comm_offset + DARWIN_KINFO_COMM_SIZE])
         nul = comm.find(b"\0")
         if nul >= 0:
