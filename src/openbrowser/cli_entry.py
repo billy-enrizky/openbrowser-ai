@@ -713,9 +713,13 @@ def _daemon_list_fast_path(argv: list[str]) -> bool:
     """List daemon sockets and processes without importing asyncio or dotenv."""
     if argv[1:] != ["daemon", "list"]:
         return False
+    import os
+
+    if os.name == "nt":
+        return False
+
     _load_dotenv_if_present()
     import json
-    import os
 
     original_socket = os.environ.get("OPENBROWSER_SOCKET")
     results = []

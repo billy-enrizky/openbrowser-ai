@@ -244,6 +244,13 @@ def test_daemon_doctor_declines_on_windows(monkeypatch):
     assert cli_entry._daemon_doctor_fast_path(["openbrowser-ai", "daemon", "doctor"]) is False
 
 
+def test_daemon_list_declines_on_windows(monkeypatch):
+    from openbrowser import cli_entry
+
+    monkeypatch.setattr(os, "name", "nt")
+    assert cli_entry._daemon_list_fast_path(["openbrowser-ai", "daemon", "list"]) is False
+
+
 def test_daemon_list_and_doctor_fast_paths_decline_other_commands():
     from openbrowser import cli_entry
 
