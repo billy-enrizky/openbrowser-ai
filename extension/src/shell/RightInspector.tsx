@@ -1526,6 +1526,7 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
   const [saving, setSaving] = useState(false);
   const [reloading, setReloading] = useState(false);
   const [fileBusy, setFileBusy] = useState(false);
+  const [pendingEntry, setPendingEntry] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
   const [limit, setLimit] = useState(200);
   const filterRef = useRef<HTMLInputElement>(null);
@@ -1663,6 +1664,34 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
 
   if (!project) return <EmptyState title="No project selected" />;
 
+  const openEntry = async (entry: FileEntry) => {
+    if (entry.type === "directory") {
+      if (loading) return;
+      setPendingEntry(entry.path);
+      try {
+        await load(entry.path);
+      } finally {
+        setPendingEntry(null);
+      }
+      return;
+    }
+    if (entry.type !== "file" || fileBusy) return;
+    resetEditorState();
+    setLoadError("");
+    setFileBusy(true);
+    setPendingEntry(entry.path);
+    try {
+      const nextFile = await broker.request("project.read", { project_id: project.id || project.path, root: project.path, ...(worktreeId ? { worktree_id: worktreeId } : {}), path: entry.path });
+      setFile(nextFile);
+      setEditContent(String(nextFile?.content ?? ""));
+    } catch (error) {
+      setLoadError(editorErrorMessage(error, "Could not read the file"));
+    } finally {
+      setFileBusy(false);
+      setPendingEntry(null);
+    }
+  };
+
   const worktree = worktreeId ? (project.worktrees ?? []).find((item) => item.id === worktreeId) ?? null : null;
   const segments = path ? path.split("/") : [];
   const crumbs = segments.map((name, index) => ({ name, path: segments.slice(0, index + 1).join("/") }));
@@ -1680,7 +1709,7 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
     <div className="explorer" data-testid="file-explorer">
       <div className="explorer-toolbar">
         <nav className="explorer-breadcrumb" aria-label="Current folder">
-          <button type="button" className="explorer-crumb" title={worktree?.path ?? project.path} onClick={() => void load("")}>
+          <button type="button" className="explorer-crumb" title={worktree?.path ?? project.path} disabled={loading} onClick={() => void load("")}>
             {project.name}
           </button>
           {worktree ? (
@@ -1691,7 +1720,7 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
           {crumbs.map((crumb) => (
             <Fragment key={crumb.path}>
               <ChevronRight size={12} className="explorer-crumb-sep" aria-hidden="true" />
-              <button type="button" className="explorer-crumb" onClick={() => void load(crumb.path)}>
+              <button type="button" className="explorer-crumb" disabled={loading} onClick={() => void load(crumb.path)}>
                 {crumb.name}
               </button>
             </Fragment>
@@ -1712,9 +1741,11 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
           className="explorer-icon-button"
           aria-label="Refresh files"
           title="Refresh files"
+          disabled={loading}
+          aria-busy={loading}
           onClick={() => void load(path)}
         >
-          <RefreshCw size={14} className={loading ? "spin" : ""} />
+          {loading ? <span className="spinner" aria-hidden="true" /> : <RefreshCw size={14} />}
         </button>
       </div>
       {filterOpen ? (
@@ -1893,29 +1924,18 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
                   type="button"
                   className="file-row"
                   title={entry.path}
-                  onClick={async () => {
-                    if (entry.type === "directory") await load(entry.path);
-                    else if (entry.type === "file") {
-                      resetEditorState();
-                      setLoadError("");
-                      setFileBusy(true);
-                      try {
-                        const nextFile = await broker.request("project.read", { project_id: project.id || project.path, root: project.path, ...(worktreeId ? { worktree_id: worktreeId } : {}), path: entry.path });
-                        setFile(nextFile);
-                        setEditContent(String(nextFile?.content ?? ""));
-                      } catch (error) {
-                        setLoadError(editorErrorMessage(error, "Could not read the file"));
-                      } finally {
-                        setFileBusy(false);
-                      }
-                    }
-                  }}
+                  disabled={pendingEntry !== null || fileBusy}
+                  aria-busy={pendingEntry === entry.path}
+                  data-loading={pendingEntry === entry.path ? "true" : "false"}
+                  onClick={() => void openEntry(entry)}
                 >
                   <span className="file-row__icon" aria-hidden="true">
                     {entry.type === "directory" ? <Folder size={14} /> : entry.type === "symlink" ? <Link2 size={14} /> : <FileText size={14} />}
                   </span>
                   <span className="file-row__name">{entry.name}</span>
-                  {entry.type === "directory" ? (
+                  {pendingEntry === entry.path ? (
+                    <span className="spinner file-row__spinner" aria-hidden="true" />
+                  ) : entry.type === "directory" ? (
                     <ChevronRight size={13} className="file-row__chevron" aria-hidden="true" />
                   ) : (
                     <span className="file-row__size">{formatBytes(entry.bytes)}</span>

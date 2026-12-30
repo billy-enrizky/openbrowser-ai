@@ -272,6 +272,41 @@ describe("Parity modals and workbench surfaces", () => {
     });
   });
 
+  it("shows a saving spinner in the settings header while a preference patch is pending", async () => {
+    let release: () => void = () => undefined;
+    const pending = new Promise<Record<string, unknown>>((resolve) => {
+      release = () => resolve({ preferences: { theme: "light" } });
+    });
+    const broker = makeMockBroker(async (method) => {
+      if (method === "settings.get") return { preferences: {}, usage: {} };
+      if (method === "remote.hosts.list") return { remote_opt_in: false, hosts: [], devices: [] };
+      if (method === "mcp.inspect") return { targets: [] };
+      if (method === "settings.patch") return pending;
+      return {};
+    });
+    await act(async () => {
+      root.render(
+        <SettingsModal open onClose={vi.fn()} broker={broker} theme="dark" onThemeChange={vi.fn()} />,
+      );
+    });
+    await settle();
+    await act(async () => {
+      (container.querySelector("[data-testid=settings-section-appearance]") as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid=settings-theme-light]") as HTMLButtonElement).click();
+    });
+    const saving = container.querySelector("[data-testid=settings-saving]") as HTMLElement | null;
+    expect(saving).not.toBeNull();
+    expect(saving?.querySelector(".spinner")).not.toBeNull();
+    await act(async () => {
+      release();
+      await pending;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(container.querySelector("[data-testid=settings-saving]")).toBeNull();
+  });
+
   it("traps focus inside SettingsModal and restores focus to the trigger on close", async () => {
     const trigger = document.createElement("button");
     trigger.textContent = "open settings";

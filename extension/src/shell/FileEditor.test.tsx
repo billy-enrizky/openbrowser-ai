@@ -485,4 +485,35 @@ describe("FilesPanel inline editor approval and recovery", () => {
       approved: true,
     });
   });
+  it("shows a spinner on the file row while the file is loading", async () => {
+    let release: () => void = () => undefined;
+    const pending = new Promise<Record<string, unknown>>((resolve) => {
+      release = () => resolve(readPayload(initialContent, initialSha));
+    });
+    const broker = makeMockBroker(async (method) => {
+      if (method === "project.files") return { path: "", entries: [readmeEntry] };
+      if (method === "project.read") return pending;
+      return {};
+    });
+    await renderFiles(broker);
+    const row = container.querySelector<HTMLButtonElement>('button.file-row[title="README.md"]');
+    expect(row).not.toBeNull();
+    await act(async () => {
+      row!.click();
+    });
+    const busyRow = container.querySelector<HTMLButtonElement>('button.file-row[title="README.md"]');
+    expect(busyRow?.disabled).toBe(true);
+    expect(busyRow?.getAttribute("aria-busy")).toBe("true");
+    expect(busyRow?.querySelector(".spinner")).not.toBeNull();
+    expect(container.querySelector("[data-testid=file-loading]")).not.toBeNull();
+
+    await act(async () => {
+      release();
+      await pending;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(container.querySelector(".editor-path")?.textContent).toBe("README.md");
+    expect(container.querySelector("[data-testid=file-loading]")).toBeNull();
+  });
+
 });

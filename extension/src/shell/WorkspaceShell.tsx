@@ -1277,7 +1277,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
         <span className="statusbar-optional">Memory: {store.host ? `${Math.round(store.host.broker_rss_bytes / 1024 / 1024)} MiB` : "unavailable"}</span>
         <span className="statusbar-spacer" aria-hidden="true" />
         <Button variant="ghost" size="sm" onClick={() => void stopActiveTerminal()} loading={stoppingRun} disabled={!store.terminal && (!runState.runId || ["idle", "completed", "failed", "stopped"].includes(runState.status))}>Stop</Button>
-        <Button variant="ghost" size="sm" onClick={() => void broker.resume()} disabled={status === "connected" || status === "disconnected"}>Reconnect</Button>
+        <Button variant="ghost" size="sm" onClick={() => void broker.resume()} loading={status === "connecting" || status === "reconnecting"} disabled={status === "connected" || status === "disconnected"}>Reconnect</Button>
           </footer>
         </>
       )}

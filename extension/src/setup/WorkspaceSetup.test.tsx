@@ -359,6 +359,22 @@ describe("WorkspaceShell setup flow", () => {
     await settle();
     expect(setupPage()?.getAttribute("data-step")).toBe("agents");
   });
+
+  it("reconnect_shows_a_spinner_while_the_connection_is_reconnecting", async () => {
+    const store: Record<string, unknown> = {
+      "openbrowser.setup": { started: true, later: true, finished: false, tourSeen: true },
+    };
+    installChrome(store);
+    const broker = makeBroker("reconnecting");
+    installBaseHandlers(broker);
+    await mountShell(broker);
+    const reconnect = buttonWithText("Reconnect");
+    expect(reconnect).toBeDefined();
+    expect(reconnect?.disabled).toBe(true);
+    expect(reconnect?.querySelector(".spinner")).not.toBeNull();
+    const stop = buttonWithText("Stop");
+    expect(stop?.querySelector(".spinner") ?? null).toBeNull();
+  });
 });
 
 const FIRST_PROJECT = {

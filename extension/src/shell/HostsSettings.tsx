@@ -67,6 +67,7 @@ function RemotePairingCard({
   const [error, setError] = useState<string | null>(null);
   const busyKey = `pair:${host.host_id}`;
   const working = busy === busyKey;
+  const [pendingAction, setPendingAction] = useState<"complete" | "cancel" | null>(null);
 
   const complete = async () => {
     setError(null);
@@ -78,6 +79,7 @@ function RemotePairingCard({
       setError("Explicit consent is required before pairing this device.");
       return;
     }
+    setPendingAction("complete");
     onBusyChange(busyKey);
     try {
       await broker.request("remote.pair.complete", {
@@ -95,11 +97,14 @@ function RemotePairingCard({
       setError(message);
       toast.error(message);
       onBusyChange(null);
+    } finally {
+      setPendingAction(null);
     }
   };
 
   const cancel = async () => {
     setError(null);
+    setPendingAction("cancel");
     onBusyChange(busyKey);
     try {
       await broker.request("remote.host.revoke", { host_id: host.host_id });
@@ -111,6 +116,8 @@ function RemotePairingCard({
       setError(message);
       toast.error(message);
       onBusyChange(null);
+    } finally {
+      setPendingAction(null);
     }
   };
 
@@ -178,14 +185,21 @@ function RemotePairingCard({
         <Button
           variant="primary"
           size="sm"
-          loading={working}
+          loading={pendingAction === "complete"}
           disabled={working}
           data-testid="remote-pair-complete"
           onClick={() => void complete()}
         >
           Complete pairing
         </Button>
-        <Button variant="secondary" size="sm" disabled={working} onClick={() => void cancel()}>
+        <Button
+          variant="secondary"
+          size="sm"
+          loading={pendingAction === "cancel"}
+          disabled={working}
+          data-testid="remote-pair-cancel"
+          onClick={() => void cancel()}
+        >
           Cancel pairing
         </Button>
       </div>

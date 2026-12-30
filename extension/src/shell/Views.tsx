@@ -493,6 +493,7 @@ export function ThreadsView({
   const [timeline, setTimeline] = useState<any[]>([]);
   const [loading, setLoading] = useState(Boolean(thread));
   const [sending, setSending] = useState(false);
+  const [queueing, setQueueing] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [pinning, setPinning] = useState(false);
   const [severalBusy, setSeveralBusy] = useState(false);
@@ -1150,9 +1151,10 @@ export function ThreadsView({
   };
 
   const followUp = async () => {
-    if (!thread || !draft.trim() || queuePausedWithPending) return;
+    if (!thread || !draft.trim() || queuePausedWithPending || queueing) return;
     closeMentionPicker();
     const prompt = takeDraft();
+    setQueueing(true);
     try {
       const state = useWorkspaceStore.getState();
       const mentionContext = await buildTabMentionContext(prompt, state.tabs, {
@@ -1183,6 +1185,8 @@ export function ThreadsView({
     } catch (err) {
       returnDraft(prompt);
       toast.error(userErrorMessage(err, "Could not queue follow-up"));
+    } finally {
+      setQueueing(false);
     }
   };
 
@@ -1652,6 +1656,7 @@ export function ThreadsView({
           <div className="composer-mention-chips" data-testid="composer-tab-mentions" aria-label="Mentioned browser tabs">
             {mentionedTabIds.map((tabId) => {
               const tab = tabsById.get(tabId);
+              const sharing = sharingTabId === String(tabId);
               const label = tab ? tabMentionLabel(tab) : "Tab not open";
               const disabled = store.preferences.agent_browser_access === false;
               const status = !tab ? "missing" : disabled ? "disabled" : tab.in_scope ? "shared" : "not-shared";
@@ -1696,8 +1701,8 @@ export function ThreadsView({
                       disabled={sharingTabId !== null}
                       onClick={() => void shareMentionedTab(tab)}
                     >
-                      {sharingTabId !== null ? <span className="spinner" aria-hidden="true" /> : <ShieldCheck size={11} aria-hidden="true" />}
-                      {sharingTabId !== null ? "Sharing" : "Share"}
+                      {sharing ? <span className="spinner" aria-hidden="true" /> : <ShieldCheck size={11} aria-hidden="true" />}
+                      {sharing ? "Sharing" : "Share"}
                     </button>
                   ) : null}
                 </span>
@@ -1789,13 +1794,14 @@ export function ThreadsView({
               </span>
             ) : null}
             {usageLabel(runDraft?.usage ?? {}) ? <span className="usage-chip" data-testid="composer-usage"><Wrench size={13} /> {usageLabel(runDraft?.usage ?? {})}</span> : null}
-            {activeRun && draft.trim() ? (
+            {activeRun && (draft.trim() || queueing) ? (
               <Button
                 data-testid="queue-followup"
                 data-followup-mode="queue"
                 size="sm"
                 variant="secondary"
                 title="Queue this follow-up after the active run"
+                loading={queueing}
                 onClick={() => void followUp()}
               >
                 <ListPlus size={14} aria-hidden="true" />

@@ -432,4 +432,44 @@ describe("HostsSettings remote host lifecycle UI", () => {
     await settle();
     expect(container.querySelector("[data-testid=remote-hosts-empty]")?.textContent).toContain("No remote hosts yet");
   });
+  it("shows the spinner on the pairing action that is pending, not its sibling", async () => {
+    let release: () => void = () => undefined;
+    const pending = new Promise<Record<string, unknown>>((resolve) => {
+      release = () => resolve({ revoked: true });
+    });
+    const broker = makeMockBroker(async (method) => {
+      if (method === "remote.hosts.list") {
+        return {
+          remote_opt_in: true,
+          remote_permission_ceiling: "supervised",
+          hosts: [host({ state: "pairing", identity_verified: false })],
+          devices: [],
+          routes: [route({ state: "pending" })],
+        };
+      }
+      if (method === "remote.host.revoke") return pending;
+      return {};
+    });
+    await act(async () => {
+      root.render(<HostsSettings broker={broker} showOptIn prefs={{ remote_opt_in: true }} />);
+    });
+    await settle();
+    expect(container.querySelector("[data-testid=remote-pairing-card]")).not.toBeNull();
+    await click(container, "[data-testid=remote-pair-cancel]");
+    const cancelButton = container.querySelector("[data-testid=remote-pair-cancel]") as HTMLButtonElement;
+    const completeButton = container.querySelector("[data-testid=remote-pair-complete]") as HTMLButtonElement;
+    expect(cancelButton).not.toBeNull();
+    expect(cancelButton.disabled).toBe(true);
+    expect(cancelButton.querySelector(".spinner")).not.toBeNull();
+    expect(completeButton.querySelector(".spinner")).toBeNull();
+    expect(completeButton.disabled).toBe(true);
+
+    await act(async () => {
+      release();
+      await pending;
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    });
+    expect(broker.request).toHaveBeenCalledWith("remote.host.revoke", { host_id: "host-1" });
+  });
+
 });

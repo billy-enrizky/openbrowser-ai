@@ -249,6 +249,41 @@ describe("SessionVaultView", () => {
     expect(threadOpen?.params).toEqual({ thread_id: "t-1", limit: 50 });
   });
 
+  it("shows a spinner only on the Details button whose request is pending", async () => {
+    let release: () => void = () => undefined;
+    const pending = new Promise<Record<string, unknown>>((resolve) => {
+      release = () => resolve({ thread_id: "t-1", messages: [] });
+    });
+    const broker = makeMockBroker(async (method) => {
+      if (method === "agent_sessions.list") return vaultFixture();
+      if (method === "agent_sessions.open") return pending;
+      return {};
+    });
+
+    await act(async () => {
+      root.render(<SessionVaultView broker={broker} />);
+    });
+
+    await act(async () => {
+      (container.querySelector("[data-testid=vault-thread-detail-t-1]") as HTMLButtonElement).click();
+    });
+    const busyThread = container.querySelector("[data-testid=vault-thread-detail-t-1]") as HTMLButtonElement;
+    expect(busyThread.disabled).toBe(true);
+    expect(busyThread.querySelector(".spinner")).not.toBeNull();
+    const otherSession = container.querySelector("[data-testid=vault-session-open-s-1]") as HTMLButtonElement;
+    expect(otherSession.disabled).toBe(true);
+    expect(otherSession.querySelector(".spinner")).toBeNull();
+
+    await act(async () => {
+      release();
+      await pending;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    const doneThread = container.querySelector("[data-testid=vault-thread-detail-t-1]") as HTMLButtonElement;
+    expect(doneThread.disabled).toBe(false);
+    expect(doneThread.querySelector(".spinner")).toBeNull();
+  });
+
   it("requires confirmation before removing a session and sends an approved vault delete", async () => {
     let sessions = vaultFixture().imported_sessions;
     const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
