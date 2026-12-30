@@ -267,6 +267,8 @@ def test_explorer_component_is_wired_into_the_comparison_page():
     assert "aria-pressed" in component
     assert "order-2 whitespace-nowrap" in component
     assert "order-5 justify-self-end" in component
+    assert "vs best" in component
+    assert "multiplier(value, best, metric.kind, metric.unit)" in component
     assert 'from "react"' not in component
     page = (ROOT / "docs" / "comparison.mdx").read_text(encoding="utf-8")
     assert 'import { BenchmarkExplorer } from "/snippets/BenchmarkExplorer.jsx"' in page
@@ -279,6 +281,7 @@ def test_explorer_chart_scale_handles_zero_best_without_overlapping_labels():
     assert "barPosition(tick.value, best, worst)" in component
     assert 'scale.kind === "linear"' in component
     assert "linear scale from zero when the task best is zero" in component
+    assert "absolute difference from the best in the metric unit when the task best is zero" in component
     assert "summaryMethod" in component
     assert "arithmetic mean when a metric includes a zero task median" in component
 
@@ -287,15 +290,15 @@ def test_explorer_chart_scale_handles_zero_best_without_overlapping_labels():
     lane = next(entry for entry in data["lanes"] if entry["id"] == "scraping")
     metric = next(entry for entry in lane["metrics"] if entry["id"] == "cpu")
     zero_best_worsts = []
+    zero_best_tasks = []
     for task in lane["tasks"]:
-        values = [
-            value
-            for value in metric["rows"][task["id"]].values()
-            if isinstance(value, (int, float)) and math.isfinite(value)
-        ]
+        row_values = [metric["rows"][task["id"]][arm["id"]] for arm in lane["arms"]]
+        values = [value for value in row_values if isinstance(value, (int, float)) and math.isfinite(value)]
         if min(values) == 0:
             zero_best_worsts.append(max(values))
+            zero_best_tasks.append(row_values)
     assert zero_best_worsts
+    assert len(zero_best_tasks) == 5
 
     node = shutil.which("node")
     assert node is not None, "node is required to verify the docs explorer chart scale"
@@ -318,6 +321,10 @@ const zero = worsts.map((worst) => {{
 const ratioBest = 4.582;
 const ratioWorst = 3057.379;
 const ratioTicks = axisTicks(ratioBest, ratioWorst);
+const zeroBestTasks = {json.dumps(zero_best_tasks)};
+const zeroBestMultipliers = zeroBestTasks.map((values) =>
+  values.filter((value) => Number.isFinite(value)).map((value) => multiplier(value, 0, "ms", "ms")),
+);
 const armValues = {json.dumps(arm_values)};
 const methods = Object.fromEntries(
   Object.entries(armValues).map(([arm, values]) => [arm, summaryMethod(values)]),
@@ -334,7 +341,15 @@ process.stdout.write(JSON.stringify({{
   methods,
   cpuMethod,
   ranked,
-  multipliers: [multiplier(0, 0), multiplier(1114.961, 0), multiplier(4.582, 4.582), multiplier(9.164, 4.582)],
+  zeroBestMultipliers,
+  multipliers: [
+    multiplier(0, 0, "ms", "ms"),
+    multiplier(20, 0, "ms", "ms"),
+    multiplier(1114.961, 0, "ms", "ms"),
+    multiplier(4.582, 4.582, "ms", "ms"),
+    multiplier(9.164, 4.582, "ms", "ms"),
+    multiplier(Number.NaN, 0, "ms", "ms"),
+  ],
 }}));
 """
     )
@@ -373,7 +388,22 @@ process.stdout.write(JSON.stringify({{
         "ego-lite",
     ]
     assert [value for _, value in result["ranked"]] == pytest.approx([0, 2, 2, 16, 118, 208, 228, 712.635])
-    assert result["multipliers"] == ["n/a", "n/a", "1.0x", "2.0x"]
+    assert result["multipliers"] == ["0.00 ms", "+20.0 ms", "+1115 ms", "1.0x", "2.0x", "n/a"]
+    assert result["zeroBestMultipliers"][0] == [
+        "0.00 ms",
+        "+20.0 ms",
+        "0.00 ms",
+        "0.00 ms",
+        "0.00 ms",
+        "+563 ms",
+        "+80.0 ms",
+        "+60.0 ms",
+    ]
+    for task_multipliers in result["zeroBestMultipliers"]:
+        assert len(task_multipliers) == 8
+        assert all(label != "n/a" for label in task_multipliers)
+        assert all(label.endswith(" ms") for label in task_multipliers)
+        assert all(not label.startswith("-") for label in task_multipliers)
 
 
 def test_docs_provenance_matches_the_public_manifest():

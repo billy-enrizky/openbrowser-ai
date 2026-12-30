@@ -33,10 +33,14 @@ function summaryMean(values, method) {
   return method === "arithmetic" ? arithmeticMean(values) : geometricMean(values);
 }
 
-function multiplier(value, best) {
-  if (!(best > 0) || !Number.isFinite(value)) return "n/a";
-  const ratio = value / best;
-  return `${ratio < 10 ? ratio.toFixed(1) : ratio.toFixed(0)}x`;
+function multiplier(value, best, kind, unit) {
+  if (!Number.isFinite(value) || !Number.isFinite(best)) return "n/a";
+  if (best > 0) {
+    const ratio = value / best;
+    return `${ratio < 10 ? ratio.toFixed(1) : ratio.toFixed(0)}x`;
+  }
+  const delta = value - best;
+  return `${delta > 0 ? "+" : ""}${formatValue(delta, kind)} ${unit}`;
 }
 
 function axisScale(best, worst) {
@@ -262,7 +266,7 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
                       })}
                     </span>
                     <span className="w-24 shrink-0" />
-                    <span className="w-12 shrink-0" />
+                    <span className="w-20 shrink-0 text-right">vs best</span>
                     <span className="w-16 shrink-0" />
                   </div>
                   <div className="mt-1">
@@ -288,8 +292,9 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
                           style={{ width: `${barPosition(value, best, worst)}%`, backgroundColor: arm.color }}
                         />
                       </span>
-                      <span className="order-4 text-left text-[11px] tabular-nums text-gray-500 dark:text-gray-400 sm:order-4 sm:w-12 sm:shrink-0 sm:text-right sm:text-xs">
-                        {multiplier(value, best)}
+                      <span className="order-4 text-left text-[11px] tabular-nums text-gray-500 dark:text-gray-400 sm:order-4 sm:w-20 sm:shrink-0 sm:text-right sm:text-xs">
+                        <span className="sr-only">vs best: </span>
+                        {multiplier(value, best, metric.kind, metric.unit)}
                       </span>
                       <span className="order-5 justify-self-end text-right sm:order-5 sm:w-16 sm:shrink-0">
                         {isBest ? (
@@ -311,7 +316,7 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
 
       {lane.note ? <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">{lane.note}</p> : null}
       <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">
-        Per-task p50 and p95 values are computed from the scored samples. The summary chips use a geometric mean across task medians, or an arithmetic mean when a metric includes a zero task median. Bar length uses a logarithmic scale from the task best, with a linear scale from zero when the task best is zero. Source values are exact; displayed values are rounded.
+        Per-task p50 and p95 values are computed from the scored samples. The summary chips use a geometric mean across task medians, or an arithmetic mean when a metric includes a zero task median. Bar length uses a logarithmic scale from the task best, with a linear scale from zero when the task best is zero. The multiplier column shows the multiple of the task best, or the absolute difference from the best in the metric unit when the task best is zero. Source values are exact; displayed values are rounded.
       </p>
     </div>
   );
