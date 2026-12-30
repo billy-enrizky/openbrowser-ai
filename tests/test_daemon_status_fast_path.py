@@ -329,6 +329,8 @@ print(
     "json" in sys.modules,
     "re" in sys.modules,
     "enum" in sys.modules,
+    "socket" in sys.modules,
+    "_socket" in sys.modules,
 )
 """
     result = subprocess.run(
@@ -351,6 +353,8 @@ print(
         "@@RESULT",
         "daemon_not_running",
         "True",
+        "False",
+        "False",
         "False",
         "False",
         "False",
@@ -435,3 +439,37 @@ print(json.dumps({"path": _find_dotenv_path(), "pathlib": "pathlib" in __import_
     payload = json.loads(result.stdout.strip())
     assert payload["path"] == str(tmp_path / ".env")
     assert payload["pathlib"] is False
+
+
+@pytest.mark.parametrize("args", [["daemon", "status"], ["daemon"]])
+def test_daemon_status_fast_path_skips_socket_module_on_missing_socket(args, tmp_path):
+    source = f"""
+import sys
+sys.argv = ["openbrowser-ai", *{args!r}]
+from openbrowser.cli_entry import cli
+rc = 0
+try:
+    cli()
+except SystemExit as exc:
+    rc = exc.code
+print("@@RESULT", rc, "socket" in sys.modules, "_socket" in sys.modules)
+"""
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(ROOT / "src"),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "OPENBROWSER_SETUP_LOGGING": "false",
+        "OPENBROWSER_SOCKET": str(tmp_path / "missing.sock"),
+        "HOME": str(tmp_path),
+    }
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", source],
+        check=False,
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[-1].split() == ["@@RESULT", "1", "False", "False"]
