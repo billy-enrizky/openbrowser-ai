@@ -391,4 +391,111 @@ describe("NotesView", () => {
     });
     expect(container.querySelector("[data-testid=notes-snapshot-row-snap-2]")).toBeNull();
   });
+
+  it("keeps one mutation in flight, locks the workspace select, and clears busy after the save settles", async () => {
+    let resolveSave!: (value: unknown) => void;
+    const savePromise = new Promise((resolve) => {
+      resolveSave = resolve;
+    });
+    const listCalls: Array<Record<string, unknown> | undefined> = [];
+    const broker = makeMockBroker(async (method, params) => {
+      if (method === "project.list") {
+        return {
+          projects: [
+            { id: "proj-1", name: "OpenBrowser" },
+            { id: "proj-2", name: "Second workspace" },
+          ],
+        };
+      }
+      if (method === "settings.get") return { preferences: { snapshots_enabled: true } };
+      if (method === "notes.list") {
+        listCalls.push(params);
+        return {
+          notes: [
+            { note_id: "note-1", project_id: "proj-1", title: "Existing note", body: "Body" },
+          ],
+        };
+      }
+      if (method === "snapshots.list") {
+        return {
+          snapshots: [
+            {
+              snapshot_id: "snap-1",
+              project_id: "proj-1",
+              label: "Before edit",
+              file_count: 1,
+              digest_sha256: "1111111111112222",
+            },
+          ],
+          retention_limit: 20,
+        };
+      }
+      if (method === "notes.save") return savePromise;
+      if (method === "snapshots.delete") return { deleted: true };
+      return {};
+    });
+
+    await act(async () => {
+      root.render(<NotesView broker={broker} onOpenSettings={vi.fn()} />);
+    });
+    await settle();
+
+    await act(async () => {
+      setNativeValue(container.querySelector("[data-testid=notes-new-title]") as HTMLInputElement, "Single flight");
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid=notes-snapshot-delete-snap-1]") as HTMLButtonElement).click();
+    });
+    expect(container.querySelector("[data-testid=notes-snapshot-delete-confirm-snap-1]")).not.toBeNull();
+
+    await act(async () => {
+      (container.querySelector("[data-testid=notes-save]") as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid=notes-save]") as HTMLButtonElement).click();
+      (container.querySelector("[data-testid=notes-snapshot-delete-confirm-snap-1]") as HTMLButtonElement).click();
+    });
+
+    const pendingSave = container.querySelector("[data-testid=notes-save]") as HTMLButtonElement;
+    const pendingSelect = container.querySelector("[data-testid=notes-project-select]") as HTMLSelectElement;
+    const pendingView = container.querySelector("[data-testid=notes-view]") as HTMLDivElement;
+    expect(broker.request.mock.calls.filter(([method]) => method === "notes.save")).toHaveLength(1);
+    expect(broker.request).not.toHaveBeenCalledWith("snapshots.delete", expect.anything());
+    expect(pendingSave.disabled).toBe(true);
+    expect(pendingSave.getAttribute("aria-busy")).toBe("true");
+    expect(pendingSave.querySelector(".spinner")).not.toBeNull();
+    expect(pendingView.getAttribute("aria-busy")).toBe("true");
+    expect(pendingSelect.disabled).toBe(true);
+    expect((container.querySelector("[data-testid=notes-snapshot-delete-confirm-snap-1]") as HTMLButtonElement).disabled).toBe(true);
+    expect((container.querySelector("[data-testid=snapshot-create]") as HTMLButtonElement).disabled).toBe(true);
+    expect((container.querySelector("[data-testid=note-edit-note-1]") as HTMLButtonElement).disabled).toBe(true);
+
+    await act(async () => {
+      setNativeValue(pendingSelect, "proj-2");
+    });
+    expect(pendingSelect.value).toBe("proj-1");
+    expect(listCalls.filter((params) => params?.project_id === "proj-2")).toHaveLength(0);
+
+    await act(async () => {
+      resolveSave({
+        note: {
+          note_id: "note-2",
+          project_id: "proj-1",
+          title: "Single flight",
+          body: "",
+        },
+      });
+      await savePromise;
+    });
+    await settle();
+
+    const settledSave = container.querySelector("[data-testid=notes-save]") as HTMLButtonElement;
+    expect(settledSave.disabled).toBe(false);
+    expect(settledSave.hasAttribute("aria-busy")).toBe(false);
+    expect(settledSave.querySelector(".spinner")).toBeNull();
+    expect((container.querySelector("[data-testid=notes-view]") as HTMLDivElement).hasAttribute("aria-busy")).toBe(false);
+    expect((container.querySelector("[data-testid=notes-project-select]") as HTMLSelectElement).disabled).toBe(false);
+    expect((container.querySelector("[data-testid=snapshot-create]") as HTMLButtonElement).disabled).toBe(false);
+    expect(container.querySelector("[data-testid=note-row-note-2]")?.textContent).toContain("Single flight");
+  });
 });

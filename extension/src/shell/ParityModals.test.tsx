@@ -887,6 +887,176 @@ describe("Parity modals and workbench surfaces", () => {
     expect(container.querySelector("[data-testid=settings-snapshot-row-snap-2]")).not.toBeNull();
   });
 
+  it("keeps settings snapshot mutations single-flight with a targeted spinner and aria-busy", async () => {
+    let resolveCreate!: (value: unknown) => void;
+    const createPromise = new Promise((resolve) => {
+      resolveCreate = resolve;
+    });
+    const broker = makeMockBroker(async (method) => {
+      if (method === "settings.get") return { preferences: { snapshots_enabled: true }, usage: {} };
+      if (method === "remote.hosts.list") return { remote_opt_in: false, hosts: [], devices: [] };
+      if (method === "project.list") {
+        return {
+          projects: [
+            { id: "proj-1", name: "openbrowser" },
+            { id: "proj-2", name: "other" },
+          ],
+        };
+      }
+      if (method === "snapshots.list") {
+        return {
+          snapshots: [
+            {
+              snapshot_id: "snap-1",
+              project_id: "proj-1",
+              label: "Before edit",
+              digest_sha256: "1234567890abcdef",
+              file_count: 2,
+            },
+          ],
+          retention_limit: 12,
+        };
+      }
+      if (method === "snapshots.create") return createPromise;
+      if (method === "snapshots.restore") return { restored_files: 1 };
+      return {};
+    });
+
+    await act(async () => {
+      root.render(<SettingsModal open onClose={vi.fn()} broker={broker} theme="dark" onThemeChange={vi.fn()} />);
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid=settings-section-snapshots]") as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid=settings-snapshot-restore-snap-1]") as HTMLButtonElement).click();
+    });
+    expect(container.querySelector("[data-testid=settings-snapshot-restore-confirm-snap-1]")).not.toBeNull();
+
+    await act(async () => {
+      (container.querySelector("[data-testid=settings-create-snapshot]") as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid=settings-create-snapshot]") as HTMLButtonElement).click();
+      (container.querySelector("[data-testid=settings-snapshot-restore-confirm-snap-1]") as HTMLButtonElement).click();
+    });
+
+    const createButton = container.querySelector("[data-testid=settings-create-snapshot]") as HTMLButtonElement;
+    const select = container.querySelector("[data-testid=settings-snapshot-project-select]") as HTMLSelectElement;
+    const pane = container.querySelector("[data-testid=settings-snapshots-pane]") as HTMLDivElement;
+    expect(broker.request.mock.calls.filter(([method]) => method === "snapshots.create")).toHaveLength(1);
+    expect(broker.request).not.toHaveBeenCalledWith("snapshots.restore", expect.anything());
+    expect(broker.request).toHaveBeenCalledWith("snapshots.create", expect.objectContaining({ project_id: "proj-1" }));
+    expect(createButton.disabled).toBe(true);
+    expect(createButton.getAttribute("aria-busy")).toBe("true");
+    expect(createButton.querySelector(".spinner")).not.toBeNull();
+    expect(pane.getAttribute("aria-busy")).toBe("true");
+    expect(select.disabled).toBe(true);
+    expect((container.querySelector("[data-testid=settings-snapshot-restore-confirm-snap-1]") as HTMLButtonElement).disabled).toBe(true);
+    expect((container.querySelector("[data-testid=settings-snapshot-delete-snap-1]") as HTMLButtonElement).disabled).toBe(true);
+
+    await act(async () => {
+      setNativeValue(select, "proj-2");
+    });
+    expect(select.value).toBe("proj-1");
+
+    await act(async () => {
+      resolveCreate({
+        snapshot: {
+          snapshot_id: "snap-2",
+          project_id: "proj-1",
+          label: "Checkpoint",
+          file_count: 2,
+          digest_sha256: "abcdef1234567890",
+        },
+      });
+      await createPromise;
+    });
+    await settle();
+
+    const settledCreate = container.querySelector("[data-testid=settings-create-snapshot]") as HTMLButtonElement;
+    expect(settledCreate.disabled).toBe(false);
+    expect(settledCreate.hasAttribute("aria-busy")).toBe(false);
+    expect(settledCreate.querySelector(".spinner")).toBeNull();
+    expect((container.querySelector("[data-testid=settings-snapshots-pane]") as HTMLDivElement).hasAttribute("aria-busy")).toBe(false);
+    expect((container.querySelector("[data-testid=settings-snapshot-project-select]") as HTMLSelectElement).disabled).toBe(false);
+    expect(container.querySelector("[data-testid=settings-snapshot-row-snap-2]")).not.toBeNull();
+  });
+
+  it("keeps parity notes mutations single-flight and locks the snapshot project select", async () => {
+    let resolveSave!: (value: unknown) => void;
+    const savePromise = new Promise((resolve) => {
+      resolveSave = resolve;
+    });
+    const broker = makeMockBroker(async (method) => {
+      if (method === "settings.get") return { preferences: { snapshots_enabled: true } };
+      if (method === "notes.list") return { notes: [] };
+      if (method === "snapshots.list") return { snapshots: [], retention_limit: 20 };
+      if (method === "project.list") {
+        return {
+          projects: [
+            { id: "proj-1", name: "openbrowser" },
+            { id: "proj-2", name: "other" },
+          ],
+        };
+      }
+      if (method === "notes.save") return savePromise;
+      if (method === "snapshots.create") return { snapshot: { snapshot_id: "snap-1", project_id: "proj-1" } };
+      return {};
+    });
+
+    await act(async () => {
+      root.render(<ParityWorkbenchPanel broker={broker} />);
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid=parity-tab-notes]") as HTMLButtonElement).click();
+    });
+    await settle();
+
+    await act(async () => {
+      setNativeValue(container.querySelector("[data-testid=parity-note-title]") as HTMLInputElement, "Single flight");
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid=parity-note-save]") as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid=parity-note-save]") as HTMLButtonElement).click();
+      (container.querySelector("[data-testid=parity-snapshot-create]") as HTMLButtonElement).click();
+    });
+
+    const saveButton = container.querySelector("[data-testid=parity-note-save]") as HTMLButtonElement;
+    const select = container.querySelector("[data-testid=snapshot-project-select]") as HTMLSelectElement;
+    const pane = container.querySelector("[data-testid=parity-notes-pane]") as HTMLDivElement;
+    expect(broker.request.mock.calls.filter(([method]) => method === "notes.save")).toHaveLength(1);
+    expect(broker.request).not.toHaveBeenCalledWith("snapshots.create", expect.anything());
+    expect(saveButton.disabled).toBe(true);
+    expect(saveButton.getAttribute("aria-busy")).toBe("true");
+    expect(saveButton.querySelector(".spinner")).not.toBeNull();
+    expect(pane.getAttribute("aria-busy")).toBe("true");
+    expect(select.disabled).toBe(true);
+
+    await act(async () => {
+      setNativeValue(select, "proj-2");
+    });
+    expect(select.value).toBe("proj-1");
+
+    await act(async () => {
+      resolveSave({
+        note: { note_id: "note-1", project_id: "proj-1", title: "Single flight", body: "" },
+      });
+      await savePromise;
+    });
+    await settle();
+
+    const settled = container.querySelector("[data-testid=parity-note-save]") as HTMLButtonElement;
+    expect(settled.disabled).toBe(false);
+    expect(settled.hasAttribute("aria-busy")).toBe(false);
+    expect(settled.querySelector(".spinner")).toBeNull();
+    expect((container.querySelector("[data-testid=parity-notes-pane]") as HTMLDivElement).hasAttribute("aria-busy")).toBe(false);
+    expect((container.querySelector("[data-testid=snapshot-project-select]") as HTMLSelectElement).disabled).toBe(false);
+    expect(container.querySelector("[data-testid=parity-note-row-note-1]")?.textContent).toContain("Single flight");
+  });
+
   it("shows disabled snapshot controls, reacts to the toggle immediately, and keeps delete available", async () => {
     let resolvePatch!: (value: unknown) => void;
     const patchPromise = new Promise((resolve) => {

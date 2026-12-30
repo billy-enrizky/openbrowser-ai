@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { BrokerClient } from "../lib/protocol";
 import { userErrorMessage } from "../lib/protocol";
@@ -28,7 +28,20 @@ export function ParityWorkbenchPanel({ broker }: { broker: BrokerClient }) {
   const [portsMeta, setPortsMeta] = useState<{ fetched_at_ms?: number; stale?: boolean; state?: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
+  const actionBusyRef = useRef<string | null>(null);
   const connected = broker.status === "connected";
+
+  const beginAction = (action: string): boolean => {
+    if (actionBusyRef.current) return false;
+    actionBusyRef.current = action;
+    setActionBusy(action);
+    return true;
+  };
+
+  const endAction = () => {
+    actionBusyRef.current = null;
+    setActionBusy(null);
+  };
 
   const refresh = useCallback(async () => {
     if (!connected) return;
@@ -93,8 +106,7 @@ export function ParityWorkbenchPanel({ broker }: { broker: BrokerClient }) {
   }, [broker]);
 
   const saveNote = async () => {
-    if (actionBusy) return;
-    setActionBusy("note-save");
+    if (!beginAction("note-save")) return;
     try {
       const result = await broker.request("notes.save", {
         ...(snapshotProjectId ? { project_id: snapshotProjectId } : {}),
@@ -113,12 +125,11 @@ export function ParityWorkbenchPanel({ broker }: { broker: BrokerClient }) {
     } catch (err) {
       toast.error(userErrorMessage(err, "Could not save note"));
     } finally {
-      setActionBusy(null);
+      endAction();
     }
   };
 
   const deleteNote = async (noteId: string) => {
-    if (actionBusy) return;
     const note = notes.find((item: any) => String(item.note_id) === noteId);
     const targetProjectId = typeof note?.project_id === "string" && note.project_id
       ? note.project_id
@@ -127,7 +138,7 @@ export function ParityWorkbenchPanel({ broker }: { broker: BrokerClient }) {
       toast.error("Select a project before deleting a note");
       return;
     }
-    setActionBusy(`note-delete:${noteId}`);
+    if (!beginAction(`note-delete:${noteId}`)) return;
     try {
       await broker.request("notes.delete", {
         note_id: noteId,
@@ -140,12 +151,11 @@ export function ParityWorkbenchPanel({ broker }: { broker: BrokerClient }) {
     } catch (err) {
       toast.error(userErrorMessage(err, "Could not delete note"));
     } finally {
-      setActionBusy(null);
+      endAction();
     }
   };
 
   const createSnapshot = async () => {
-    if (actionBusy) return;
     if (!snapshotsEnabled) {
       toast.error("Enable snapshots in Settings before creating one");
       return;
@@ -154,7 +164,7 @@ export function ParityWorkbenchPanel({ broker }: { broker: BrokerClient }) {
       toast.error("Select a project before creating a snapshot");
       return;
     }
-    setActionBusy("snapshot-create");
+    if (!beginAction("snapshot-create")) return;
     try {
       const result = await broker.request("snapshots.create", {
         project_id: snapshotProjectId,
@@ -176,12 +186,11 @@ export function ParityWorkbenchPanel({ broker }: { broker: BrokerClient }) {
     } catch (err) {
       toast.error(userErrorMessage(err, "Snapshot failed"));
     } finally {
-      setActionBusy(null);
+      endAction();
     }
   };
 
   const restoreSnapshot = async (snapshotId: string) => {
-    if (actionBusy) return;
     if (!snapshotsEnabled) {
       toast.error("Enable snapshots in Settings before restoring one");
       return;
@@ -194,7 +203,7 @@ export function ParityWorkbenchPanel({ broker }: { broker: BrokerClient }) {
       toast.error("Select a project before restoring a snapshot");
       return;
     }
-    setActionBusy(`snapshot-restore:${snapshotId}`);
+    if (!beginAction(`snapshot-restore:${snapshotId}`)) return;
     try {
       const res = await broker.request("snapshots.restore", {
         snapshot_id: snapshotId,
@@ -206,12 +215,11 @@ export function ParityWorkbenchPanel({ broker }: { broker: BrokerClient }) {
     } catch (err) {
       toast.error(userErrorMessage(err, "Snapshot restore failed"));
     } finally {
-      setActionBusy(null);
+      endAction();
     }
   };
 
   const deleteSnapshot = async (snapshotId: string) => {
-    if (actionBusy) return;
     const snapshot = snapshots.find((item: any) => String(item.snapshot_id) === snapshotId);
     const targetProjectId = typeof snapshot?.project_id === "string" && snapshot.project_id
       ? snapshot.project_id
@@ -220,7 +228,7 @@ export function ParityWorkbenchPanel({ broker }: { broker: BrokerClient }) {
       toast.error("Select a project before deleting a snapshot");
       return;
     }
-    setActionBusy(`snapshot-delete:${snapshotId}`);
+    if (!beginAction(`snapshot-delete:${snapshotId}`)) return;
     try {
       await broker.request("snapshots.delete", {
         snapshot_id: snapshotId,
@@ -233,7 +241,7 @@ export function ParityWorkbenchPanel({ broker }: { broker: BrokerClient }) {
     } catch (err) {
       toast.error(userErrorMessage(err, "Snapshot delete failed"));
     } finally {
-      setActionBusy(null);
+      endAction();
     }
   };
 
@@ -292,7 +300,11 @@ export function ParityWorkbenchPanel({ broker }: { broker: BrokerClient }) {
       )}
 
       {tab === "notes" && (
-        <div data-testid="parity-notes-pane" className="parity-notes-pane">
+        <div
+          data-testid="parity-notes-pane"
+          className="parity-notes-pane"
+          aria-busy={actionBusy !== null ? true : undefined}
+        >
           <div className="parity-notes-composer">
             <input
               data-testid="parity-note-title"
@@ -312,6 +324,7 @@ export function ParityWorkbenchPanel({ broker }: { broker: BrokerClient }) {
               type="button"
               data-testid="parity-note-save"
               disabled={actionBusy !== null}
+              aria-busy={actionBusy === "note-save" ? true : undefined}
               onClick={() => void saveNote()}
             >
               {actionBusy === "note-save" ? <span className="spinner" aria-hidden="true" /> : null}
@@ -323,7 +336,9 @@ export function ParityWorkbenchPanel({ broker }: { broker: BrokerClient }) {
               aria-label="Snapshot project"
               data-testid="snapshot-project-select"
               value={snapshotProjectId}
+              disabled={actionBusy !== null}
               onChange={(e) => {
+                if (actionBusyRef.current) return;
                 setSnapshotProjectId(e.target.value);
                 setRestoreConfirmId(null);
                 setSnapshotDeleteConfirmId(null);
@@ -372,12 +387,13 @@ export function ParityWorkbenchPanel({ broker }: { broker: BrokerClient }) {
                       type="button"
                       data-testid={`parity-note-delete-confirm-${n.note_id}`}
                       disabled={actionBusy !== null}
+                      aria-busy={actionBusy === `note-delete:${String(n.note_id)}` ? true : undefined}
                       onClick={() => void deleteNote(String(n.note_id))}
                     >
                       {actionBusy === `note-delete:${String(n.note_id)}` ? <span className="spinner" aria-hidden="true" /> : null}
                       Confirm delete
                     </button>
-                    <button type="button" onClick={() => setDeleteNoteConfirmId(null)}>
+                    <button type="button" disabled={actionBusy !== null} onClick={() => setDeleteNoteConfirmId(null)}>
                       Cancel
                     </button>
                   </>
@@ -385,6 +401,7 @@ export function ParityWorkbenchPanel({ broker }: { broker: BrokerClient }) {
                   <button
                     type="button"
                     data-testid={`parity-note-delete-${n.note_id}`}
+                    disabled={actionBusy !== null}
                     onClick={() => {
                       setDeleteNoteConfirmId(n.note_id);
                       setRestoreConfirmId(null);
@@ -414,12 +431,13 @@ export function ParityWorkbenchPanel({ broker }: { broker: BrokerClient }) {
                       type="button"
                       data-testid={`snapshot-restore-confirm-${s.snapshot_id}`}
                       disabled={actionBusy !== null}
+                      aria-busy={actionBusy === `snapshot-restore:${s.snapshot_id}` ? true : undefined}
                       onClick={() => void restoreSnapshot(s.snapshot_id)}
                     >
                       {actionBusy === `snapshot-restore:${s.snapshot_id}` ? <span className="spinner" aria-hidden="true" /> : null}
                       Confirm restore
                     </button>
-                    <button type="button" onClick={() => setRestoreConfirmId(null)}>
+                    <button type="button" disabled={actionBusy !== null} onClick={() => setRestoreConfirmId(null)}>
                       Cancel
                     </button>
                   </>
@@ -427,7 +445,7 @@ export function ParityWorkbenchPanel({ broker }: { broker: BrokerClient }) {
                   <button
                     type="button"
                     data-testid={`snapshot-restore-${s.snapshot_id}`}
-                    disabled={!snapshotsEnabled}
+                    disabled={!snapshotsEnabled || actionBusy !== null}
                     title={!snapshotsEnabled ? "Enable snapshots in Settings to restore" : undefined}
                     onClick={() => {
                       setRestoreConfirmId(s.snapshot_id);
@@ -443,12 +461,13 @@ export function ParityWorkbenchPanel({ broker }: { broker: BrokerClient }) {
                       type="button"
                       data-testid={`snapshot-delete-confirm-${s.snapshot_id}`}
                       disabled={actionBusy !== null}
+                      aria-busy={actionBusy === `snapshot-delete:${s.snapshot_id}` ? true : undefined}
                       onClick={() => void deleteSnapshot(s.snapshot_id)}
                     >
                       {actionBusy === `snapshot-delete:${s.snapshot_id}` ? <span className="spinner" aria-hidden="true" /> : null}
                       Confirm delete
                     </button>
-                    <button type="button" onClick={() => setSnapshotDeleteConfirmId(null)}>
+                    <button type="button" disabled={actionBusy !== null} onClick={() => setSnapshotDeleteConfirmId(null)}>
                       Cancel
                     </button>
                   </>
@@ -456,6 +475,7 @@ export function ParityWorkbenchPanel({ broker }: { broker: BrokerClient }) {
                   <button
                     type="button"
                     data-testid={`snapshot-delete-${s.snapshot_id}`}
+                    disabled={actionBusy !== null}
                     onClick={() => {
                       setSnapshotDeleteConfirmId(s.snapshot_id);
                       setRestoreConfirmId(null);

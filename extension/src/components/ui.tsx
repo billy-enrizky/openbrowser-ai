@@ -24,11 +24,17 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement>, Va
 }
 
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
-  { className, variant, size, loading, disabled, children, ...props },
+  { className, variant, size, loading, disabled, children, "aria-busy": ariaBusy, ...props },
   ref,
 ) {
   return (
-    <button ref={ref} className={clsx(button({ variant, size }), className)} disabled={disabled || loading} {...props}>
+    <button
+      ref={ref}
+      className={clsx(button({ variant, size }), className)}
+      disabled={disabled || loading}
+      aria-busy={loading ? true : ariaBusy}
+      {...props}
+    >
       {loading ? <span className="spinner" aria-hidden="true" /> : null}
       {children}
     </button>
