@@ -10,6 +10,7 @@ from openbrowser import daemon_scan
 from openbrowser.daemon import DAEMON_DIR, IS_WINDOWS, SOCKET_PATH, WINDOWS_PORT, get_socket_path
 from openbrowser.daemon_scan import is_daemon_cmdline
 from openbrowser.daemon_scan import linux_daemon_candidates as _linux_daemon_candidates
+from openbrowser.daemon_scan import macos_daemon_candidates as _macos_daemon_candidates
 
 DAEMON_MODULE = daemon_scan.DAEMON_MODULE
 _proc_cmdline = daemon_scan._proc_cmdline
@@ -80,6 +81,8 @@ def _windows_daemon_is_listening(pid: int) -> bool:
 def daemon_processes() -> list[dict[str, Any]]:
     """Return this user's OpenBrowser daemon processes and their socket context."""
     candidates = _linux_daemon_candidates()
+    if candidates is None:
+        candidates = _macos_daemon_candidates()
     if candidates is not None and not candidates:
         return []
     import psutil
