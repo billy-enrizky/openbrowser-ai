@@ -111,6 +111,7 @@ export function SessionVaultView({
 
   const [detail, setDetail] = useState<VaultDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [detailTarget, setDetailTarget] = useState<string | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
 
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
@@ -244,6 +245,8 @@ export function SessionVaultView({
   );
 
   const openThreadDetail = async (threadId: string) => {
+    if (detailLoading) return;
+    setDetailTarget(`thread:${threadId}`);
     setDetailLoading(true);
     setDetailError(null);
     try {
@@ -252,11 +255,14 @@ export function SessionVaultView({
     } catch (err) {
       setDetailError(userErrorMessage(err, "Could not open the thread detail"));
     } finally {
+      setDetailTarget(null);
       setDetailLoading(false);
     }
   };
 
   const openSessionDetail = async (session: VaultSessionRow) => {
+    if (detailLoading) return;
+    setDetailTarget(`session:${session.source}:${session.session_id}`);
     setDetailLoading(true);
     setDetailError(null);
     try {
@@ -265,6 +271,7 @@ export function SessionVaultView({
     } catch (err) {
       setDetailError(userErrorMessage(err, "Could not open the session detail"));
     } finally {
+      setDetailTarget(null);
       setDetailLoading(false);
     }
   };
@@ -558,6 +565,8 @@ export function SessionVaultView({
                           variant="secondary"
                           size="sm"
                           data-testid={`vault-thread-detail-${thread.thread_id}`}
+                          loading={detailTarget === `thread:${thread.thread_id}`}
+                          disabled={detailLoading}
                           onClick={() => void openThreadDetail(thread.thread_id)}
                         >
                           Details
@@ -619,6 +628,8 @@ export function SessionVaultView({
                             variant="secondary"
                             size="sm"
                             data-testid={`vault-session-open-${session.session_id}`}
+                            loading={detailTarget === `session:${session.source}:${session.session_id}`}
+                            disabled={detailLoading}
                             onClick={() => void openSessionDetail(session)}
                           >
                             Details

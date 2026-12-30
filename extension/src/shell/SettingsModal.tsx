@@ -124,6 +124,7 @@ export function SettingsModal({
   const [deleteSnapshotConfirmId, setDeleteSnapshotConfirmId] = useState<string | null>(null);
   const [snapshotBusy, setSnapshotBusy] = useState<string | null>(null);
   const [kbSaving, setKbSaving] = useState(false);
+  const [savingCount, setSavingCount] = useState(0);
   const [kbDraft, setKbDraft] = useState<Record<string, string>>({});
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -296,6 +297,7 @@ export function SettingsModal({
     commitPreferences({ ...preferencesRef.current, ...patch });
     if (patch.snapshots_enabled === false) setRestoreSnapshotConfirmId(null);
     const run = async () => {
+      setSavingCount((count) => count + 1);
       try {
         const res = await broker.request("settings.patch", patch);
         const serverPrefs = res && typeof res.preferences === "object" && res.preferences !== null
@@ -322,6 +324,8 @@ export function SettingsModal({
         }
         commitPreferences(withPendingPatches(reverted));
         toast.error(userErrorMessage(err, "Failed to save setting"));
+      } finally {
+        setSavingCount((count) => Math.max(0, count - 1));
       }
     };
     const next = patchQueueRef.current.then(run, run);
@@ -588,6 +592,7 @@ export function SettingsModal({
                 {SECTIONS.find((s) => s.id === section)?.label ?? "Settings"}
               </h2>
               {loading && <LoadingState style={{ fontSize: 12, opacity: 0.7 }}>Loading broker settings...</LoadingState>}
+              {savingCount > 0 && <LoadingState data-testid="settings-saving" style={{ fontSize: 12, opacity: 0.7 }}>Saving settings...</LoadingState>}
             </div>
             <button
               type="button"

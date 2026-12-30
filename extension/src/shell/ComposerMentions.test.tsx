@@ -528,6 +528,145 @@ describe("composer @ tab mentions and run defaults", () => {
     expect(container.querySelector("[data-testid=composer-tab-mention-chip-2]")?.textContent).toContain("Shared");
   });
 
+  it("shows a spinner on the Queue button while the follow-up is being queued", async () => {
+    installChrome();
+    useWorkspaceStore.setState({ scope: new Map(), preferences: { agent_browser_access: true }, tabs: [] });
+    let release: () => void = () => undefined;
+    const pending = new Promise<{ queued: { queue_id: string } }>((resolve) => {
+      release = () => resolve({ queued: { queue_id: "q-1" } });
+    });
+    const activeRun: AgentRun = {
+      ...makeRun({}),
+      run_id: "r-active",
+      status: "streaming",
+      finished_at_ms: null,
+      exit_code: null,
+    };
+    const broker = makeMockBroker(async (method) => {
+      if (method === "thread.get") return { messages: [], queue: null };
+      if (method === "run.list") return { runs: [activeRun] };
+      if (method === "run.get") return { run: activeRun };
+      if (method === "audit.list") return { events: [] };
+      if (method === "thread.queue.list") return { queue: null };
+      if (method === "thread.queue.add") return pending;
+      if (method === "thread.draft.discard") return { discarded: true };
+      return {};
+    });
+    act(() => {
+      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+    });
+    await settle();
+    const textarea = container.querySelector("#thread-composer") as HTMLTextAreaElement;
+    await act(async () => {
+      setNativeValue(textarea, "Queue this follow-up");
+    });
+    await settle(20);
+    const queueButton = container.querySelector("[data-testid=queue-followup]") as HTMLButtonElement;
+    expect(queueButton).not.toBeNull();
+    await act(async () => {
+      queueButton.click();
+    });
+    await settle(10);
+    const busyQueue = container.querySelector("[data-testid=queue-followup]") as HTMLButtonElement;
+    expect(busyQueue).not.toBeNull();
+    expect(busyQueue.disabled).toBe(true);
+    expect(busyQueue.querySelector(".spinner")).not.toBeNull();
+
+    await act(async () => {
+      release();
+      await pending;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(container.querySelector("[data-testid=queue-followup]")).toBeNull();
+  });
+
+  it("spins only the Share button for the tab that is being shared", async () => {
+    installChrome();
+    useWorkspaceStore.setState({
+      scope: new Map(),
+      preferences: { agent_browser_access: true },
+      tabs: [
+        {
+          tab_id: 2,
+          window_id: 1,
+          title: "Guide",
+          url: "https://docs.example.com/guide",
+          active: true,
+          in_scope: false,
+          index: 0,
+          pinned: false,
+          muted: false,
+          audible: false,
+          discarded: false,
+          group_id: -1,
+          status: "complete",
+          document_id: "document-a",
+        },
+        {
+          tab_id: 3,
+          window_id: 1,
+          title: "Other",
+          url: "https://other.example.com/page",
+          active: false,
+          in_scope: false,
+          index: 1,
+          pinned: false,
+          muted: false,
+          audible: false,
+          discarded: false,
+          group_id: -1,
+          status: "complete",
+          document_id: "document-b",
+        },
+      ],
+    });
+    let release: () => void = () => undefined;
+    const pending = new Promise<void>((resolve) => {
+      release = () => resolve();
+    });
+    const originalToggleScope = useWorkspaceStore.getState().toggleScope;
+    useWorkspaceStore.setState({ toggleScope: vi.fn(() => pending) });
+    const broker = makeMockBroker(async (method) => {
+      if (method === "thread.get") return { messages: [], queue: null };
+      if (method === "run.list") return { runs: [] };
+      if (method === "audit.list") return { events: [] };
+      if (method === "thread.queue.list") return { queue: null };
+      return {};
+    });
+    act(() => {
+      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+    });
+    await settle();
+    const textarea = container.querySelector("#thread-composer") as HTMLTextAreaElement;
+    await act(async () => {
+      setNativeValue(textarea, "Compare @tab:2 and @tab:3");
+    });
+    await settle(20);
+    const share2 = container.querySelector("[data-testid=composer-tab-mention-share-2]") as HTMLButtonElement;
+    const share3 = container.querySelector("[data-testid=composer-tab-mention-share-3]") as HTMLButtonElement;
+    expect(share2).not.toBeNull();
+    expect(share3).not.toBeNull();
+    await act(async () => {
+      share2.click();
+    });
+    await settle(10);
+    const busy2 = container.querySelector("[data-testid=composer-tab-mention-share-2]") as HTMLButtonElement;
+    const idle3 = container.querySelector("[data-testid=composer-tab-mention-share-3]") as HTMLButtonElement;
+    expect(busy2.textContent).toContain("Sharing");
+    expect(busy2.querySelector(".spinner")).not.toBeNull();
+    expect(busy2.disabled).toBe(true);
+    expect(idle3.textContent?.trim()).toBe("Share");
+    expect(idle3.querySelector(".spinner")).toBeNull();
+    expect(idle3.disabled).toBe(true);
+
+    await act(async () => {
+      release();
+      await pending;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    useWorkspaceStore.setState({ toggleScope: originalToggleScope });
+  });
+
   it("fills and focuses the composer when a worker follow-up asks for a draft", async () => {
     const broker = makeMockBroker(async (method) => {
       if (method === "thread.get") return { messages: [], queue: null };
