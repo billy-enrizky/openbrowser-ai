@@ -264,16 +264,21 @@ def _daemon_command_request(request: dict, timeout: float) -> dict:
     response line. Prints a failure response and exits 1 on every transport,
     timeout, or parse error; returns the payload dict on success.
     """
-    import _socket as socket
     import os
+
+    if os.name == "nt":
+        address: str | tuple[str, int] = ("127.0.0.1", _DAEMON_WINDOWS_PORT)
+    else:
+        address = _daemon_socket_path()
+        if not os.path.exists(address):
+            _print_daemon_response_failure("", "Daemon not running", "daemon_not_running", None)
+    import _socket as socket
 
     sock = None
     try:
         if os.name == "nt":
-            address: str | tuple[str, int] = ("127.0.0.1", _DAEMON_WINDOWS_PORT)
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         else:
-            address = _daemon_socket_path()
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.settimeout(_DAEMON_CONNECT_TIMEOUT)
         sock.connect(address)
@@ -565,14 +570,19 @@ def _daemon_status_fast_path(argv: list[str]) -> bool:
     if argv[1:] not in (["daemon"], ["daemon", "status"]):
         return False
     _load_dotenv_if_present()
-    import _socket as socket
     import os
 
     if os.name == "nt":
         address: str | tuple[str, int] = ("127.0.0.1", _DAEMON_WINDOWS_PORT)
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     else:
         address = _daemon_socket_path()
+        if not os.path.exists(address):
+            _print_daemon_response_failure("", "Daemon not running", "daemon_not_running", None)
+    import _socket as socket
+
+    if os.name == "nt":
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    else:
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.settimeout(_DAEMON_CONNECT_TIMEOUT)
     try:
