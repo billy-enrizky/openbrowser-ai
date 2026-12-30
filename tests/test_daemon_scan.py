@@ -5,10 +5,11 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import ntpath
 import os
 import subprocess
 import sys
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
 
@@ -53,9 +54,43 @@ COMMAND_NAMES = [
 ]
 
 
+WINDOWS_COMMAND_NAMES = [
+    "",
+    ".",
+    "..",
+    "/",
+    "//",
+    "C:",
+    "C:python.exe",
+    "C:\\Python\\python.exe",
+    "C:/Python/python.exe",
+    "\\\\server\\share\\python.exe",
+    "\\\\?\\C:\\python.exe",
+    "//server/share",
+    "C:\\",
+    "C:\\foo\\..",
+    "C:\\foo\\.",
+    "a\\./..",
+    "..\\",
+    ".\\",
+    "C:\\Python\\",
+    "C:\\Python\\.",
+    "python",
+    "PYTHON.EXE",
+]
+
+
 @pytest.mark.parametrize("command", COMMAND_NAMES)
 def test_command_name_matches_pathlib_name(command):
-    assert daemon_scan._command_name(command) == PurePosixPath(command).name.lower()
+    reference = PureWindowsPath if os.name == "nt" else PurePosixPath
+    assert daemon_scan._command_name(command) == reference(command).name.lower()
+
+
+@pytest.mark.parametrize("command", WINDOWS_COMMAND_NAMES)
+def test_command_name_matches_windows_pathlib_name(monkeypatch, command):
+    monkeypatch.setattr(daemon_scan.os, "name", "nt")
+    monkeypatch.setattr(daemon_scan.os, "path", ntpath)
+    assert daemon_scan._command_name(command) == PureWindowsPath(command).name.lower()
 
 
 def test_is_daemon_cmdline_accepts_python_paths_with_separators_and_case():
