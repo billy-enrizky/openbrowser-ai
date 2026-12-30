@@ -392,6 +392,10 @@ class ResourceSampler:
 
     @staticmethod
     def _cpu_seconds(process: psutil.Process) -> float:
+        if sys.platform.startswith("linux"):
+            schedstat = _linux_schedstat_cpu_seconds(process.pid)
+            if schedstat is not None:
+                return schedstat
         times = process.cpu_times()
         return float(times.user + times.system)
 
@@ -469,6 +473,58 @@ class ResourceSampler:
             "child_maxrss_mb": round(maxrss_mb, 3),
             "service_root_count": len(self._roots),
         }
+
+
+def _read_schedstat_nanoseconds(path: str) -> int | None:
+    """Read the first ``/proc`` schedstat field (CPU time in nanoseconds).
+
+    Returns None for a missing, empty, or malformed file so the caller can
+    fall back to the tick-based psutil reading.
+    """
+    try:
+        with open(path, "rb") as handle:
+            line = handle.readline(128)
+    except OSError:
+        return None
+    fields = line.split()
+    if not fields:
+        return None
+    try:
+        nanoseconds = int(fields[0])
+    except ValueError:
+        return None
+    return nanoseconds if nanoseconds >= 0 else None
+
+
+def _linux_schedstat_cpu_seconds(pid: int) -> float | None:
+    """Return a Linux process CPU time in seconds at nanosecond resolution.
+
+    ``psutil.Process.cpu_times`` reads ``/proc/<pid>/stat``, where utime and
+    stime advance in 10 ms clock ticks on most kernels, so sub-tick CPU work
+    rounds to zero. ``/proc/<pid>/task/<tid>/schedstat`` exposes each thread's
+    scheduler runtime in nanoseconds. Sum the whole thread group the same way
+    ``/proc/<pid>/stat`` aggregates utime and stime, and fall back to the
+    process leader file when the task directory is unavailable. Returns None
+    when no readable schedstat exists so the caller uses psutil.
+    """
+    task_dir = f"/proc/{pid}/task"
+    try:
+        tids = os.listdir(task_dir)
+    except OSError:
+        tids = []
+    total = 0
+    found = False
+    for tid in tids:
+        nanoseconds = _read_schedstat_nanoseconds(f"{task_dir}/{tid}/schedstat")
+        if nanoseconds is not None:
+            total += nanoseconds
+            found = True
+    if found:
+        return total / 1_000_000_000
+    nanoseconds = _read_schedstat_nanoseconds(f"/proc/{pid}/schedstat")
+    if nanoseconds is None:
+        return None
+    return nanoseconds / 1_000_000_000
 
 
 def _chrome_version(path: str | None) -> str:
