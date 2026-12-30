@@ -648,7 +648,7 @@ def _daemon_socket_candidates() -> list[str]:
     sockets = {current}
     for directory in {daemon_dir, os.path.dirname(current)}:
         try:
-            entries = os.scandir(directory)
+            entries = os.scandir(directory or ".")
         except OSError:
             continue
         with entries:
