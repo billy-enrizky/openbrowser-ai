@@ -474,6 +474,9 @@ def test_status_fast_paths_skip_socket_import_when_socket_path_is_missing(tmp_pa
 
 NO_JSON_PROBE = (
     "import sys\n"
+    "import openbrowser.daemon_scan as daemon_scan\n"
+    "daemon_scan.linux_daemon_candidates = lambda *args, **kwargs: []\n"
+    "daemon_scan.macos_daemon_candidates = lambda *args, **kwargs: []\n"
     "args = sys.argv[1:]\n"
     "sys.argv = ['openbrowser-ai', *args]\n"
     "from openbrowser.cli_entry import cli\n"
