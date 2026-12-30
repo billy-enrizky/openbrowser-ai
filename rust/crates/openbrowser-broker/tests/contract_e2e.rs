@@ -1008,6 +1008,12 @@ async fn opens_data_made_by_the_python_broker() {
         let automations = rpc(&mut ws, "automation.list", json!({})).await;
         let automation = &automations["payload"]["automations"][0];
         assert_eq!(automation["name"], "Daily", "{automations}");
+        // 2100-01-01T00:00:00Z keeps the imported fixture automation from firing during this test.
+        assert_eq!(
+            automation["next_run_at_ms"].as_i64(),
+            Some(4_102_444_800_000),
+            "{automations}"
+        );
 
         let projects = rpc(&mut ws, "project.list", json!({})).await;
         let paths = projects["payload"]["projects"].as_array().unwrap();
