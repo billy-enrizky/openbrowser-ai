@@ -322,6 +322,95 @@ describe("BoardsView", () => {
     expect((groupCall?.params as any)?.board?.group_by).toBe("kind");
   });
 
+  it("shows spinners only on the pending board action", async () => {
+    let releaseAdd: () => void = () => undefined;
+    let releaseGroup: () => void = () => undefined;
+    let releaseMove: () => void = () => undefined;
+    let gate: Promise<void> | null = null;
+    const broker = makeMockBroker(async (method, params) => {
+      if (method === "boards.get") {
+        return {
+          board: {
+            workspace_id: "default",
+            columns: { backlog: ["Card A", "Card B"], in_progress: [], review: [], done: [] },
+            cards: {
+              "Card A": { card_id: "Card A", title: "Card A", kind: "task", project_id: "project-1" },
+              "Card B": { card_id: "Card B", title: "Card B", kind: "task", project_id: "project-1" },
+            },
+            group_by: "none",
+            version: 2,
+          },
+        };
+      }
+      if (method === "boards.layout.set") {
+        const payload = params as any;
+        if (gate) await gate;
+        if (payload?.board) return { board: payload.board };
+        if (payload?.move) {
+          return {
+            board: {
+              ...emptyBoard(),
+              columns: { backlog: ["Card B"], in_progress: ["Card A"], review: [], done: [] },
+              cards: {
+                "Card A": { card_id: "Card A", title: "Card A", kind: "task", project_id: "project-1" },
+                "Card B": { card_id: "Card B", title: "Card B", kind: "task", project_id: "project-1" },
+              },
+              version: 3,
+            },
+          };
+        }
+      }
+      return {};
+    });
+
+    await act(async () => {
+      root.render(<BoardsView broker={broker} />);
+    });
+
+    await act(async () => {
+      setNativeValue(container.querySelector("[data-testid=board-new-card]") as HTMLInputElement, "Card C");
+    });
+    gate = new Promise<void>((resolve) => {
+      releaseAdd = resolve;
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid=board-add-card]") as HTMLButtonElement).click();
+    });
+    expect((container.querySelector("[data-testid=board-add-card]") as HTMLButtonElement).querySelector(".spinner")).not.toBeNull();
+    expect((container.querySelector("[data-testid=boards-refresh]") as HTMLButtonElement).querySelector(".spinner")).toBeNull();
+    expect((container.querySelector('button[aria-label="Move Card A to in_progress"]') as HTMLButtonElement).querySelector(".spinner")).toBeNull();
+    await act(async () => {
+      releaseAdd();
+      gate = null;
+    });
+
+    gate = new Promise<void>((resolve) => {
+      releaseGroup = resolve;
+    });
+    await act(async () => {
+      setNativeValue(container.querySelector("[data-testid=boards-group-by]") as HTMLSelectElement, "project");
+    });
+    expect(container.querySelector("[data-testid=boards-group-spinner]")).not.toBeNull();
+    await act(async () => {
+      releaseGroup();
+      gate = null;
+    });
+
+    gate = new Promise<void>((resolve) => {
+      releaseMove = resolve;
+    });
+    await act(async () => {
+      (container.querySelector('button[aria-label="Move Card A to in_progress"]') as HTMLButtonElement).click();
+    });
+    const moved = container.querySelector('[data-testid="board-card-project-1-Card A"] button') as HTMLButtonElement;
+    expect(moved.querySelector(".spinner")).not.toBeNull();
+    expect((container.querySelector('button[aria-label="Move Card B to in_progress"]') as HTMLButtonElement).querySelector(".spinner")).toBeNull();
+    await act(async () => {
+      releaseMove();
+      gate = null;
+    });
+  });
+
   it("shows a load error with retry and recovers to the broker board", async () => {
     let fail = true;
     const broker = makeMockBroker(async (method) => {

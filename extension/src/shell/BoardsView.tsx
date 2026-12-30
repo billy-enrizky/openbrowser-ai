@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Badge, Button, LoadingState } from "../components/ui";
 import type { BrokerClient } from "../lib/protocol";
@@ -20,6 +20,11 @@ interface DragState {
   fromColumn: string;
   group: string;
 }
+
+type BoardAction =
+  | { kind: "add" }
+  | { kind: "group" }
+  | { kind: "move"; cardId: string; toColumn: string };
 
 function emptyBoard(workspaceId = "default"): BoardState {
   return {
@@ -109,7 +114,8 @@ export function BoardsView({ broker }: { broker: BrokerClient }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [board, setBoard] = useState<BoardState>(() => emptyBoard());
-  const [boardBusy, setBoardBusy] = useState(false);
+  const [boardAction, setBoardAction] = useState<BoardAction | null>(null);
+  const boardActionRef = useRef<BoardAction | null>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
   const [dropColumn, setDropColumn] = useState<string | null>(null);
   const [dropGroup, setDropGroup] = useState<string | null>(null);
@@ -123,6 +129,19 @@ export function BoardsView({ broker }: { broker: BrokerClient }) {
   const [newWorktree, setNewWorktree] = useState("");
 
   const connected = broker.status === "connected";
+  const boardBusy = boardAction !== null;
+
+  const beginBoardAction = useCallback((next: BoardAction): boolean => {
+    if (boardActionRef.current) return false;
+    boardActionRef.current = next;
+    setBoardAction(next);
+    return true;
+  }, []);
+
+  const finishBoardAction = useCallback(() => {
+    boardActionRef.current = null;
+    setBoardAction(null);
+  }, []);
 
   const refresh = useCallback(async () => {
     if (!connected) {
@@ -240,15 +259,15 @@ export function BoardsView({ broker }: { broker: BrokerClient }) {
 
   const moveCard = useCallback(
     async (cardId: string, fromColumn: string, toColumn: string, inputSource: "pointer" | "keyboard", targetGroup?: string) => {
-      if (fromColumn === toColumn || boardBusy) return;
+      if (fromColumn === toColumn) return;
       if (targetGroup && targetGroup !== groupOfCard(cardId)) {
         const message = "Cards cannot move into a different group. Change the card project, worktree, or kind instead.";
         setActionError(message);
         toast.error(message);
         return;
       }
+      if (!beginBoardAction({ kind: "move", cardId, toColumn })) return;
       const previous = board;
-      setBoardBusy(true);
       setActionError(null);
       const command = {
         workspace_id: board.workspace_id,
@@ -269,10 +288,10 @@ export function BoardsView({ broker }: { broker: BrokerClient }) {
         setBoard(previous);
         await handleFailure(err, "Card move reverted");
       } finally {
-        setBoardBusy(false);
+        finishBoardAction();
       }
     },
-    [board, boardBusy, broker, connected, groupOfCard, handleFailure],
+    [beginBoardAction, board, broker, connected, finishBoardAction, groupOfCard, handleFailure],
   );
 
   useEffect(() => {
@@ -327,7 +346,6 @@ export function BoardsView({ broker }: { broker: BrokerClient }) {
       toast.error("Connect to the broker to edit the board");
       return;
     }
-    if (boardBusy) return;
     const title = newTitle.trim();
     if (!title) {
       toast.error("Enter a card title");
@@ -357,6 +375,7 @@ export function BoardsView({ broker }: { broker: BrokerClient }) {
       worktree_id: newKind === "worktree" ? newWorktree.trim() || title : null,
       thread_id: null,
     };
+    if (!beginBoardAction({ kind: "add" })) return;
     const previous = board;
     const next: BoardState = {
       ...board,
@@ -367,7 +386,6 @@ export function BoardsView({ broker }: { broker: BrokerClient }) {
     setBoard(next);
     setNewTitle("");
     setActionError(null);
-    setBoardBusy(true);
     try {
       const saved = await broker.request("boards.layout.set", { workspace_id: board.workspace_id, board: next });
       if (saved?.board) setBoard(normalizeBoard(saved.board));
@@ -376,18 +394,18 @@ export function BoardsView({ broker }: { broker: BrokerClient }) {
       setNewTitle(title);
       await handleFailure(err, "Could not add the card");
     } finally {
-      setBoardBusy(false);
+      finishBoardAction();
     }
   };
 
   const changeGroupBy = async (nextGroup: string) => {
-    if (nextGroup === board.group_by || boardBusy) return;
+    if (nextGroup === board.group_by) return;
     const previous = board;
     const next: BoardState = { ...board, group_by: nextGroup, version: board.version + 1 };
     setBoard(next);
     setActionError(null);
     if (!connected) return;
-    setBoardBusy(true);
+    if (!beginBoardAction({ kind: "group" })) return;
     try {
       const saved = await broker.request("boards.layout.set", { workspace_id: board.workspace_id, board: next });
       if (saved?.board) setBoard(normalizeBoard(saved.board));
@@ -395,7 +413,7 @@ export function BoardsView({ broker }: { broker: BrokerClient }) {
       setBoard(previous);
       await handleFailure(err, "Could not change board grouping");
     } finally {
-      setBoardBusy(false);
+      finishBoardAction();
     }
   };
 
@@ -515,7 +533,7 @@ export function BoardsView({ broker }: { broker: BrokerClient }) {
                 size="sm"
                 data-testid="board-add-card"
                 disabled={!connected || boardBusy}
-                loading={boardBusy}
+                loading={boardAction?.kind === "add"}
                 onClick={() => void addCard()}
               >
                 Add card
@@ -525,7 +543,6 @@ export function BoardsView({ broker }: { broker: BrokerClient }) {
                 size="sm"
                 data-testid="boards-refresh"
                 disabled={!connected || boardBusy}
-                loading={boardBusy}
                 onClick={() => void refresh()}
               >
                 Refresh board
@@ -567,6 +584,7 @@ export function BoardsView({ broker }: { broker: BrokerClient }) {
                   data-testid="boards-group-by"
                   aria-label="Group board cards"
                   value={board.group_by}
+                  disabled={!connected || boardBusy}
                   onChange={(event) => void changeGroupBy(event.target.value)}
                 >
                   {GROUP_BY_OPTIONS.map((option) => (
@@ -575,6 +593,9 @@ export function BoardsView({ broker }: { broker: BrokerClient }) {
                     </option>
                   ))}
                 </select>
+                {boardAction?.kind === "group" ? (
+                  <span className="spinner" role="status" aria-label="Saving board grouping" data-testid="boards-group-spinner" />
+                ) : null}
               </div>
             </div>
 
@@ -665,15 +686,18 @@ export function BoardsView({ broker }: { broker: BrokerClient }) {
                                       </span>
                                     ) : null}
                                     <span>
-                                      <button
+                                      <Button
                                         type="button"
+                                        variant="secondary"
+                                        size="sm"
+                                        className="board-move-button"
                                         aria-label={`Move ${card.title} to ${nextColumn}`}
                                         onClick={() => void moveCard(card.card_id, column, nextColumn, "keyboard", group.id)}
                                         disabled={boardBusy || nextColumn === column}
-                                        style={{ fontSize: 11, padding: "2px 6px", cursor: "pointer" }}
+                                        loading={boardAction?.kind === "move" && boardAction.cardId === card.card_id}
                                       >
                                         Move -&gt; {nextColumn}
-                                      </button>
+                                      </Button>
                                     </span>
                                   </div>
                                 ))

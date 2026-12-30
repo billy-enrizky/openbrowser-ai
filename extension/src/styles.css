@@ -1170,6 +1170,24 @@ kbd {
   border-bottom: 1px solid var(--border);
 }
 
+.thread-list-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.thread-list-refresh-spinner {
+  width: 12px;
+  height: 12px;
+  border-width: 1.5px;
+}
+
+.thread-row-action-spinner {
+  width: 12px;
+  height: 12px;
+  border-width: 1.5px;
+}
+
 .thread-list-title {
   margin: 0;
   font-size: 14px;
@@ -4590,6 +4608,22 @@ body {
 .pin-button:hover {
   background: var(--raised);
   color: var(--text);
+}
+
+.thread-row .pin-button[data-loading="true"] {
+  opacity: 1;
+}
+
+.pin-button .spinner {
+  width: 12px;
+  height: 12px;
+  border-width: 1.5px;
+}
+
+.board-move-button {
+  min-height: 22px;
+  padding: 2px 6px;
+  font-size: 11px;
 }
 
 .thread-list .show-more {

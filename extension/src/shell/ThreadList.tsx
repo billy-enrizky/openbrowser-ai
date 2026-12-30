@@ -8,6 +8,11 @@ import { Button, Input, ShowMore } from "../components/ui";
 import { ExternalLink } from "../components/ExternalLink";
 import { clampThreadSidebarWidth, THREAD_SIDEBAR_MAX, THREAD_SIDEBAR_MIN } from "../state/store";
 
+export interface ThreadRowAction {
+  kind: "pin" | "attach";
+  threadId: string;
+}
+
 interface ProjectThreadGroup {
   id: string;
   label: string;
@@ -65,6 +70,7 @@ export function ThreadList({
   onRetry,
   capabilities = null,
   workerCounts = null,
+  busyAction = null,
 }: {
   broker?: BrokerClient;
   threads: Thread[];
@@ -84,6 +90,7 @@ export function ThreadList({
   onRetry?: () => void;
   capabilities?: Capabilities | null;
   workerCounts?: Map<string, number> | null;
+  busyAction?: ThreadRowAction | null;
 }) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [limits, setLimits] = useState<Record<string, number>>({});
@@ -175,7 +182,7 @@ export function ThreadList({
       className="thread-list"
       aria-label="Threads"
       aria-hidden={hidden || undefined}
-      aria-busy={loading || undefined}
+      aria-busy={loading || Boolean(busyAction) || undefined}
       hidden={hidden}
       data-testid="thread-list"
       data-loading={loading ? "true" : "false"}
@@ -190,10 +197,15 @@ export function ThreadList({
             onChange={(event) => onSearch(event.target.value)}
           />
         </div>
-        <Button id="nt" variant="ghost" size="sm" onClick={onCreate}>
-          <Plus size={14} aria-hidden="true" />
-          New thread
-        </Button>
+        <div className="thread-list-header-actions">
+          {loading && visible.length > 0 && !error ? (
+            <span className="spinner thread-list-refresh-spinner" role="status" aria-label="Refreshing threads" data-testid="thread-list-refresh-spinner" />
+          ) : null}
+          <Button id="nt" variant="ghost" size="sm" onClick={onCreate}>
+            <Plus size={14} aria-hidden="true" />
+            New thread
+          </Button>
+        </div>
       </div>
 
       {error ? (
@@ -271,6 +283,9 @@ export function ThreadList({
                       const needsApproval = approvalThreadIds.has(thread.thread_id);
                       const labels = capabilityLabels(thread, capabilities);
                       const queueCount = thread.pending_queue_count ?? 0;
+                      const rowBusy = busyAction?.threadId === thread.thread_id ? busyAction.kind : null;
+                      const pinning = rowBusy === "pin";
+                      const attaching = rowBusy === "attach";
                       return (
                         <div
                           key={thread.thread_id}
@@ -281,6 +296,8 @@ export function ThreadList({
                           data-thread-id={thread.thread_id}
                           data-queue-count={queueCount}
                           data-draft={thread.draft ? "true" : "false"}
+                          data-busy={rowBusy ?? undefined}
+                          aria-busy={rowBusy ? "true" : undefined}
                           aria-current={activeThreadId === thread.thread_id ? "true" : undefined}
                           tabIndex={0}
                           onClick={() => onSelect(thread.thread_id)}
@@ -305,6 +322,7 @@ export function ThreadList({
                           onDragOver={(event) => event.preventDefault()}
                           onDrop={(event) => {
                             event.preventDefault();
+                            if (busyAction) return;
                             const file = event.dataTransfer.files[0];
                             if (file) onDropFile(thread.thread_id, file);
                           }}
@@ -312,6 +330,14 @@ export function ThreadList({
                           <div className="thread-row-main">
                             <div className="thread-row-title">
                               {needsApproval ? <CircleAlert className="thread-row-alert" size={13} aria-label="Approval needed" /> : null}
+                              {attaching ? (
+                                <span
+                                  className="spinner thread-row-action-spinner"
+                                  role="status"
+                                  aria-label="Attaching file"
+                                  data-testid={`thread-attach-spinner-${thread.thread_id}`}
+                                />
+                              ) : null}
                               <p className="thread-title">{thread.title}</p>
                             </div>
                             {thread.archived || thread.status === "archived" ? (
@@ -378,11 +404,16 @@ export function ThreadList({
                               <span className="status-dot" aria-hidden="true" />
                             </span>
                             <button
+                              type="button"
                               className="pin-button"
-                              aria-label={thread.pinned ? "Unpin thread" : "Pin thread"}
+                              data-testid={`thread-pin-${thread.thread_id}`}
+                              data-loading={pinning ? "true" : "false"}
+                              aria-busy={pinning || undefined}
+                              aria-label={pinning ? "Updating thread pin" : thread.pinned ? "Unpin thread" : "Pin thread"}
+                              disabled={busyAction !== null}
                               onClick={(event) => { event.stopPropagation(); onTogglePin(thread); }}
                             >
-                              <Pin size={13} fill={thread.pinned ? "currentColor" : "none"} />
+                              {pinning ? <span className="spinner" aria-hidden="true" /> : <Pin size={13} fill={thread.pinned ? "currentColor" : "none"} />}
                             </button>
                           </div>
                         </div>
