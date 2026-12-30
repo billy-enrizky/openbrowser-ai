@@ -357,3 +357,37 @@ print("@@RESULT " + json.dumps({"rc": rc, "tracked": tracked}))
     payload = json.loads(result.stdout.splitlines()[-1][len("@@RESULT ") :])
     assert payload["rc"] == 1
     assert payload["tracked"] == {name: False for name in payload["tracked"]}
+
+
+@pytest.mark.parametrize("args", [["daemon", "stop"], ["daemon", "reset"], ["daemon", "reset", "--prewarm"]])
+def test_daemon_control_fast_path_skips_json_re_enum_on_missing_socket(args, tmp_path):
+    source = f"""
+import sys
+sys.argv = ["openbrowser-ai", *{args!r}]
+from openbrowser.cli_entry import cli
+rc = 0
+try:
+    cli()
+except SystemExit as exc:
+    rc = exc.code
+print("@@RESULT", rc, "json" in sys.modules, "re" in sys.modules, "enum" in sys.modules)
+"""
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(ROOT / "src"),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "OPENBROWSER_SETUP_LOGGING": "false",
+        "OPENBROWSER_SOCKET": str(tmp_path / "missing.sock"),
+        "HOME": str(tmp_path),
+    }
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", source],
+        check=False,
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[-1].split() == ["@@RESULT", "1", "False", "False", "False"]

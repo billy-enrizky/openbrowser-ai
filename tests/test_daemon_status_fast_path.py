@@ -275,6 +275,88 @@ print("@@RESULT " + json.dumps({"rc": rc, "tracked": tracked}))
     assert payload["tracked"] == {name: False for name in payload["tracked"]}
 
 
+def test_daemon_status_request_constant_matches_json_wire_format():
+    from openbrowser import cli_entry
+
+    expected = json.dumps({"id": 1, "action": "status"}).encode() + b"\n"
+    assert expected == cli_entry._DAEMON_STATUS_REQUEST
+
+
+def test_daemon_status_fast_path_skips_json_re_enum_on_missing_socket(tmp_path):
+    source = """
+import sys
+sys.argv = ["openbrowser-ai", "daemon", "status"]
+from openbrowser.cli_entry import cli
+rc = 0
+try:
+    cli()
+except SystemExit as exc:
+    rc = exc.code
+print("@@RESULT", rc, "json" in sys.modules, "re" in sys.modules, "enum" in sys.modules)
+"""
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(ROOT / "src"),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "OPENBROWSER_SETUP_LOGGING": "false",
+        "OPENBROWSER_SOCKET": str(tmp_path / "missing.sock"),
+        "HOME": str(tmp_path),
+    }
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", source],
+        check=False,
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[-1].split() == ["@@RESULT", "1", "False", "False", "False"]
+
+
+def test_daemon_status_helpers_skip_json_on_missing_socket(tmp_path):
+    source = """
+import os, sys
+os.environ["OPENBROWSER_SOCKET"] = sys.argv[1]
+from openbrowser.cli_entry import _daemon_status_probe, _daemon_status_result
+result = _daemon_status_result()
+probe = _daemon_status_probe()
+print(
+    "@@RESULT",
+    result.error_code,
+    probe is None,
+    "json" in sys.modules,
+    "re" in sys.modules,
+    "enum" in sys.modules,
+)
+"""
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", source, str(tmp_path / "missing.sock")],
+        check=False,
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PYTHONPATH": str(ROOT / "src"),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "OPENBROWSER_SETUP_LOGGING": "false",
+            "HOME": str(tmp_path),
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[-1].split() == [
+        "@@RESULT",
+        "daemon_not_running",
+        "True",
+        "False",
+        "False",
+        "False",
+    ]
+
+
 @pytest.mark.parametrize(
     "environment",
     [
