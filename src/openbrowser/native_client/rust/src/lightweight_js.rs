@@ -319,10 +319,8 @@ mod tests {
 
     #[test]
     fn extracts_block_text_for_rendered_headlines() {
-        let base = fixture(vec![(
-            "/page",
-            "<!doctype html><html><body><h1>Asset</h1><div id=\"headlines\"></div><script>const root = document.getElementById('headlines'); root.innerHTML = Array.from({length: 3}, (_, i) => `<h2>Headline ${i + 1}</h2>`).join(''); root.dataset.count = '3';</script></body></html>",
-        )]);
+        const PAGE: &str = "<!doctype html><html><body><h1>Asset</h1><div id=\"headlines\"></div><script>const root = document.getElementById('headlines'); root.innerHTML = Array.from({length: 3}, (_, i) => `<h2>Headline ${i + 1}</h2>`).join(''); root.dataset.count = '3';</script></body></html>";
+        let base = fixture(vec![("/page", PAGE)]);
         let result = scrape(
             &format!("{base}/page"),
             "text",
@@ -336,6 +334,16 @@ mod tests {
             content.contains("Headline 1\nHeadline 2\nHeadline 3"),
             "{content:?}"
         );
+        let leaf_base = fixture(vec![("/page", PAGE)]);
+        let leaf = scrape(
+            &format!("{leaf_base}/page"),
+            "text",
+            Some("h1"),
+            "#headlines[data-count=\"3\"]",
+            2_000,
+        )
+        .expect("leaf block scrape");
+        assert_eq!(leaf["content"], "Asset\n");
     }
 
     #[test]
