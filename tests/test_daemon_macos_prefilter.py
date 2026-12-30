@@ -52,6 +52,27 @@ def _install_sysctl(monkeypatch, sysctl):
     return fake
 
 
+def _install_fake_ctypes_module(monkeypatch, *, dlopen, dlsym, call):
+    runtime = daemon_scan._darwin_runtime()
+    assert runtime is not None
+    real_ctypes, c_int, c_size_t, c_char = runtime
+
+    class FakeCtypes:
+        def __init__(self):
+            self.call_cdeclfunction = call
+
+        def dlopen(self, path, mode):
+            return dlopen(path, mode)
+
+        def dlsym(self, handle, name):
+            return dlsym(handle, name)
+
+        def __getattr__(self, name):
+            return getattr(real_ctypes, name)
+
+    monkeypatch.setattr(daemon_scan, "_darwin_runtime", lambda: (FakeCtypes(), c_int, c_size_t, c_char))
+
+
 def _oldlen(oldlenp) -> ctypes.c_size_t:
     return ctypes.cast(oldlenp, ctypes.POINTER(ctypes.c_size_t)).contents
 
@@ -423,7 +444,8 @@ def test_macos_daemon_candidates_returns_empty_for_empty_python_pid_list(monkeyp
 
 def test_macos_daemon_candidates_loads_libsystem_once_for_two_scans(monkeypatch):
     table = _kinfo_table((10, b"python3\0"), (11, b"node\0"))
-    cdll_paths: list[str] = []
+    dlopen_paths: list[str] = []
+    dlsym_names: list[str] = []
     table_fetches = 0
     procargs_calls = 0
 
@@ -443,17 +465,18 @@ def test_macos_daemon_candidates_loads_libsystem_once_for_two_scans(monkeypatch)
             return 0
 
     fake = FakeLibsystem()
-
-    def fake_cdll(path):
-        cdll_paths.append(path)
-        return fake
-
+    _install_fake_ctypes_module(
+        monkeypatch,
+        dlopen=lambda path, mode: dlopen_paths.append(path) or object(),
+        dlsym=lambda handle, name: dlsym_names.append(name) or 11,
+        call=lambda address, args: fake.sysctl(*args),
+    )
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(daemon_scan, "_DARWIN_LIBSYSTEM", None)
-    monkeypatch.setattr(ctypes, "CDLL", fake_cdll)
     assert daemon_scan.macos_daemon_candidates() == []
     assert daemon_scan.macos_daemon_candidates() == []
-    assert cdll_paths == [daemon_scan.DARWIN_LIBSYSTEM_PATH]
+    assert dlopen_paths == [daemon_scan.DARWIN_LIBSYSTEM_PATH]
+    assert dlsym_names == ["sysctl"]
     assert table_fetches == 2
     assert procargs_calls == 2
 
@@ -486,28 +509,30 @@ def test_daemon_processes_skips_macos_prefilter_after_linux_answer(monkeypatch):
 
 def test_darwin_libsystem_handle_is_cached(monkeypatch):
     calls: list[str] = []
-    fake = object()
-
-    def fake_cdll(path):
-        calls.append(path)
-        return fake
-
+    _install_fake_ctypes_module(
+        monkeypatch,
+        dlopen=lambda path, mode: calls.append(path) or object(),
+        dlsym=lambda handle, name: 5,
+        call=lambda address, args: 0,
+    )
     monkeypatch.setattr(daemon_scan, "_DARWIN_LIBSYSTEM", None)
-    monkeypatch.setattr(ctypes, "CDLL", fake_cdll)
-    assert daemon_scan._darwin_libsystem() is fake
-    assert daemon_scan._darwin_libsystem() is fake
+    first = daemon_scan._darwin_libsystem()
+    assert first is not None
+    assert daemon_scan._darwin_libsystem() is first
     assert calls == [daemon_scan.DARWIN_LIBSYSTEM_PATH]
 
 
 def test_darwin_libsystem_failure_is_not_cached(monkeypatch):
     calls: list[str] = []
 
-    def failing_cdll(path):
+    def failing_dlopen(path, mode):
         calls.append(path)
         raise OSError("libsystem missing")
 
+    _install_fake_ctypes_module(
+        monkeypatch, dlopen=failing_dlopen, dlsym=lambda handle, name: 5, call=lambda address, args: 0
+    )
     monkeypatch.setattr(daemon_scan, "_DARWIN_LIBSYSTEM", None)
-    monkeypatch.setattr(ctypes, "CDLL", failing_cdll)
     assert daemon_scan._darwin_libsystem() is None
     assert daemon_scan._darwin_libsystem() is None
     assert len(calls) == 2
@@ -517,3 +542,73 @@ def test_darwin_libsystem_failure_is_not_cached(monkeypatch):
 def test_macos_proc_cmdline_returns_empty_without_libsystem(monkeypatch):
     monkeypatch.setattr(daemon_scan, "_darwin_libsystem", lambda: None)
     assert daemon_scan._macos_proc_cmdline(10) == []
+
+
+def test_darwin_runtime_size_type_matches_ctypes_size_t():
+    runtime = daemon_scan._darwin_runtime()
+    assert runtime is not None
+    _, c_int, c_size_t, c_char = runtime
+    assert ctypes.sizeof(c_int) == ctypes.sizeof(ctypes.c_int)
+    assert ctypes.sizeof(c_size_t) == ctypes.sizeof(ctypes.c_size_t)
+    assert ctypes.sizeof(c_char) == 1
+
+
+def test_darwin_runtime_imports_only_the_ctypes_extension():
+    import subprocess
+
+    code = """
+import json, sys
+from openbrowser import daemon_scan
+before = set(sys.modules)
+runtime = daemon_scan._darwin_runtime()
+new = sorted(m for m in set(sys.modules) - before if "." not in m)
+print(json.dumps({"ok": runtime is not None, "new": new}))
+"""
+    proc = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    payload = __import__("json").loads(proc.stdout.strip().splitlines()[-1])
+    assert payload["ok"] is True
+    assert payload["new"] == ["_ctypes"]
+
+
+def test_darwin_runtime_returns_none_without_ctypes_extension(monkeypatch):
+    monkeypatch.setitem(sys.modules, "_ctypes", None)
+    monkeypatch.setattr(daemon_scan, "_DARWIN_RUNTIME", None)
+    assert daemon_scan._darwin_runtime() is None
+    monkeypatch.setattr(daemon_scan, "_DARWIN_LIBSYSTEM", None)
+    assert daemon_scan._darwin_libsystem() is None
+
+
+def test_darwin_libsystem_symbol_failure_is_not_cached(monkeypatch):
+    calls: list[str] = []
+
+    def failing_dlsym(handle, name):
+        calls.append(name)
+        raise AttributeError(name)
+
+    _install_fake_ctypes_module(
+        monkeypatch, dlopen=lambda path, mode: object(), dlsym=failing_dlsym, call=lambda address, args: 0
+    )
+    monkeypatch.setattr(daemon_scan, "_DARWIN_LIBSYSTEM", None)
+    assert daemon_scan._darwin_libsystem() is None
+    assert daemon_scan._darwin_libsystem() is None
+    assert calls == ["sysctl", "sysctl"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS KERN_PROC_ALL scan")
+def test_macos_python_pids_does_not_import_ctypes_package():
+    import subprocess
+
+    code = """
+import os, sys
+from openbrowser import daemon_scan
+pids = daemon_scan._macos_python_pids()
+print("PIDS", pids)
+print("SELF", os.getpid())
+print("FLAGS", "ctypes" in sys.modules, "types" in sys.modules, "struct" in sys.modules, "_ctypes" in sys.modules)
+"""
+    proc = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    lines = dict(line.split(" ", 1) for line in proc.stdout.strip().splitlines())
+    assert lines["FLAGS"] == "False False False True"
+    assert lines["SELF"] in lines["PIDS"]
