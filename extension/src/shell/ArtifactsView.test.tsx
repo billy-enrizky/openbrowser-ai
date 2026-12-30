@@ -343,4 +343,168 @@ describe("ArtifactsView", () => {
     );
     expect(container.querySelector("[data-testid=artifacts-empty]")).not.toBeNull();
   });
+  it("keeps ingest single-flight, locks conflicting controls, and clears busy after it settles", async () => {
+    let resolveIngest!: (value: unknown) => void;
+    const ingestPromise = new Promise((resolve) => {
+      resolveIngest = resolve;
+    });
+    const existing = {
+      artifact_id: "art-existing",
+      name: "existing.txt",
+      mime_type: "text/plain",
+      source_kind: "manual",
+      source_id: "seed",
+      sha256: "1".repeat(64),
+      bytes: 4,
+      state: "verified",
+      created_at_ms: 1,
+    };
+    const broker = makeMockBroker(async (method) => {
+      if (method === "artifacts.list") return { artifacts: [existing] };
+      if (method === "artifacts.ingest") return ingestPromise;
+      throw new Error(`unexpected ${method}`);
+    });
+
+    await act(async () => {
+      root.render(<ArtifactsView broker={broker} />);
+    });
+    await settle();
+
+    await act(async () => {
+      setNativeValue(container.querySelector("[data-testid=artifact-content]") as HTMLTextAreaElement, "single flight body");
+    });
+    const ingestButton = container.querySelector("[data-testid=artifact-view-ingest]") as HTMLButtonElement;
+    await act(async () => {
+      ingestButton.click();
+      ingestButton.click();
+    });
+
+    const pendingIngest = container.querySelector("[data-testid=artifact-view-ingest]") as HTMLButtonElement;
+    const pendingView = container.querySelector("[data-testid=artifacts-view]") as HTMLDivElement;
+    const pendingPreview = container.querySelector("[data-testid=artifact-open-art-existing]") as HTMLButtonElement;
+    const pendingDownload = container.querySelector("[data-testid=artifact-download-art-existing]") as HTMLButtonElement;
+    const pendingEdit = container.querySelector("[data-testid=artifact-edit-art-existing]") as HTMLButtonElement;
+    expect(broker.request.mock.calls.filter(([method]) => method === "artifacts.ingest")).toHaveLength(1);
+    expect(pendingIngest.disabled).toBe(true);
+    expect(pendingIngest.getAttribute("aria-busy")).toBe("true");
+    expect(pendingIngest.querySelector(".spinner")).not.toBeNull();
+    expect(pendingView.getAttribute("aria-busy")).toBe("true");
+    expect((container.querySelector("[data-testid=artifact-name]") as HTMLInputElement).disabled).toBe(true);
+    expect((container.querySelector("[data-testid=artifact-mime]") as HTMLInputElement).disabled).toBe(true);
+    expect((container.querySelector("[data-testid=artifact-source-kind]") as HTMLInputElement).disabled).toBe(true);
+    expect((container.querySelector("[data-testid=artifact-source-id]") as HTMLInputElement).disabled).toBe(true);
+    expect((container.querySelector("[data-testid=artifact-content]") as HTMLTextAreaElement).disabled).toBe(true);
+    expect(pendingPreview.disabled).toBe(true);
+    expect(pendingPreview.querySelector(".spinner")).toBeNull();
+    expect(pendingDownload.disabled).toBe(true);
+    expect(pendingDownload.querySelector(".spinner")).toBeNull();
+    expect(pendingEdit.disabled).toBe(true);
+
+    await act(async () => {
+      resolveIngest({
+        artifact: {
+          artifact_id: "art-created",
+          name: "artifact.txt",
+          mime_type: "text/plain",
+          source_kind: "manual",
+          source_id: "artifacts-view",
+          sha256: "2".repeat(64),
+          bytes: 17,
+          state: "verified",
+          created_at_ms: 2,
+        },
+      });
+      await ingestPromise;
+    });
+    await settle();
+
+    const settledIngest = container.querySelector("[data-testid=artifact-view-ingest]") as HTMLButtonElement;
+    expect(settledIngest.disabled).toBe(false);
+    expect(settledIngest.hasAttribute("aria-busy")).toBe(false);
+    expect(settledIngest.querySelector(".spinner")).toBeNull();
+    expect((container.querySelector("[data-testid=artifacts-view]") as HTMLDivElement).hasAttribute("aria-busy")).toBe(false);
+    expect((container.querySelector("[data-testid=artifact-name]") as HTMLInputElement).disabled).toBe(false);
+    expect((container.querySelector("[data-testid=artifact-content]") as HTMLTextAreaElement).disabled).toBe(false);
+    expect((container.querySelector("[data-testid=artifact-open-art-existing]") as HTMLButtonElement).disabled).toBe(false);
+    expect(container.querySelector("[data-testid=artifact-row-art-created]")).not.toBeNull();
+  });
+
+  it("targets the provenance save spinner and clears the busy lock after the update settles", async () => {
+    let resolveUpdate!: (value: unknown) => void;
+    const updatePromise = new Promise((resolve) => {
+      resolveUpdate = resolve;
+    });
+    const first = {
+      artifact_id: "art-one",
+      name: "one.txt",
+      mime_type: "text/plain",
+      source_kind: "run",
+      source_id: "run-1",
+      sha256: "3".repeat(64),
+      bytes: 3,
+      state: "verified",
+      created_at_ms: 3,
+    };
+    const second = {
+      artifact_id: "art-two",
+      name: "two.txt",
+      mime_type: "text/plain",
+      source_kind: "manual",
+      source_id: "seed",
+      sha256: "4".repeat(64),
+      bytes: 3,
+      state: "verified",
+      created_at_ms: 4,
+    };
+    const broker = makeMockBroker(async (method) => {
+      if (method === "artifacts.list") return { artifacts: [first, second] };
+      if (method === "artifacts.provenance.update") return updatePromise;
+      throw new Error(`unexpected ${method}`);
+    });
+
+    await act(async () => {
+      root.render(<ArtifactsView broker={broker} />);
+    });
+    await settle();
+    await act(async () => {
+      (container.querySelector("[data-testid=artifact-edit-art-one]") as HTMLButtonElement).click();
+    });
+    await settle(5);
+    await act(async () => {
+      setNativeValue(container.querySelector("[aria-label='Edit artifact name']") as HTMLInputElement, "one-renamed.txt");
+    });
+
+    const saveButton = container.querySelector("[data-testid=artifact-provenance-save-art-one]") as HTMLButtonElement;
+    await act(async () => {
+      saveButton.click();
+      saveButton.click();
+    });
+
+    const pendingSave = container.querySelector("[data-testid=artifact-provenance-save-art-one]") as HTMLButtonElement;
+    const pendingRow = container.querySelector("[data-testid=artifact-row-art-one]") as HTMLElement;
+    const otherPreview = container.querySelector("[data-testid=artifact-open-art-two]") as HTMLButtonElement;
+    expect(broker.request.mock.calls.filter(([method]) => method === "artifacts.provenance.update")).toHaveLength(1);
+    expect(pendingSave.disabled).toBe(true);
+    expect(pendingSave.getAttribute("aria-busy")).toBe("true");
+    expect(pendingSave.querySelector(".spinner")).not.toBeNull();
+    expect((container.querySelector("[data-testid=artifacts-view]") as HTMLDivElement).getAttribute("aria-busy")).toBe("true");
+    expect((container.querySelector("[aria-label='Edit artifact name']") as HTMLInputElement).disabled).toBe(true);
+    expect((container.querySelector("[aria-label='Edit artifact source id']") as HTMLInputElement).disabled).toBe(true);
+    expect(
+      Array.from(pendingRow.querySelectorAll("button")).filter((button) => button.textContent?.includes("Cancel"))[0]?.disabled,
+    ).toBe(true);
+    expect(otherPreview.disabled).toBe(true);
+    expect(otherPreview.querySelector(".spinner")).toBeNull();
+
+    await act(async () => {
+      resolveUpdate({ artifact: { ...first, name: "one-renamed.txt" } });
+      await updatePromise;
+    });
+    await settle();
+
+    expect(container.querySelector("[data-testid=artifact-provenance-save-art-one]")).toBeNull();
+    expect(container.querySelector("[data-testid=artifact-row-art-one]")?.textContent).toContain("one-renamed.txt");
+    expect((container.querySelector("[data-testid=artifacts-view]") as HTMLDivElement).hasAttribute("aria-busy")).toBe(false);
+    expect((container.querySelector("[data-testid=artifact-open-art-two]") as HTMLButtonElement).disabled).toBe(false);
+  });
 });
