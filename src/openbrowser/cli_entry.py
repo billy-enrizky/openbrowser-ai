@@ -311,16 +311,21 @@ def _daemon_status_probe() -> _DaemonStatusReply | None:
     """
     import json
     import os
+
+    if os.name == "nt":
+        address: str | tuple[str, int] = ("127.0.0.1", _DAEMON_WINDOWS_PORT)
+    else:
+        address = _daemon_socket_path()
+        if not os.path.exists(address):
+            return None
     import socket
 
     sock = None
     raw = b""
     try:
         if os.name == "nt":
-            address: str | tuple[str, int] = ("127.0.0.1", _DAEMON_WINDOWS_PORT)
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         else:
-            address = _daemon_socket_path()
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.settimeout(_DAEMON_CONNECT_TIMEOUT)
         sock.connect(address)
@@ -411,6 +416,7 @@ _DAEMON_STATUS_TIMEOUT = 5.0
 _DAEMON_RESET_TIMEOUT = 140.0
 _DAEMON_WINDOWS_PORT = 19222
 _DAEMON_UNIX_SOCKET_LIMIT = 100
+_DAEMON_RESULT_DOTENV_KEYS = ("OPENBROWSER_SOCKET", "HOME", "TMPDIR", "TEMP", "TMP")
 
 
 def _daemon_socket_path() -> str:
@@ -563,15 +569,20 @@ def _daemon_status_result() -> _DaemonStatusResult:
     """Query daemon status over a fresh socket, matching DaemonClient.status()."""
     import json
     import os
+
+    if os.name == "nt":
+        address: str | tuple[str, int] = ("127.0.0.1", _DAEMON_WINDOWS_PORT)
+    else:
+        address = _daemon_socket_path()
+        if not os.path.exists(address):
+            return _DaemonStatusResult(False, "", "Daemon not running", "daemon_not_running")
     import socket
 
     sock = None
     try:
         if os.name == "nt":
-            address: str | tuple[str, int] = ("127.0.0.1", _DAEMON_WINDOWS_PORT)
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         else:
-            address = _daemon_socket_path()
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.settimeout(_DAEMON_CONNECT_TIMEOUT)
         sock.connect(address)
@@ -652,7 +663,7 @@ def _daemon_doctor_fast_path(argv: list[str]) -> bool:
     if os.name == "nt":
         return False
 
-    _load_dotenv_if_present()
+    _load_dotenv_if_present(_DAEMON_RESULT_DOTENV_KEYS)
     import json
 
     status = _daemon_status_result()
@@ -718,7 +729,7 @@ def _daemon_list_fast_path(argv: list[str]) -> bool:
     if os.name == "nt":
         return False
 
-    _load_dotenv_if_present()
+    _load_dotenv_if_present(_DAEMON_RESULT_DOTENV_KEYS)
     import json
 
     original_socket = os.environ.get("OPENBROWSER_SOCKET")
@@ -1029,11 +1040,23 @@ def _find_dotenv_path() -> str | None:
         directory = parent
 
 
-def _load_dotenv_if_present() -> None:
-    """Load a local .env without importing dotenv when no file exists."""
+def _load_dotenv_if_present(keys: tuple[str, ...] | None = None) -> None:
+    """Load a local .env without importing dotenv when no file exists.
+
+    When ``keys`` is given, dotenv loads only if the file names one of them;
+    any other variable cannot change the command's output.
+    """
     path = _find_dotenv_path()
     if path is None:
         return
+    if keys is not None:
+        try:
+            with open(path, "rb") as handle:
+                data = handle.read()
+        except OSError:
+            return
+        if not any(key.encode("utf-8") in data for key in keys):
+            return
     try:
         from dotenv import load_dotenv
 

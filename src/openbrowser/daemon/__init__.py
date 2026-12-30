@@ -1,9 +1,7 @@
 # src/openbrowser/daemon/__init__.py
 """Shared constants for daemon server and client."""
 
-import hashlib
 import os
-import tempfile
 from pathlib import Path
 
 DAEMON_DIR = Path.home() / '.openbrowser'
@@ -32,6 +30,8 @@ def _socket_path_fits(path: Path) -> bool:
 
 
 def _fallback_roots() -> list[Path]:
+    import tempfile
+
     roots: list[Path] = []
     for base in (Path(tempfile.gettempdir()), Path('/tmp')):
         candidate = base / f'openbrowser-{_uid()}'
@@ -53,6 +53,8 @@ def get_socket_path() -> Path:
         return Path(override).expanduser()
     if _socket_path_fits(SOCKET_PATH):
         return SOCKET_PATH
+    import hashlib
+
     digest = hashlib.sha256(str(SOCKET_PATH).encode('utf-8')).hexdigest()[:12]
     candidates = [root / f'{digest}.sock' for root in _fallback_roots()]
     for candidate in candidates:

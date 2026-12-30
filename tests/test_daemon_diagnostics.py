@@ -12,6 +12,35 @@ import pytest
 from openbrowser.daemon import diagnostics
 
 
+@pytest.fixture(autouse=True)
+def _neutralize_linux_proc_prefilter(monkeypatch):
+	"""Mocked psutil tests run the same on Linux and macOS."""
+	monkeypatch.setattr(diagnostics, '_linux_daemon_candidates', lambda *args, **kwargs: None)
+
+
+def test_daemon_scan_uses_linux_prefilter_without_touching_psutil(monkeypatch):
+	monkeypatch.setattr(diagnostics, '_linux_daemon_candidates', lambda *args, **kwargs: [])
+	with patch.object(diagnostics.psutil, 'Process', side_effect=AssertionError('psutil must not run')):
+		assert diagnostics.daemon_processes() == []
+
+
+def test_daemon_scan_runs_psutil_when_linux_prefilter_finds_candidates(tmp_path, monkeypatch):
+	monkeypatch.setattr(diagnostics, '_linux_daemon_candidates', lambda *args, **kwargs: [123])
+	current = MagicMock(username=MagicMock(return_value='me'))
+	daemon = MagicMock(pid=123)
+	daemon.cmdline.return_value = ['python', '-m', diagnostics.DAEMON_MODULE]
+	daemon.username.return_value = 'me'
+	daemon.create_time.return_value = 100.0
+	daemon.environ.return_value = {'OPENBROWSER_SOCKET': str(tmp_path / 'daemon.sock')}
+	with (
+		patch.object(diagnostics.psutil, 'Process', return_value=current),
+		patch.object(diagnostics.psutil, 'process_iter', return_value=[daemon]) as iterate,
+	):
+		rows = diagnostics.daemon_processes()
+	assert [row['pid'] for row in rows] == [123]
+	iterate.assert_called_once_with(['pid'])
+
+
 def test_daemon_scan_defers_metadata_until_candidate_matches(tmp_path):
 	current = MagicMock(username=MagicMock(return_value='me'))
 	ordinary = MagicMock(pid=201)
