@@ -75,6 +75,20 @@ function formatAbsoluteTick(value) {
   return rounded.toString();
 }
 
+function thinRatioTicks(ticks, maximumTicks = 6) {
+  if (ticks.length <= maximumTicks) return ticks;
+  const first = ticks[0];
+  const last = ticks[ticks.length - 1];
+  const minimumGap = Math.log(last / first) / (maximumTicks - 1);
+  const kept = [first];
+  for (const tick of ticks.slice(1, -1)) {
+    if (Math.log(tick / kept[kept.length - 1]) >= minimumGap) kept.push(tick);
+  }
+  if (kept.length > 1 && Math.log(last / kept[kept.length - 1]) < minimumGap) kept.pop();
+  kept.push(last);
+  return kept;
+}
+
 function axisTicks(best, worst) {
   const scale = axisScale(best, worst);
   if (scale.kind === "flat") return [];
@@ -87,7 +101,7 @@ function axisTicks(best, worst) {
   const candidates = [1, 2, 3, 5, 10, 20, 30, 50, 100, 300, 1000, 3000, 10000];
   const ticks = candidates.filter((tick) => tick <= scale.maximum * 1.05);
   if (ticks.length === 1 && scale.maximum > 1.5) ticks.push(scale.maximum);
-  return ticks.map((tick) => ({ value: scale.base * tick, label: `${formatTick(tick)}x` }));
+  return thinRatioTicks(ticks).map((tick) => ({ value: scale.base * tick, label: `${formatTick(tick)}x` }));
 }
 
 export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
@@ -316,7 +330,7 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
 
       {lane.note ? <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">{lane.note}</p> : null}
       <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">
-        Per-task p50 and p95 values are computed from the scored samples. The summary chips use a geometric mean across task medians, or an arithmetic mean when a metric includes a zero task median. Bar length uses a logarithmic scale from the task best, with a linear scale from zero when the task best is zero. The multiplier column shows the multiple of the task best, or the absolute difference from the best in the metric unit when the task best is zero. Source values are exact; displayed values are rounded.
+        Per-task p50 and p95 values are computed from the scored samples. The summary chips use a geometric mean across task medians, or an arithmetic mean when a metric includes a zero task median. Bar length uses a logarithmic scale from the task best, with a linear scale from zero when the task best is zero. The multiplier column shows the multiple of the task best, or the absolute difference from the best in the metric unit when the task best is zero. Axis ticks thin to at most six labels so they never overlap. Source values are exact; displayed values are rounded.
       </p>
     </div>
   );
