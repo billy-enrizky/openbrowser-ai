@@ -17,7 +17,7 @@ function Unavailable({ setup, onDownloadAgain }: { setup: UseSetupResult; onDown
   const [retrying, setRetrying] = useState(false);
   return (
     <div className="setup-error" role="alert" data-testid="setup-unavailable">
-      <p>{SETUP_UNAVAILABLE}</p>
+      <p>{setup.error || SETUP_UNAVAILABLE}</p>
       <div className="setup-row">
         <Button
           variant="secondary"
@@ -67,7 +67,7 @@ function InstallCommand({ setup, platform }: { setup: UseSetupResult; platform: 
   const [copied, setCopied] = useState(false);
   const [copying, setCopying] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
-  const unavailable = setup.error === SETUP_UNAVAILABLE;
+  const unavailable = setup.error !== null;
   const command = installShCommand();
   const copy = async () => {
     if (copying) return;
@@ -146,7 +146,7 @@ function InstallDownload({ setup }: { setup: UseSetupResult }) {
   const [error, setError] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
   const mountedRef = useRef(true);
-  const unavailable = setup.error === SETUP_UNAVAILABLE;
+  const unavailable = setup.error !== null;
 
   useEffect(() => {
     mountedRef.current = true;

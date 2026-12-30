@@ -228,6 +228,38 @@ def check_installer(installer: Path, work: Path) -> list[dict]:
             "stderr": err[-400:],
         }
     )
+
+    # A profile extension plus an explicit --extension-id must both stay allowed in the one
+    # manifest file. Regressing to one file per id drops the first origin and Chrome then
+    # answers "forbidden" to the loaded extension.
+    both = work / "home-both-extensions"
+    both.mkdir(parents=True, exist_ok=True)
+    seed_extension(both, EXTENSION_ID)
+    code, out, err = run_installer(installer, ["--home", str(both), "--extension-id", OTHER_ID])
+    try:
+        report = json.loads(out)
+    except json.JSONDecodeError:
+        report = None
+    ok = (
+        code == 0
+        and isinstance(report, dict)
+        and report.get("extension_ids") == [OTHER_ID, EXTENSION_ID]
+        and len(report.get("manifests", [])) >= 1
+    )
+    if ok:
+        manifest = json.loads(Path(report["manifests"][0]).read_text())
+        ok = manifest.get("allowed_origins") == [
+            f"chrome-extension://{OTHER_ID}/",
+            f"chrome-extension://{EXTENSION_ID}/",
+        ]
+    results.append(
+        {
+            "name": "installer_keeps_profile_and_flag_extension_ids_in_one_manifest",
+            "ok": bool(ok),
+            "exit": code,
+            "stderr": err[-400:],
+        }
+    )
     return results
 
 

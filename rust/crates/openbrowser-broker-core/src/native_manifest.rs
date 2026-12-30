@@ -8,8 +8,28 @@ use std::path::{Path, PathBuf};
 pub const NATIVE_HOST_NAME: &str = "com.openbrowser.broker";
 
 pub fn build_native_manifest(extension_id: &str, binary_path: &str) -> Result<Value, String> {
-    if !valid_extension_id(extension_id) {
-        return Err("extension_id must be 32 characters in the range a-p".into());
+    build_native_manifest_for_ids(&[extension_id.to_string()], binary_path)
+}
+
+/// Builds one native messaging manifest that allows every given extension id. Chrome reads
+/// `allowed_origins` from this single file, so extension ids found at install time, or passed
+/// with `--extension-id`, must all be written together instead of overwriting one another.
+pub fn build_native_manifest_for_ids(
+    extension_ids: &[String],
+    binary_path: &str,
+) -> Result<Value, String> {
+    if extension_ids.is_empty() {
+        return Err("an extension id is needed to write the native messaging manifest".into());
+    }
+    let mut origins: Vec<String> = Vec::new();
+    for extension_id in extension_ids {
+        if !valid_extension_id(extension_id) {
+            return Err("extension_id must be 32 characters in the range a-p".into());
+        }
+        let origin = format!("chrome-extension://{extension_id}/");
+        if !origins.contains(&origin) {
+            origins.push(origin);
+        }
     }
     let trimmed = binary_path.trim();
     let is_abs = Path::new(trimmed).is_absolute()
@@ -23,7 +43,7 @@ pub fn build_native_manifest(extension_id: &str, binary_path: &str) -> Result<Va
         "description": "OpenBrowser Rust native messaging bridge for local execution broker",
         "path": trimmed,
         "type": "stdio",
-        "allowed_origins": [format!("chrome-extension://{extension_id}/")]
+        "allowed_origins": origins
     }))
 }
 
@@ -80,13 +100,13 @@ pub fn native_manifest_dirs(home: &Path, platform: &str, browser: &str) -> Vec<P
 /// Chrome, Chromium, Brave and Edge registry keys at the first manifest. Returns the manifest
 /// paths that were written.
 pub fn install_user_manifests(
-    extension_id: &str,
+    extension_ids: &[String],
     binary_path: &str,
     home: &Path,
     platform: &str,
     browser: &str,
 ) -> Result<Vec<String>, String> {
-    let manifest = build_native_manifest(extension_id, binary_path)?;
+    let manifest = build_native_manifest_for_ids(extension_ids, binary_path)?;
     let text = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())? + "\n";
     let mut installed: Vec<String> = Vec::new();
     for dir in native_manifest_dirs(home, platform, browser) {
@@ -170,8 +190,9 @@ mod tests {
     #[test]
     fn installs_a_manifest_into_the_standard_folders() {
         let home = tempfile::tempdir().unwrap();
+        let ids = vec!["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string()];
         let paths = install_user_manifests(
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            &ids,
             "/opt/openbrowser/openbrowser-native-host",
             home.path(),
             "linux",
@@ -190,6 +211,44 @@ mod tests {
         assert_eq!(
             value["allowed_origins"][0],
             "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"
+        );
+    }
+
+    #[test]
+    fn one_manifest_allows_every_extension_id() {
+        let home = tempfile::tempdir().unwrap();
+        let ids = vec![
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string(),
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
+        ];
+        let paths = install_user_manifests(
+            &ids,
+            "/opt/openbrowser/openbrowser-native-host",
+            home.path(),
+            "linux",
+            "all",
+        )
+        .unwrap();
+        let text = fs::read_to_string(&paths[0]).unwrap();
+        let value: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            value["allowed_origins"],
+            json!([
+                "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/",
+                "chrome-extension://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/"
+            ])
+        );
+    }
+
+    #[test]
+    fn manifest_for_ids_rejects_an_empty_or_invalid_list() {
+        assert!(
+            build_native_manifest_for_ids(&[], "/usr/local/bin/openbrowser-native-host").is_err()
+        );
+        let ids = vec!["not-valid".to_string()];
+        assert!(
+            build_native_manifest_for_ids(&ids, "/usr/local/bin/openbrowser-native-host").is_err()
         );
     }
 }

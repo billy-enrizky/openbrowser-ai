@@ -6,6 +6,7 @@ import type { SetupAgent } from "../lib/workspace-types";
 import { ActivityRail } from "../shell/ActivityRail";
 import { SetupPage, SetupReminder } from "./SetupPage";
 import { INSTALL_SH_COMMAND, WINDOWS_DOWNLOAD_URL } from "./install-command";
+import { FORBIDDEN_MESSAGE } from "../lib/native-host";
 import { showsStarBanner, type SetupStep } from "./steps";
 import type { UseSetupResult } from "./useSetup";
 
@@ -494,5 +495,50 @@ describe("SetupPage", () => {
     });
     expect(retry.disabled).toBe(false);
     expect(retry.querySelector(".spinner")).toBeNull();
+  });
+
+  it("more_views_is_locked_while_openbrowser_could_not_start", async () => {
+    await render(
+      <SetupPage
+        setup={makeSetup({ step: "install", error: "OpenBrowser could not start." })}
+        onNavigate={() => undefined}
+        platform="mac"
+      />,
+    );
+    const more = container.querySelector("[data-testid=activity-rail-more]") as HTMLButtonElement;
+    expect(more.disabled).toBe(true);
+    expect(more.getAttribute("aria-disabled")).toBe("true");
+    expect(container.querySelectorAll(".activity-rail [data-view]")).toHaveLength(1);
+    await act(async () => {
+      more.click();
+    });
+    expect(container.querySelectorAll(".activity-rail [data-view]")).toHaveLength(1);
+    expect(container.querySelector("[data-testid=setup-unavailable]")?.textContent).toContain(
+      "OpenBrowser could not start.",
+    );
+  });
+
+  it("more_views_unlocks_when_there_is_no_startup_error", async () => {
+    await render(
+      <SetupPage setup={makeSetup({ step: "install", error: null })} onNavigate={() => undefined} platform="mac" />,
+    );
+    const more = container.querySelector("[data-testid=activity-rail-more]") as HTMLButtonElement;
+    expect(more.disabled).toBe(false);
+    await act(async () => {
+      more.click();
+    });
+    expect(container.querySelectorAll(".activity-rail [data-view]")).toHaveLength(13);
+  });
+
+  it("forbidden_native_host_shows_the_install_line_message_and_locks_more_views", async () => {
+    await render(
+      <SetupPage
+        setup={makeSetup({ step: "install", error: FORBIDDEN_MESSAGE })}
+        onNavigate={() => undefined}
+        platform="mac"
+      />,
+    );
+    expect(container.querySelector("[data-testid=setup-unavailable]")?.textContent).toContain(FORBIDDEN_MESSAGE);
+    expect((container.querySelector("[data-testid=activity-rail-more]") as HTMLButtonElement).disabled).toBe(true);
   });
 });

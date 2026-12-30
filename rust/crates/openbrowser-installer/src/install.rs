@@ -64,18 +64,13 @@ pub fn install(
     write_executable(&broker, &binaries.broker)?;
     write_executable(&native_host, &binaries.native_host)?;
     let host_string = native_host.to_string_lossy().to_string();
-    let mut manifests: Vec<String> = Vec::new();
-    for id in extension_ids {
-        let written = install_user_manifests(id, &host_string, home, platform, BROWSER_TARGET)
-            .map_err(|e| format!("failed to write the manifest for {id}: {e}"))?;
-        if written.is_empty() {
-            return Err(format!("no manifest folder could be written for {id}"));
-        }
-        for path in written {
-            if !manifests.contains(&path) {
-                manifests.push(path);
-            }
-        }
+    // One manifest file lists every extension id: earlier installs wrote the file once per id,
+    // so the last id overwrote the rest and the loaded extension was refused with "forbidden".
+    let manifests =
+        install_user_manifests(extension_ids, &host_string, home, platform, BROWSER_TARGET)
+            .map_err(|e| format!("failed to write the native messaging manifest: {e}"))?;
+    if manifests.is_empty() {
+        return Err("no manifest folder could be written".into());
     }
     Ok(InstallReport {
         install_dir: dir,
@@ -184,7 +179,7 @@ mod tests {
     }
 
     #[test]
-    fn install_keeps_two_extension_ids_in_the_manifests() {
+    fn install_keeps_two_extension_ids_in_one_manifest() {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().join("bin");
         let ids = vec![
@@ -193,11 +188,23 @@ mod tests {
         ];
         let report = install(&dir, &binaries(), &ids, home.path(), "linux").unwrap();
         let text = fs::read_to_string(&report.manifests[0]).unwrap();
-        let last: Value = serde_json::from_str(&text).unwrap();
+        let manifest: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(
-            last["allowed_origins"][0],
-            "chrome-extension://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/"
+            manifest["allowed_origins"],
+            serde_json::json!([
+                "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/",
+                "chrome-extension://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/"
+            ])
         );
         assert_eq!(report.extension_ids.len(), 2);
+        // Every written manifest carries both origins, not only the last id.
+        for path in &report.manifests {
+            let value: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+            assert_eq!(
+                value["allowed_origins"].as_array().unwrap().len(),
+                2,
+                "{path}"
+            );
+        }
     }
 }

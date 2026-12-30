@@ -4300,6 +4300,13 @@ body {
   color: var(--text);
 }
 
+.rail-button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+  background: transparent;
+  color: var(--muted);
+}
+
 .rail-button:hover {
   background: color-mix(in srgb, var(--text) 8%, transparent);
   color: var(--text);
