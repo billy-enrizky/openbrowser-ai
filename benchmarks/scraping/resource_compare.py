@@ -702,6 +702,104 @@ def _group(records: list[dict]) -> list[dict]:
     return groups
 
 
+def _arm_environment(
+    arm_name: str,
+    arm: object,
+    args: argparse.Namespace,
+    firecrawl_server: FirecrawlServer | None,
+) -> dict:
+    entry: dict = {
+        "loaded": True,
+        "version": getattr(firecrawl_server, "version", "") if firecrawl_server else "",
+    }
+    if arm_name in OB_MODES:
+        entry.update(
+            {
+                "worker_backend": "native" if getattr(args, "ob_native_bin", None) else "python",
+                "version": _command_version(getattr(args, "ob_native_bin", None), "--version"),
+                "native_binary": getattr(args, "ob_native_bin", None),
+                "native_binary_sha256": _file_sha256(getattr(args, "ob_native_bin", None)),
+                "native_browser_path": getattr(args, "ob_native_browser", None),
+                "native_browser_version": _chrome_version(getattr(args, "ob_native_browser", None)),
+            }
+        )
+    elif arm_name == "lightpanda":
+        binary = getattr(arm, "binary", "") or args.lightpanda_bin
+        entry.update(
+            {
+                "version": _lightpanda_version(binary),
+                "binary": binary,
+                "binary_sha256": _file_sha256(binary),
+            }
+        )
+    elif arm_name in {"playwright-mcp", "playwright-cli"}:
+        wrapped = getattr(arm, "arm", None)
+        binary = getattr(wrapped, "binary", "")
+        provenance = _playwright_provenance()
+        entry.update(
+            {
+                "version": provenance.get("mcp" if arm_name == "playwright-mcp" else "cli", ""),
+                "playwright": provenance.get("playwright", ""),
+                "binary": str(binary),
+                "binary_sha256": _file_sha256(str(binary)) if binary else "",
+            }
+        )
+    return entry
+
+
+def _firecrawl_server(args: argparse.Namespace) -> FirecrawlServer:
+    if args.firecrawl_url:
+        return FirecrawlServer(url=args.firecrawl_url, chrome_path=args.chrome)
+    binary = _resolve_firecrawl_binary(args.firecrawl_bin)
+    if not binary:
+        raise SystemExit(
+            "Firecrawl arms need firecrawl-local. Pass --firecrawl-bin, "
+            "set FIRECRAWL_LOCAL_BIN, or attach with --firecrawl-url."
+        )
+    return FirecrawlServer(binary=binary, chrome_path=args.chrome)
+
+
+def _sample_record(arm_name: str, task_name: str, sample: int, result, resources: dict) -> dict:
+    return {
+        "task": task_name,
+        "arm": arm_name,
+        "sample": sample,
+        "ok": result.ok,
+        "latency_ms": round(result.latency_ms, 3),
+        "output_bytes": result.output_bytes,
+        "requests": result.requests,
+        "response_bytes": result.response_bytes,
+        "engine": result.engine,
+        "detail": result.detail,
+        **resources,
+    }
+
+
+def _print_sample(arm_name: str, task_name: str, sample: int, result, resources: dict) -> None:
+    service_rss = (
+        resources["service_tree_rss_mb"]
+        if resources["service_tree_rss_mb"] is not None
+        else resources["child_maxrss_mb"]
+    )
+    service_cpu = (
+        resources["service_tree_cpu_ms"]
+        if resources["service_tree_cpu_ms"] is not None
+        else resources["reaped_child_cpu_ms"]
+    )
+    print(
+        f"{arm_name:<24} {task_name:<15} sample {sample} "
+        f"{'ok' if result.ok else 'fail'} "
+        f"rss={resources['peak_rss_mb']:.1f}MB "
+        f"service_rss={service_rss:.1f}MB "
+        f"cpu={resources['live_tree_cpu_ms']:.0f}ms "
+        f"service_cpu={service_cpu:.0f}ms "
+        f"latency={result.latency_ms:.0f}ms",
+        flush=True,
+    )
+    if result.detail:
+        print(f"    error: {result.detail[:200]}", flush=True)
+
+
 async def _run(args: argparse.Namespace) -> int:
     os.environ.setdefault("ANONYMIZED_TELEMETRY", "false")
     server = FixtureServer()
@@ -712,111 +810,45 @@ async def _run(args: argparse.Namespace) -> int:
     environments: dict[str, dict] = {}
     cleanup_errors: list[str] = []
     load_average_start = list(os.getloadavg()) if hasattr(os, "getloadavg") else None
+    shared_firecrawl: FirecrawlServer | None = None
     try:
-        for arm_name in args.arms:
-            firecrawl_server: FirecrawlServer | None = None
-            try:
-                if arm_name.startswith("firecrawl"):
-                    if args.firecrawl_url:
-                        firecrawl_server = FirecrawlServer(url=args.firecrawl_url, chrome_path=args.chrome)
-                    else:
-                        binary = _resolve_firecrawl_binary(args.firecrawl_bin)
-                        if not binary:
-                            raise SystemExit(
-                                "Firecrawl arms need firecrawl-local. Pass --firecrawl-bin, "
-                                "set FIRECRAWL_LOCAL_BIN, or attach with --firecrawl-url."
-                            )
-                        firecrawl_server = FirecrawlServer(binary=binary, chrome_path=args.chrome)
-                    firecrawl_server.start()
-                    print(f"firecrawl-local {firecrawl_server.version} at {firecrawl_server.url}", flush=True)
-                arm = _build_arm(arm_name, args, firecrawl_server)
-                environments[arm_name] = {
-                    "loaded": True,
-                    "version": getattr(firecrawl_server, "version", "") if firecrawl_server else "",
-                }
-                if arm_name in OB_MODES:
-                    environments[arm_name].update(
-                        {
-                            "worker_backend": "native" if getattr(args, "ob_native_bin", None) else "python",
-                            "version": _command_version(getattr(args, "ob_native_bin", None), "--version"),
-                            "native_binary": getattr(args, "ob_native_bin", None),
-                            "native_binary_sha256": _file_sha256(getattr(args, "ob_native_bin", None)),
-                            "native_browser_path": getattr(args, "ob_native_browser", None),
-                            "native_browser_version": _chrome_version(getattr(args, "ob_native_browser", None)),
-                        }
-                    )
-                elif arm_name == "lightpanda":
-                    binary = getattr(arm, "binary", "") or args.lightpanda_bin
-                    environments[arm_name].update(
-                        {
-                            "version": _lightpanda_version(binary),
-                            "binary": binary,
-                            "binary_sha256": _file_sha256(binary),
-                        }
-                    )
-                elif arm_name in {"playwright-mcp", "playwright-cli"}:
-                    wrapped = getattr(arm, "arm", None)
-                    binary = getattr(wrapped, "binary", "")
-                    provenance = _playwright_provenance()
-                    environments[arm_name].update(
-                        {
-                            "version": provenance.get("mcp" if arm_name == "playwright-mcp" else "cli", ""),
-                            "playwright": provenance.get("playwright", ""),
-                            "binary": str(binary),
-                            "binary_sha256": _file_sha256(str(binary)) if binary else "",
-                        }
-                    )
-                await arm.start()
+        if args.interleave:
+            if any(name.startswith("firecrawl") for name in args.arms):
+                shared_firecrawl = _firecrawl_server(args)
+                shared_firecrawl.start()
+                print(f"firecrawl-local {shared_firecrawl.version} at {shared_firecrawl.url}", flush=True)
+            live_arms: list[tuple[str, object]] = []
+            for arm_name in args.arms:
                 try:
-                    for task_name in args.tasks:
-                        method = TASKS[task_name]
+                    arm = _build_arm(arm_name, args, shared_firecrawl)
+                    environments[arm_name] = _arm_environment(arm_name, arm, args, shared_firecrawl)
+                    await arm.start()
+                    live_arms.append((arm_name, arm))
+                except FileNotFoundError as error:
+                    environments[arm_name] = {"loaded": False, "error": str(error)}
+                    print(f"{arm_name} unavailable: {error}", flush=True)
+            try:
+                for task_name in args.tasks:
+                    method = TASKS[task_name]
+                    for _, arm in live_arms:
                         await _prepare(arm, task_name)
-                        for _ in range(args.warmups):
+                    for warmup_index in range(args.warmups):
+                        order = live_arms if warmup_index % 2 == 0 else list(reversed(live_arms))
+                        for _, arm in order:
                             await _measure(arm, task_name, method, base, server.state)
-                        for sample in range(args.samples):
+                    for sample in range(args.samples):
+                        order = live_arms if sample % 2 == 0 else list(reversed(live_arms))
+                        for arm_name, arm in order:
                             root_provider = getattr(arm, "resource_root_pids", None)
                             roots = root_provider() if callable(root_provider) else []
                             sampler = ResourceSampler(roots=list(roots))
                             sampler.start()
                             result = await _measure(arm, task_name, method, base, server.state)
                             resources = sampler.stop()
-                            record = {
-                                "task": task_name,
-                                "arm": arm_name,
-                                "sample": sample,
-                                "ok": result.ok,
-                                "latency_ms": round(result.latency_ms, 3),
-                                "output_bytes": result.output_bytes,
-                                "requests": result.requests,
-                                "response_bytes": result.response_bytes,
-                                "engine": result.engine,
-                                "detail": result.detail,
-                                **resources,
-                            }
-                            records.append(record)
-                            service_rss = (
-                                resources["service_tree_rss_mb"]
-                                if resources["service_tree_rss_mb"] is not None
-                                else resources["child_maxrss_mb"]
-                            )
-                            service_cpu = (
-                                resources["service_tree_cpu_ms"]
-                                if resources["service_tree_cpu_ms"] is not None
-                                else resources["reaped_child_cpu_ms"]
-                            )
-                            print(
-                                f"{arm_name:<24} {task_name:<15} sample {sample} "
-                                f"{'ok' if result.ok else 'fail'} "
-                                f"rss={resources['peak_rss_mb']:.1f}MB "
-                                f"service_rss={service_rss:.1f}MB "
-                                f"cpu={resources['live_tree_cpu_ms']:.0f}ms "
-                                f"service_cpu={service_cpu:.0f}ms "
-                                f"latency={result.latency_ms:.0f}ms",
-                                flush=True,
-                            )
-                            if result.detail:
-                                print(f"    error: {result.detail[:200]}", flush=True)
-                finally:
+                            records.append(_sample_record(arm_name, task_name, sample, result, resources))
+                            _print_sample(arm_name, task_name, sample, result, resources)
+            finally:
+                for arm_name, arm in live_arms:
                     try:
                         await arm.stop()
                     except Exception as error:
@@ -824,13 +856,49 @@ async def _run(args: argparse.Namespace) -> int:
                     skipped = getattr(arm, "stdout_skipped", None)
                     if skipped is not None:
                         environments[arm_name]["worker_skipped_stdout_lines"] = skipped
-            except FileNotFoundError as error:
-                environments[arm_name] = {"loaded": False, "error": str(error)}
-                print(f"{arm_name} unavailable: {error}", flush=True)
-            finally:
-                if firecrawl_server is not None:
-                    firecrawl_server.stop()
+        else:
+            for arm_name in args.arms:
+                firecrawl_server: FirecrawlServer | None = None
+                try:
+                    if arm_name.startswith("firecrawl"):
+                        firecrawl_server = _firecrawl_server(args)
+                        firecrawl_server.start()
+                        print(f"firecrawl-local {firecrawl_server.version} at {firecrawl_server.url}", flush=True)
+                    arm = _build_arm(arm_name, args, firecrawl_server)
+                    environments[arm_name] = _arm_environment(arm_name, arm, args, firecrawl_server)
+                    await arm.start()
+                    try:
+                        for task_name in args.tasks:
+                            method = TASKS[task_name]
+                            await _prepare(arm, task_name)
+                            for _ in range(args.warmups):
+                                await _measure(arm, task_name, method, base, server.state)
+                            for sample in range(args.samples):
+                                root_provider = getattr(arm, "resource_root_pids", None)
+                                roots = root_provider() if callable(root_provider) else []
+                                sampler = ResourceSampler(roots=list(roots))
+                                sampler.start()
+                                result = await _measure(arm, task_name, method, base, server.state)
+                                resources = sampler.stop()
+                                records.append(_sample_record(arm_name, task_name, sample, result, resources))
+                                _print_sample(arm_name, task_name, sample, result, resources)
+                    finally:
+                        try:
+                            await arm.stop()
+                        except Exception as error:
+                            cleanup_errors.append(f"{arm_name}: {type(error).__name__}: {error}")
+                        skipped = getattr(arm, "stdout_skipped", None)
+                        if skipped is not None:
+                            environments[arm_name]["worker_skipped_stdout_lines"] = skipped
+                except FileNotFoundError as error:
+                    environments[arm_name] = {"loaded": False, "error": str(error)}
+                    print(f"{arm_name} unavailable: {error}", flush=True)
+                finally:
+                    if firecrawl_server is not None:
+                        firecrawl_server.stop()
     finally:
+        if shared_firecrawl is not None:
+            shared_firecrawl.stop()
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
@@ -842,6 +910,7 @@ async def _run(args: argparse.Namespace) -> int:
         "warmups": args.warmups,
         "tasks": args.tasks,
         "arms": args.arms,
+        "sample_order": "alternating" if args.interleave else "grouped",
         "environment": {
             "platform": platform.platform(),
             "machine": platform.machine(),
@@ -910,6 +979,11 @@ def main() -> int:
     parser.add_argument("--tasks", nargs="+", default=sorted(TASKS))
     parser.add_argument("--samples", type=int, default=3)
     parser.add_argument("--warmups", type=int, default=1)
+    parser.add_argument(
+        "--interleave",
+        action="store_true",
+        help="Alternate arm order for each measured sample instead of arm blocks.",
+    )
     parser.add_argument("--chrome", default=None)
     parser.add_argument(
         "--ob-native-bin",
