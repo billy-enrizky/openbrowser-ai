@@ -1678,6 +1678,52 @@ describe("Parity modals and workbench surfaces", () => {
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
 
+  it("shows targeted spinners for thread pin, attachment, and non-empty thread refresh", async () => {
+    const thread = makeThread();
+    const base = {
+      broker: makeMockBroker(async () => ({})),
+      threads: [thread],
+      activeThreadId: null,
+      query: "",
+      onSelect: vi.fn(),
+      onCreate: vi.fn(),
+      onSearch: vi.fn(),
+      onTogglePin: vi.fn(),
+      onDropFile: vi.fn(),
+      approvalThreadIds: new Set<string>(),
+      hidden: false,
+      width: 280,
+      onWidthChange: vi.fn(),
+    };
+
+    await act(async () => {
+      root.render(<ThreadList {...base} busyAction={{ kind: "pin", threadId: thread.thread_id }} />);
+    });
+    const pin = container.querySelector(`[data-testid=thread-pin-${thread.thread_id}]`) as HTMLButtonElement;
+    expect(pin).not.toBeNull();
+    expect(pin.disabled).toBe(true);
+    expect(pin.getAttribute("data-loading")).toBe("true");
+    expect(pin.querySelector(".spinner")).not.toBeNull();
+    expect(container.querySelector(`[data-testid=thread-attach-spinner-${thread.thread_id}]`)).toBeNull();
+
+    await act(async () => {
+      root.render(<ThreadList {...base} busyAction={{ kind: "attach", threadId: thread.thread_id }} />);
+    });
+    const row = container.querySelector("[data-testid=thread-row]") as HTMLElement;
+    const attachSpinner = container.querySelector(`[data-testid=thread-attach-spinner-${thread.thread_id}]`) as HTMLElement | null;
+    expect(row.getAttribute("aria-busy")).toBe("true");
+    expect(attachSpinner?.classList.contains("spinner")).toBe(true);
+    expect(container.querySelector(`[data-testid=thread-pin-${thread.thread_id}] .spinner`)).toBeNull();
+
+    await act(async () => {
+      root.render(<ThreadList {...base} loading busyAction={null} />);
+    });
+    expect(container.querySelector("[data-testid=thread-list-skeleton]")).toBeNull();
+    const refreshSpinner = container.querySelector("[data-testid=thread-list-refresh-spinner]");
+    expect(refreshSpinner?.classList.contains("spinner")).toBe(true);
+    expect(container.querySelector("[data-testid=thread-row]")).not.toBeNull();
+  });
+
   it("renders thread row metadata, resolved capability labels, draft badge, and queue badge (T3-GAP-05)", async () => {
     const onSelect = vi.fn();
     const thread = makeThread({

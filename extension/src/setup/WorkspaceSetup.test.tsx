@@ -624,6 +624,43 @@ describe("the example, the tour and settings", () => {
     expect(document.querySelector(".command-dialog")).toBeNull();
   });
 
+  it("shows a sidebar pin spinner while the thread update is in flight and clears it after a failure", async () => {
+    useWorkspaceStore.setState({ capabilities: null, selection: null });
+    window.history.replaceState(null, "", "/?view=threads&thread=thread-1");
+    const store: Record<string, unknown> = {
+      "openbrowser.setup": { started: true, later: false, finished: true, tourSeen: true },
+    };
+    installChrome(store);
+    const broker = makeBroker("connected");
+    installBaseHandlers(broker);
+    const thread = readyThread(FIRST_PROJECT.path);
+    broker.handlers.set("thread.list", () => ({ threads: [thread] }));
+    let rejectPin: (error: Error) => void = () => undefined;
+    broker.handlers.set("thread.update", () => new Promise((_, reject) => {
+      rejectPin = reject;
+    }));
+
+    await mountShell(broker);
+    const pin = container.querySelector(`[data-testid=thread-pin-${thread.thread_id}]`) as HTMLButtonElement;
+    expect(pin).not.toBeNull();
+    await act(async () => {
+      pin.click();
+    });
+    await settle();
+    const pending = container.querySelector(`[data-testid=thread-pin-${thread.thread_id}]`) as HTMLButtonElement;
+    expect(pending.disabled).toBe(true);
+    expect(pending.querySelector(".spinner")).not.toBeNull();
+
+    await act(async () => {
+      rejectPin(new Error("pin denied"));
+      await Promise.resolve();
+    });
+    await settleTwice();
+    const settledPin = container.querySelector(`[data-testid=thread-pin-${thread.thread_id}]`) as HTMLButtonElement;
+    expect(settledPin.disabled).toBe(false);
+    expect(settledPin.querySelector(".spinner")).toBeNull();
+  });
+
   it("system_appearance_follows_the_os_color_scheme_and_explicit_choices_stop_following_it", async () => {
     useWorkspaceStore.setState({ capabilities: null, selection: null });
     const store: Record<string, unknown> = {

@@ -33,7 +33,7 @@ import { NewThreadModal } from "./NewThreadModal";
 import { ProjectSourceSheet } from "./ProjectSourceSheet";
 import { SessionVaultView } from "./SessionVaultView";
 import { SettingsModal } from "./SettingsModal";
-import { ThreadList } from "./ThreadList";
+import { ThreadList, type ThreadRowAction } from "./ThreadList";
 import { useThreadList } from "./useThreadList";
 import { INSPECTOR_TABS, RightInspector, type InspectorTab } from "./RightInspector";
 import { AutomationsView, ConnectorsView, ImportsView, ProjectsView, SearchView, SettingsView, SkillsView, ThreadsView } from "./Views";
@@ -218,6 +218,8 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
   const [threadQuery, setThreadQuery] = useState(initialUrl.threadQuery);
   const [searchQuery, setSearchQuery] = useState(initialUrl.searchQuery);
   const [reviewApprovalId, setReviewApprovalId] = useState<string | null>(null);
+  const [threadAction, setThreadAction] = useState<ThreadRowAction | null>(null);
+  const threadActionRef = useRef<ThreadRowAction | null>(null);
 
   const refreshApprovals = useCallback(async () => {
     try {
@@ -951,9 +953,28 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
     }
   }, []);
 
+  const beginThreadAction = useCallback((next: ThreadRowAction): boolean => {
+    if (threadActionRef.current) return false;
+    threadActionRef.current = next;
+    setThreadAction(next);
+    return true;
+  }, []);
+
+  const finishThreadAction = useCallback(() => {
+    threadActionRef.current = null;
+    setThreadAction(null);
+  }, []);
+
   const togglePin = async (thread: Thread) => {
-    await broker.request("thread.update", { thread_id: thread.thread_id, patch: { pinned: !thread.pinned } });
-    await refreshThreads();
+    if (!beginThreadAction({ kind: "pin", threadId: thread.thread_id })) return;
+    try {
+      await broker.request("thread.update", { thread_id: thread.thread_id, patch: { pinned: !thread.pinned } });
+      await refreshThreads();
+    } catch (error) {
+      toast.error(userErrorMessage(error, "Could not update the thread pin"));
+    } finally {
+      finishThreadAction();
+    }
   };
 
   const searchThreads = (query: string) => {
@@ -967,6 +988,10 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
   };
 
   const dropFile = async (threadId: string, file: File) => {
+    if (!beginThreadAction({ kind: "attach", threadId })) {
+      toast.error("Wait for the current thread action to finish.");
+      return;
+    }
     try {
       if (file.size > 256 * 1024) throw new Error("Attachments are limited to 256 KiB.");
       const content = `Attachment ${file.name}:\n${await file.text()}`;
@@ -984,6 +1009,8 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
       await refreshThreads();
     } catch (error) {
       toast.error(userErrorMessage(error, "Attachment failed"));
+    } finally {
+      finishThreadAction();
     }
   };
 
@@ -1254,6 +1281,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
           onRetry={() => void refreshThreads()}
           capabilities={store.capabilities}
           workerCounts={workerCounts}
+          busyAction={threadAction}
         />
         <main className={activeView === "threads" ? "ide-main thread-main" : "ide-main"}>
           <ViewErrorBoundary key={activeView} label={activeView}>
