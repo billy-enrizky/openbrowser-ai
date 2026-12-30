@@ -764,6 +764,11 @@ def _daemon_list_fast_path(argv: list[str]) -> bool:
 
         if linux_daemon_candidates() == []:
             processes = []
+    elif sys.platform == "darwin":
+        from openbrowser.daemon_scan import macos_daemon_candidates
+
+        if macos_daemon_candidates() == []:
+            processes = []
     if processes is None:
         from openbrowser.daemon.diagnostics import daemon_processes
 

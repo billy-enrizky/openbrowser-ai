@@ -16,6 +16,7 @@ from openbrowser.daemon import diagnostics
 def _neutralize_linux_proc_prefilter(monkeypatch):
 	"""Mocked psutil tests run the same on Linux and macOS."""
 	monkeypatch.setattr(diagnostics, '_linux_daemon_candidates', lambda *args, **kwargs: None)
+	monkeypatch.setattr(diagnostics, '_macos_daemon_candidates', lambda *args, **kwargs: None)
 
 
 def test_daemon_scan_uses_linux_prefilter_without_touching_psutil(monkeypatch):
