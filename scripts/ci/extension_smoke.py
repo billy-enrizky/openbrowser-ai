@@ -138,6 +138,18 @@ class Target:
         }})()"""
         await until(f"click {selector}", 20, lambda: self.run(script))
 
+    async def fill(self, selector: str, text: str) -> None:
+        script = f"""(() => {{
+            const found = document.querySelector({json.dumps(selector)});
+            if (!found || found.disabled) return false;
+            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+            setter?.call(found, {json.dumps(text)});
+            found.dispatchEvent(new Event("input", {{bubbles: true}}));
+            found.dispatchEvent(new Event("change", {{bubbles: true}}));
+            return true;
+        }})()"""
+        await until(f"fill {selector}", 20, lambda: self.run(script))
+
 
 def install_agent(agent: Path, home: Path) -> Path:
     """Installs the stand-in agent as `codex`. It records its pid and the pid of its child."""
@@ -247,6 +259,40 @@ async def smoke(args: argparse.Namespace, work: Path, results: dict) -> None:
             return Boolean(button);
         })()"""
         await until("the New thread button appears", 20, lambda: page.run(new_thread))
+        await until(
+            "the New thread dialog opens",
+            20,
+            lambda: page.run("document.querySelector('[data-testid=new-thread-modal]') !== null"),
+        )
+        project_input = "[data-testid=new-thread-project-input]"
+        await until(
+            "the project form appears",
+            20,
+            lambda: page.run(f"Boolean(document.querySelector({json.dumps(project_input)}))"),
+        )
+        project_path = work / "smoke-project"
+        await page.fill(project_input, str(project_path))
+        create_project = "[data-testid=new-thread-create-project]"
+        preview_ready = (
+            f"(() => {{ const b = document.querySelector({json.dumps(create_project)}); "
+            "return Boolean(b) && !b.disabled && "
+            "document.querySelector('[data-testid=new-thread-project-preview]') !== null; })()"
+        )
+        await until("the project path is valid", 20, lambda: page.run(preview_ready))
+        await page.click(create_project)
+        start = "[data-testid=new-thread-start]"
+        start_ready = (
+            f"(() => {{ const b = document.querySelector({json.dumps(start)}); "
+            "return Boolean(b) && !b.disabled && "
+            "document.querySelector('[data-testid=new-thread-project-form]') === null; })()"
+        )
+        await until("the new project is ready", 20, lambda: page.run(start_ready))
+        await page.click(start)
+        await until(
+            "the New thread dialog closes",
+            20,
+            lambda: page.run("document.querySelector('[data-testid=new-thread-modal]') === null"),
+        )
         composer = "document.querySelector('#thread-composer')"
         await until("the message box appears", 20, lambda: page.run(f"Boolean({composer})"))
         await page.run(f"{composer}.focus()")
