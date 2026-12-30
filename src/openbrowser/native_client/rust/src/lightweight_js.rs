@@ -6,6 +6,7 @@
 //! browser-only API falls back to the existing CDP browser path.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use rquickjs::{qjs, Context, Ctx, Function, Runtime};
@@ -22,7 +23,7 @@ thread_local! {
     /// QuickJS bytecode for the lightweight DOM bootstrap, compiled once per
     /// worker thread. Every scrape still runs in a fresh context so pages stay
     /// isolated; only the parse and compile work is reused.
-    static BOOTSTRAP_BYTECODE: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
+    static BOOTSTRAP_BYTECODE: RefCell<Option<Rc<Vec<u8>>>> = const { RefCell::new(None) };
 }
 
 fn exception_text(ctx: &Ctx<'_>) -> String {
@@ -62,12 +63,12 @@ fn compile_bootstrap(ctx: &Ctx<'_>) -> Result<Vec<u8>, String> {
     }
 }
 
-fn bootstrap_bytecode(ctx: &Ctx<'_>) -> Result<Vec<u8>, String> {
+fn bootstrap_bytecode(ctx: &Ctx<'_>) -> Result<Rc<Vec<u8>>, String> {
     if let Some(bytes) = BOOTSTRAP_BYTECODE.with(|slot| slot.borrow().clone()) {
         return Ok(bytes);
     }
-    let bytes = compile_bootstrap(ctx)?;
-    BOOTSTRAP_BYTECODE.with(|slot| *slot.borrow_mut() = Some(bytes.clone()));
+    let bytes = Rc::new(compile_bootstrap(ctx)?);
+    BOOTSTRAP_BYTECODE.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&bytes)));
     Ok(bytes)
 }
 
@@ -177,9 +178,10 @@ pub(crate) fn scrape(
             .set("__ob_fetch", fetch)
             .map_err(|error| format!("quickjs set fetch: {error}"))?;
         let bytecode = bootstrap_bytecode(&ctx)?;
-        run_bootstrap(&ctx, &bytecode)?;
+        run_bootstrap(&ctx, bytecode.as_slice())?;
         let run: Function = ctx
-            .eval("__ob_lightweight")
+            .globals()
+            .get("__ob_lightweight")
             .map_err(|error| format!("quickjs extract function: {error}"))?;
         match run.call::<_, String>((
             document_json,
@@ -201,20 +203,23 @@ pub(crate) fn scrape(
             }
         }
     })?;
-    let parsed: Value = serde_json::from_str(&output)
+    let mut parsed: Value = serde_json::from_str(&output)
         .map_err(|error| format!("quickjs output is not JSON: {error}"))?;
     if let Some(error) = parsed.get("__error").and_then(Value::as_str) {
         return Err(error.to_string());
-    }
-    let content = parsed.get("content").cloned().unwrap_or(Value::Null);
-    if content.is_null() {
-        return Err("quickjs returned no content".to_string());
     }
     let scripts_executed = parsed
         .get("scripts_executed")
         .and_then(Value::as_u64)
         .unwrap_or(0);
     let dom_nodes = parsed.get("dom_nodes").and_then(Value::as_u64).unwrap_or(0);
+    let content = parsed
+        .as_object_mut()
+        .and_then(|object| object.remove("content"))
+        .unwrap_or(Value::Null);
+    if content.is_null() {
+        return Err("quickjs returned no content".to_string());
+    }
     Ok(json!({
         "url": fetched.final_url,
         "title": title,
@@ -314,10 +319,8 @@ mod tests {
 
     #[test]
     fn extracts_block_text_for_rendered_headlines() {
-        let base = fixture(vec![(
-            "/page",
-            "<!doctype html><html><body><h1>Asset</h1><div id=\"headlines\"></div><script>const root = document.getElementById('headlines'); root.innerHTML = Array.from({length: 3}, (_, i) => `<h2>Headline ${i + 1}</h2>`).join(''); root.dataset.count = '3';</script></body></html>",
-        )]);
+        const PAGE: &str = "<!doctype html><html><body><h1>Asset</h1><div id=\"headlines\"></div><script>const root = document.getElementById('headlines'); root.innerHTML = Array.from({length: 3}, (_, i) => `<h2>Headline ${i + 1}</h2>`).join(''); root.dataset.count = '3';</script></body></html>";
+        let base = fixture(vec![("/page", PAGE)]);
         let result = scrape(
             &format!("{base}/page"),
             "text",
@@ -331,6 +334,16 @@ mod tests {
             content.contains("Headline 1\nHeadline 2\nHeadline 3"),
             "{content:?}"
         );
+        let leaf_base = fixture(vec![("/page", PAGE)]);
+        let leaf = scrape(
+            &format!("{leaf_base}/page"),
+            "text",
+            Some("h1"),
+            "#headlines[data-count=\"3\"]",
+            2_000,
+        )
+        .expect("leaf block scrape");
+        assert_eq!(leaf["content"], "Asset\n");
     }
 
     #[test]
@@ -484,6 +497,60 @@ mod tests {
         assert_eq!(parsed["matchesSame"], json!(true));
         assert_eq!(parsed["matchesDifferent"], json!(false));
         assert_eq!(parsed["matchesClass"], json!(true));
+    }
+
+    #[test]
+    fn compact_json_extraction_escapes_and_drops_proto_attributes() {
+        const BODY: &str = r#"<!doctype html><html><head><title>Esc &amp; "Test"</title></head><body>
+<div id="card" data-q="A &amp; &quot;B&quot; &lt;C&gt; \ é😀" data-n="line&#10;tab&#9;" data-empty="">A &amp; &lt;B&gt;</div>
+<div id="proto" __proto__="drop" data-keep="1">Proto</div>
+<script>document.getElementById('proto').setAttribute('data-done', '1');</script>
+</body></html>"#;
+        let base = fixture(vec![("/edge", BODY)]);
+        let result = scrape(&format!("{base}/edge"), "json", Some("div"), "body", 2_000)
+            .expect("edge scrape");
+        assert_eq!(result["title"], "Esc & \"Test\"");
+        let card = &result["content"][0];
+        assert_eq!(card["attributes"]["data-q"], "A & \"B\" <C> \\ é😀");
+        assert_eq!(card["attributes"]["data-n"], "line\ntab\t");
+        assert_eq!(card["attributes"]["data-empty"], "");
+        assert_eq!(card["text"], "A & <B>");
+        assert_eq!(
+            card["html"],
+            "<div data-empty=\"\" data-n=\"line\ntab\t\" data-q=\"A &amp; &quot;B&quot; &lt;C&gt; \\ é😀\" id=\"card\">A &amp; &lt;B&gt;</div>"
+        );
+        let proto = &result["content"][1];
+        assert!(proto["attributes"].get("__proto__").is_none());
+        assert_eq!(proto["attributes"]["data-keep"], "1");
+        assert_eq!(proto["attributes"]["data-done"], "1");
+    }
+
+    #[test]
+    fn compact_json_extraction_falls_back_for_non_string_attributes() {
+        const BODY: &str = r#"<!doctype html><html><body>
+<div id="proto" __proto__="drop" data-keep="1">Proto</div>
+<script>
+const el = document.getElementById('proto');
+el.attributes.num = 5;
+el.setAttribute('data-done', '1');
+</script>
+</body></html>"#;
+        let base = fixture(vec![("/fallback", BODY)]);
+        let result = scrape(
+            &format!("{base}/fallback"),
+            "json",
+            Some("#proto"),
+            "#proto[data-done=\"1\"]",
+            2_000,
+        )
+        .expect("fallback scrape");
+        let proto = &result["content"][0];
+        assert_eq!(proto["attributes"]["num"], 5);
+        assert_eq!(proto["attributes"]["data-keep"], "1");
+        assert!(proto["attributes"].get("__proto__").is_none());
+        assert!(proto["html"]
+            .as_str()
+            .is_some_and(|html| html.contains("num=\"5\"")));
     }
 
     #[test]

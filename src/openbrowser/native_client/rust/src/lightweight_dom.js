@@ -37,14 +37,19 @@
   }
 
   function htmlEscape(value) {
-    return String(value)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
+    var text = String(value);
+    if (text.indexOf('&') < 0 && text.indexOf('<') < 0 && text.indexOf('>') < 0) return text;
+    return text.replace(/[&<>]/g, function (ch) {
+      return ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : '&gt;';
+    });
   }
 
   function attrEscape(value) {
-    return htmlEscape(value).replace(/"/g, '&quot;');
+    var text = String(value);
+    if (text.indexOf('&') < 0 && text.indexOf('<') < 0 && text.indexOf('>') < 0 && text.indexOf('"') < 0) return text;
+    return text.replace(/[&<>"]/g, function (ch) {
+      return ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : '&quot;';
+    });
   }
 
   function TextNode(data, parent) {
@@ -214,20 +219,24 @@
   function renderText(node) {
     if (node.nodeType === 3) return node.data;
     var out = '';
-    if (node.nodeType === 1 && BLOCK_TAGS[node._tag] && out.length && out.charAt(out.length - 1) !== '\n') {
-      out += '\n';
-    }
-    if (node.childNodes) {
-      for (var i = 0; i < node.childNodes.length; i++) {
-        var child = node.childNodes[i];
+    var block = node.nodeType === 1 && BLOCK_TAGS[node._tag] === 1;
+    var children = node.childNodes;
+    if (children) {
+      for (var i = 0; i < children.length; i++) {
+        var child = children[i];
+        if (child.nodeType === 3) {
+          out += child.data;
+          continue;
+        }
+        var childBlock = child.nodeType === 1 && BLOCK_TAGS[child._tag] === 1;
         var before = out.length;
         out += renderText(child);
-        if (child.nodeType === 1 && BLOCK_TAGS[child._tag] && out.length > before && out.charAt(out.length - 1) !== '\n') {
+        if (childBlock && out.length > before && out.charAt(out.length - 1) !== '\n') {
           out += '\n';
         }
       }
     }
-    if (node.nodeType === 1 && BLOCK_TAGS[node._tag] && out.length && out.charAt(out.length - 1) !== '\n') {
+    if (block && out.length && out.charAt(out.length - 1) !== '\n') {
       out += '\n';
     }
     return out;
@@ -242,13 +251,17 @@
   function serializeNode(node) {
     if (node.nodeType === 3) return htmlEscape(node.data);
     var out = '<' + node._tag;
-    var keys = Object.keys(node.attributes).sort();
+    var keys = Object.keys(node.attributes);
+    if (keys.length > 1) keys.sort();
     for (var i = 0; i < keys.length; i++) {
       out += ' ' + keys[i] + '="' + attrEscape(node.attributes[keys[i]]) + '"';
     }
     out += '>';
     if (VOID_TAGS[node._tag]) return out;
-    for (var j = 0; j < node.childNodes.length; j++) out += serializeNode(node.childNodes[j]);
+    for (var j = 0; j < node.childNodes.length; j++) {
+      var child = node.childNodes[j];
+      out += child.nodeType === 3 ? htmlEscape(child.data) : serializeNode(child);
+    }
     return out + '</' + node._tag + '>';
   }
 
@@ -317,10 +330,10 @@
   }
 
   function buildNode(value, parent) {
+    if (typeof value === 'string') return new TextNode(value, parent);
     if (!value || typeof value !== 'object') return new TextNode('', parent);
-    if (value.tag === '#text') return new TextNode(value.text || '', parent);
-    var element = new Element(value.tag || 'div', value.attrs || {}, parent);
-    var children = value.children || [];
+    var element = new Element(value[0] || 'div', value[1] || {}, parent);
+    var children = value[2] || [];
     for (var i = 0; i < children.length; i++) {
       element.childNodes.push(buildNode(children[i], element));
     }
@@ -373,6 +386,16 @@
     return out;
   }
 
+  var selectorCache = null;
+
+  function compileCached(text) {
+    if (selectorCache === null) return compilePart(text);
+    if (Object.prototype.hasOwnProperty.call(selectorCache, text)) return selectorCache[text];
+    var compiled = compilePart(text);
+    selectorCache[text] = compiled;
+    return compiled;
+  }
+
   function compilePart(text) {
     if (/[>+~,:]/.test(text)) throw new Error('unsupported selector combinator: ' + text);
     var part = { tag: null, ids: null, classes: null, attrs: null };
@@ -421,14 +444,16 @@
 
   function matchPart(element, part) {
     if (part.tag !== null && element._tag !== part.tag) return false;
+    var attrs = element.attributes;
     if (part.ids !== null) {
-      var id = element.getAttribute('id');
+      var id = Object.prototype.hasOwnProperty.call(attrs, 'id') ? attrs.id : null;
       for (var i = 0; i < part.ids.length; i++) {
         if (id !== part.ids[i]) return false;
       }
     }
     if (part.classes !== null) {
-      var classTokens = (element.getAttribute('class') || '').split(/\s+/);
+      var classValue = Object.prototype.hasOwnProperty.call(attrs, 'class') ? attrs.class : '';
+      var classTokens = (classValue || '').split(/\s+/);
       for (var c = 0; c < part.classes.length; c++) {
         if (classTokens.indexOf(part.classes[c]) < 0) return false;
       }
@@ -438,8 +463,8 @@
         var name = part.attrs[a][0];
         var expected = part.attrs[a][1];
         if (expected === null) {
-          if (!Object.prototype.hasOwnProperty.call(element.attributes, name)) return false;
-        } else if (element.getAttribute(name) !== expected) {
+          if (!Object.prototype.hasOwnProperty.call(attrs, name)) return false;
+        } else if (!Object.prototype.hasOwnProperty.call(attrs, name) || attrs[name] !== expected) {
           return false;
         }
       }
@@ -451,7 +476,7 @@
     if (!element || element.nodeType !== 1) return false;
     var text = String(part).trim();
     if (!text || text === '*') return true;
-    return matchPart(element, compilePart(text));
+    return matchPart(element, compileCached(text));
   }
 
   function collectMatches(node, part, state, seen, out) {
@@ -459,10 +484,11 @@
     if (!children) return;
     for (var i = 0; i < children.length; i++) {
       var child = children[i];
+      if (child.nodeType === 3) continue;
       if (child.nodeType === 1) {
-        if (state.compiled === null) state.compiled = compilePart(part);
-        if (!seen[child.__order] && matchPart(child, state.compiled)) {
-          seen[child.__order] = true;
+        if (state.compiled === null) state.compiled = compileCached(part);
+        if ((seen === null || !seen[child.__order]) && matchPart(child, state.compiled)) {
+          if (seen !== null) seen[child.__order] = true;
           out.push(child);
         }
       }
@@ -477,8 +503,8 @@
     var current = [root];
     for (var c = 0; c < parts.length; c++) {
       var next = [];
-      var seen = {};
       var state = { compiled: null };
+      var seen = current.length > 1 ? {} : null;
       for (var r = 0; r < current.length; r++) {
         collectMatches(current[r], parts[c], state, seen, next);
       }
@@ -519,7 +545,7 @@
       head: null,
       body: null
     };
-    var children = rootValue.children || [];
+    var children = Array.isArray(rootValue) ? (rootValue[2] || []) : [];
     for (var i = 0; i < children.length; i++) {
       var child = buildNode(children[i], doc);
       doc.childNodes.push(child);
@@ -549,14 +575,23 @@
     return doc;
   }
 
+  function findElementById(root, wanted) {
+    var children = root.childNodes;
+    if (!children) return null;
+    for (var i = 0; i < children.length; i++) {
+      var child = children[i];
+      if (child.nodeType === 1) {
+        if (child.getAttribute('id') === wanted) return child;
+        var nested = findElementById(child, wanted);
+        if (nested) return nested;
+      }
+    }
+    return null;
+  }
+
   function attachDocumentMethods(doc) {
     doc.getElementById = function (id) {
-      var wanted = String(id);
-      var nodes = descendants(doc);
-      for (var i = 0; i < nodes.length; i++) {
-        if (nodes[i].nodeType === 1 && nodes[i].getAttribute('id') === wanted) return nodes[i];
-      }
-      return null;
+      return findElementById(doc, String(id));
     };
     doc.querySelector = function (selector) {
       var values = queryAll(doc, selector);
@@ -685,6 +720,40 @@
 
   function extract(selector, format) {
     var chosen = selector ? queryAll(documentNode, selector) : [];
+    var domNodes = countDescendants(documentNode);
+    if (format === 'json' && selector) {
+      var simpleAttrs = true;
+      var itemJson = '[';
+      for (var item = 0; item < chosen.length; item++) {
+        var node = chosen[item];
+        var attrsSource = node.attributes || {};
+        var keys = Object.keys(attrsSource);
+        for (var ks = 0; ks < keys.length; ks++) {
+          if (typeof attrsSource[keys[ks]] !== 'string') simpleAttrs = false;
+        }
+        if (!simpleAttrs) break;
+        if (item > 0) itemJson += ',';
+        var attrsJson = '{';
+        var written = 0;
+        for (var ka = 0; ka < keys.length; ka++) {
+          if (keys[ka] === '__proto__') continue;
+          if (written > 0) attrsJson += ',';
+          attrsJson += JSON.stringify(keys[ka]) + ':' + JSON.stringify(attrsSource[keys[ka]]);
+          written++;
+        }
+        attrsJson += '}';
+        itemJson += '{"text":' + JSON.stringify(renderText(node).trim()) +
+          ',"html":' + JSON.stringify(serializeNode(node)) +
+          ',"attributes":' + attrsJson + '}';
+      }
+      if (simpleAttrs) {
+        itemJson += ']';
+        return '{"content":' + itemJson +
+          ',"title":' + JSON.stringify(documentNode.title) +
+          ',"scripts_executed":' + scriptCount +
+          ',"dom_nodes":' + domNodes + '}';
+      }
+    }
     var content;
     if (format === 'json') {
       if (!selector) {
@@ -718,11 +787,12 @@
       content: content,
       title: documentNode.title,
       scripts_executed: scriptCount,
-      dom_nodes: countDescendants(documentNode)
+      dom_nodes: domNodes
     });
   }
 
   globalThis.__ob_lightweight = function (documentJSON, href, selector, format, waitFor) {
+    selectorCache = Object.create(null);
     var rootValue = JSON.parse(documentJSON);
     if (rootValue && rootValue.__error) throw new Error(rootValue.__error);
     locationValue = makeLocation(href);
