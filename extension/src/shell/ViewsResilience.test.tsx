@@ -1,10 +1,10 @@
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrokerClient, HarnessCapability } from "../lib/protocol";
 import { modelsForProfile, selectionForProfile } from "../lib/protocol";
 import { ActivityRail } from "./ActivityRail";
-import { AutomationsView, ConnectorsView, ImportsView, ProjectsView, SearchView, SkillsView } from "./Views";
+import { AutomationsView, ConnectorsView, ImportsView, ProjectsView, SearchView, SettingsView, SkillsView } from "./Views";
 
 function makeBroker(handler: (method: string, params?: Record<string, unknown>) => Promise<any>, status = "connected"): BrokerClient {
   return {
@@ -664,5 +664,145 @@ describe("Workspace views schema resilience", () => {
     await settle();
     expect(refresh.disabled).toBe(false);
     expect(refresh.querySelector(".spinner")).toBeNull();
+  });
+
+  it("shows the SearchView disconnected state and an inline error with Retry after a failed search", async () => {
+    let fail = true;
+    const broker = makeBroker(async (method) => {
+      if (method === "search.query") {
+        if (fail) {
+          fail = false;
+          throw new Error("Broker is not connected.");
+        }
+        return { threads: [{ thread_id: "thread-1", title: "Safari checkout", branch: "main", project: "repo" }], projects: [], skills: [] };
+      }
+      return {};
+    }, "disconnected");
+
+    await act(async () => {
+      root.render(<SearchView broker={broker} query="Safari" onQueryChange={vi.fn()} onOpenThread={vi.fn()} />);
+    });
+    await settle();
+    expect(container.textContent).toContain("Connect the runtime to search");
+    expect(broker.request).not.toHaveBeenCalled();
+
+    const searchButton = container.querySelector(".search-bar button") as HTMLButtonElement;
+    await act(async () => {
+      searchButton.click();
+    });
+    await settle();
+    expect(container.querySelector("[data-testid=search-error]")?.textContent?.toLowerCase()).toContain("not connected");
+    expect(container.textContent).not.toContain("No results");
+
+    await act(async () => {
+      (container.querySelector("[data-testid=search-retry]") as HTMLButtonElement).click();
+    });
+    await settle();
+    expect(container.querySelector("[data-testid=search-error]")).toBeNull();
+    expect(container.textContent).toContain("Safari checkout");
+  });
+
+  it("keeps the newest SearchView reply when an earlier search settles last", async () => {
+    const resolvers: Record<string, (value: any) => void> = {};
+    const broker = makeBroker(async (method, params) => {
+      if (method === "search.query") {
+        return await new Promise((resolve) => {
+          resolvers[String(params?.query)] = resolve;
+        });
+      }
+      return {};
+    });
+
+    function Harness() {
+      const [query, setQuery] = useState("");
+      return <SearchView broker={broker} query={query} onQueryChange={setQuery} onOpenThread={vi.fn()} />;
+    }
+
+    await act(async () => {
+      root.render(<Harness />);
+    });
+    await settle();
+    const input = container.querySelector('[aria-label="Global search"]') as HTMLInputElement;
+    const pressEnter = async () => {
+      await act(async () => {
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      });
+      await settle();
+    };
+    await act(async () => {
+      setNativeValue(input, "first");
+    });
+    await pressEnter();
+    await act(async () => {
+      setNativeValue(input, "second");
+    });
+    await pressEnter();
+    await act(async () => {
+      resolvers["second"]({ threads: [{ thread_id: "t2", title: "Second result", branch: "main", project: "repo" }], projects: [], skills: [] });
+    });
+    await settle();
+    await act(async () => {
+      resolvers["first"]({ threads: [{ thread_id: "t1", title: "First result", branch: "main", project: "repo" }], projects: [], skills: [] });
+    });
+    await settle();
+    expect(container.textContent).toContain("Second result");
+    expect(container.textContent).not.toContain("First result");
+  });
+
+  it("shows the SettingsView runtime settings empty state instead of null while disconnected", async () => {
+    const broker = makeBroker(async () => ({}), "disconnected");
+    await act(async () => {
+      root.render(<SettingsView broker={broker} theme="dark" setTheme={vi.fn()} />);
+    });
+    await settle();
+    expect(container.textContent).toContain("Connect the runtime to load runtime settings");
+    expect(container.querySelector("pre.receipt-inline")).toBeNull();
+  });
+
+  it("shows a SettingsView runtime error with Retry and then the runtime settings receipt", async () => {
+    let fail = true;
+    const broker = makeBroker(async (method) => {
+      if (method === "settings.get") {
+        if (fail) {
+          fail = false;
+          throw new Error("settings.get unavailable");
+        }
+        return { theme: "dark", synced: true };
+      }
+      return {};
+    });
+
+    await act(async () => {
+      root.render(<SettingsView broker={broker} theme="dark" setTheme={vi.fn()} />);
+    });
+    await settle();
+    expect(container.querySelector("[data-testid=settings-runtime-error]")?.textContent).toContain("settings.get unavailable");
+    expect(container.querySelector("pre.receipt-inline")).toBeNull();
+    await act(async () => {
+      (container.querySelector("[data-testid=settings-runtime-retry]") as HTMLButtonElement).click();
+    });
+    await settle();
+    expect(container.querySelector("[data-testid=settings-runtime-error]")).toBeNull();
+    expect(container.querySelector("pre.receipt-inline")?.textContent).toContain('"synced": true');
+  });
+
+  it("shows the ProjectsView disconnected state instead of an empty project list", async () => {
+    const broker = makeBroker(async () => ({}), "disconnected");
+    await act(async () => {
+      root.render(<ProjectsView broker={broker} onOpenProject={vi.fn()} />);
+    });
+    await settle();
+    expect(container.textContent).toContain("Connect the runtime to load projects");
+    expect(container.textContent).not.toContain("No projects yet");
+  });
+
+  it("shows the ImportsView disconnected state instead of an empty agent list", async () => {
+    const broker = makeBroker(async () => ({}), "disconnected");
+    await act(async () => {
+      root.render(<ImportsView broker={broker} />);
+    });
+    await settle();
+    expect(container.textContent).toContain("Connect the runtime to load local sessions");
+    expect(container.textContent).not.toContain("No supported agents found");
   });
 });
