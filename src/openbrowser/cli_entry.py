@@ -11,6 +11,7 @@ from __future__ import annotations
 import sys
 from typing import TYPE_CHECKING, NoReturn
 
+from openbrowser.cli_help_text import installed_static_help_text
 from openbrowser.cli_modes import CliMode, config_help_text, daemon_help_text, mcp_command_hint, select_cli_mode
 
 if TYPE_CHECKING:
@@ -153,6 +154,16 @@ def _config_help_fast_path(argv: list[str]) -> bool:
 
     os.environ["OPENBROWSER_SETUP_LOGGING"] = "false"
     sys.stdout.write(help_text)
+    return True
+
+
+def _static_help_fast_path(argv: list[str]) -> bool:
+    """Print static Click help without importing Click or openbrowser.cli."""
+    help_text = installed_static_help_text(argv[1:])
+    if help_text is None:
+        return False
+    sys.stdout.write(help_text)
+    sys.stdout.flush()
     return True
 
 
@@ -1057,6 +1068,8 @@ def cli() -> None:
         sys.stderr.write(mcp_hint)
         raise SystemExit(2)
     if _config_help_fast_path(sys.argv):
+        return
+    if _static_help_fast_path(sys.argv):
         return
     if _execute_web_search_fast_path(sys.argv):
         return

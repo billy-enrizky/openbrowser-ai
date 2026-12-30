@@ -7,6 +7,7 @@ import sys
 from collections.abc import Awaitable, Callable
 from typing import Any, Literal, cast
 
+from openbrowser.cli_help_text import installed_static_help_text
 from openbrowser.cli_modes import (
 	CliMode,
 	classify_warm_args,
@@ -200,6 +201,12 @@ if _mode is None and _RUN_FAST_PATHS:
 	if _mcp_hint is not None:
 		sys.stderr.write(_mcp_hint)
 		sys.exit(2)
+
+if _RUN_FAST_PATHS:
+	_static_help = installed_static_help_text(sys.argv[1:])
+	if _static_help is not None:
+		sys.stdout.write(_static_help)
+		sys.exit(0)
 
 if _mode is CliMode.VERSION:
 	from openbrowser._dist_version import installed_version
