@@ -1,0 +1,57 @@
+name: Scraping resources CPU precision rerun
+
+on:
+  push:
+    branches: [bench/scrape-resources-precision]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scrape_resources:
+    name: Scrape resources with schedstat CPU
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Provision pinned nine-arm toolchain
+        run: bash .github/scripts/provision-cohort-0262.sh all_stages
+      - name: Probe host CPU clock source
+        run: |
+          set -euo pipefail
+          source .github/scripts/cohort-0262-env.sh
+          uname -a
+          cat /proc/self/schedstat 2>&1 || echo "no /proc/self/schedstat"
+          "$BENCH_PYTHON" - <<'PY'
+          import os
+          try:
+              with open("/proc/self/task/%d/schedstat" % os.getpid(), "rb") as handle:
+                  print("schedstat", handle.readline(128).split()[:1])
+          except OSError as error:
+              print("schedstat unavailable", error)
+          PY
+      - name: Scrape resources lane
+        run: |
+          set -euo pipefail
+          source .github/scripts/cohort-0262-env.sh
+          mkdir -p run
+          export OPENBROWSER_SOURCE_COMMIT=5cbb5269864e689add60bf4ada954b01b282fb0e
+          "$BENCH_PYTHON" .github/scripts/cohort-0262-load.py before run/load-receipt.json scrape_resources
+          "$BENCH_PYTHON" -m benchmarks.scraping.resource_compare \
+            --arms openbrowser-full openbrowser-lightweight openbrowser-no-render firecrawl-local lightpanda playwright-cli playwright-mcp blood-browser bareweb \
+            --tasks static_article pagination table js_list asset_heavy --samples 5 --warmups 1 \
+            --chrome "$CHROME_BIN" --ob-native-bin "$OPENBROWSER_BIN" --ob-native-browser "$HEADLESS_SHELL" \
+            --firecrawl-bin "$FIRECRAWL_LOCAL_BIN" --lightpanda-bin "$LIGHTPANDA_BIN" \
+            --blood-browser-bin "$BLOOD_BROWSER_BIN" --bareweb-bin "$BAREWEB_BIN" \
+            --output run/scrape-resource.json --raw-jsonl run/scrape-resource.jsonl
+          "$BENCH_PYTHON" .github/scripts/cohort-0262-load.py after run/load-receipt.json scrape_resources
+      - name: Upload scrape artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scrape-resources-cpu-precision
+          path: run/
+          if-no-files-found: error
