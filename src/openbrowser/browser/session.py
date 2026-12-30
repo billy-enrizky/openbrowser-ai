@@ -9227,7 +9227,7 @@ class BrowserSession(BaseModel):
                 frame_id: The frame ID to search for
 
 		Returns:
-                Tuple of (cdp_cdp_session, target_id) for the target containing the frame
+                CDPSession for the target containing the frame. Await this coroutine before use.
 
 		Raises:
                 ValueError: If the frame is not found in any target
