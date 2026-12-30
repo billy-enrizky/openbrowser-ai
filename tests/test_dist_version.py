@@ -95,11 +95,15 @@ def test_version_fast_path_does_not_import_importlib_metadata():
         "sys.argv = ['openbrowser-ai', '--version']\n"
         "from openbrowser.cli_entry import _version_fast_path\n"
         "assert _version_fast_path(sys.argv)\n"
-        "print('metadata_imported', 'importlib.metadata' in sys.modules)\n",
+        "print('metadata_imported', 'importlib.metadata' in sys.modules)\n"
+        "print('typing_loaded', 'typing' in sys.modules)\n"
+        "print('socket_loaded', 'socket' in sys.modules)\n",
         OPENBROWSER_SETUP_LOGGING="false",
     )
     assert result.returncode == 0, result.stderr
     assert "metadata_imported False" in result.stdout
+    assert "typing_loaded False" in result.stdout
+    assert "socket_loaded False" in result.stdout
 
 
 def test_lean_mcp_distribution_version_does_not_import_importlib_metadata():

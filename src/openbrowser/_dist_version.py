@@ -12,7 +12,10 @@ from __future__ import annotations
 
 import os
 import sys
-from typing import Final
+
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from typing import Final
 
 _DISTRIBUTION: Final = "openbrowser-ai"
 _DIST_INFO_PREFIXES: Final = ("openbrowser_ai-", "openbrowser-ai-")

@@ -6,7 +6,12 @@ import os
 import sys
 from importlib.machinery import ModuleSpec, PathFinder, SourceFileLoader
 from types import ModuleType
-from typing import Any, cast
+
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from importlib.metadata import Distribution
+    from typing import Any
 
 _FILES = {
     "cdp_use.cdp": "__init__.py",
@@ -26,14 +31,15 @@ _SOURCE_HASHES = {
         "096799375bfde69b64d4a70606d6d0cbfa94e9377c2b5a44674e049aec912906",
     ),
 }
-_sdk: tuple[str, Any] | bool | None = None
+_sdk: tuple[str, Distribution] | bool | None = None
 
 
-def _supported_sdk() -> tuple[str, Any] | None:
+def _supported_sdk() -> tuple[str, Distribution] | None:
     global _sdk
     if _sdk is None:
         import hashlib
         from importlib.metadata import distribution
+        from typing import Any, cast
 
         try:
             dist = distribution("cdp-use")
@@ -69,6 +75,8 @@ class _Loader(SourceFileLoader):
         normalized = os.path.normpath(path)
         if normalized in (self._source, self._cache):
             return super().get_data(path)
+        from typing import cast
+
         reader = getattr(self._original.loader, "get_data", None)
         if not callable(reader):
             return super().get_data(path)
@@ -88,7 +96,9 @@ class _Finder(PathFinder):
         return iter(())
 
     @classmethod
-    def find_spec(cls, fullname: str, path: Any = None, target: ModuleType | None = None) -> ModuleSpec | None:
+    def find_spec(
+        cls, fullname: str, path: Sequence[str] | None = None, target: ModuleType | None = None
+    ) -> ModuleSpec | None:
         filename = _FILES.get(fullname)
         if filename is None:
             return None

@@ -106,6 +106,18 @@ def test_top_level_help_skips_logging_setup():
     assert _should_setup_logging(['python', 'script.py'], {}) is True
 
 
+def test_cli_fast_path_import_skips_typing_collections_glob_and_socket():
+    result = _run_python(
+        "import sys\n"
+        "sys.argv = ['openbrowser-ai', 'daemon', 'list']\n"
+        "import openbrowser.cli_entry\n"
+        "print('typing' in sys.modules, 'collections.abc' in sys.modules,"
+        " 'glob' in sys.modules, 'socket' in sys.modules)\n"
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().splitlines()[-1] == "False False False False"
+
+
 def test_top_level_help_does_not_import_logging_config():
     result = _run_python(
         "import os, sys, tempfile\n"

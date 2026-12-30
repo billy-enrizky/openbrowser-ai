@@ -151,6 +151,10 @@ def test_daemon_list_socket_candidates_match_heavy_path(tmp_path):
     (daemon_dir / "daemon.sock").write_text("")
     (daemon_dir / "one.sock").write_text("")
     (daemon_dir / "one.pid").write_text("123")
+    (daemon_dir / ".hidden.sock").write_text("")
+    (daemon_dir / ".hidden.pid").write_text("123")
+    (daemon_dir / ".sock").write_text("")
+    (daemon_dir / ".sock.pid").write_text("123")
     (daemon_dir / "unrelated.sock").write_text("")
     override = tmp_path / "override.sock"
 
@@ -171,6 +175,8 @@ def test_daemon_list_socket_candidates_match_heavy_path(tmp_path):
     assert str(override) in sockets
     assert str(daemon_dir / "daemon.sock") in sockets
     assert str(daemon_dir / "one.sock") in sockets
+    assert str(daemon_dir / ".hidden.sock") in sockets
+    assert str(daemon_dir / ".sock") in sockets
     assert str(daemon_dir / "unrelated.sock") not in sockets
 
 
@@ -366,9 +372,11 @@ def test_daemon_list_skips_dotenv_and_socket_when_env_file_is_irrelevant(tmp_pat
     project.mkdir()
     (project / ".env").write_text("OPENAI_API_KEY=unused\n", encoding="utf-8")
     env = _env(tmp_path, str(socket_path))
-    payload = _light(["daemon", "list"], ["dotenv"], cwd=project, env=env)
+    payload = _light(["daemon", "list"], ["dotenv", "socket", "_socket"], cwd=project, env=env)
     assert payload["rc"] == 0
     assert "dotenv" not in payload["loaded"]
+    assert "socket" not in payload["loaded"]
+    assert "_socket" not in payload["loaded"]
 
 
 def test_daemon_list_loads_dotenv_when_it_names_a_relevant_key(tmp_path, socket_path):
@@ -380,12 +388,13 @@ def test_daemon_list_loads_dotenv_when_it_names_a_relevant_key(tmp_path, socket_
     env = _env(tmp_path, str(socket_path))
     env.pop("OPENBROWSER_SOCKET")
     try:
-        payload = _light(["daemon", "list"], ["dotenv", "socket"], cwd=project, env=env)
+        payload = _light(["daemon", "list"], ["dotenv", "_socket", "socket"], cwd=project, env=env)
     finally:
         server.join()
     assert payload["rc"] == 0
     assert "dotenv" in payload["loaded"]
-    assert "socket" in payload["loaded"]
+    assert "_socket" in payload["loaded"]
+    assert "socket" not in payload["loaded"]
 
 
 STATUS_PROBE = (
@@ -393,10 +402,11 @@ STATUS_PROBE = (
     "os.environ['OPENBROWSER_SOCKET'] = sys.argv[1]\n"
     "sys.argv = ['openbrowser-ai', 'daemon', 'status']\n"
     "from openbrowser.cli_entry import _daemon_status_probe, _daemon_status_result\n"
-    "before = 'socket' in sys.modules\n"
+    "before = ('socket' in sys.modules, '_socket' in sys.modules)\n"
     "result = _daemon_status_result()\n"
     "probe = _daemon_status_probe()\n"
-    "print('@@' + json.dumps({'before': before, 'after': 'socket' in sys.modules,"
+    "after = ('socket' in sys.modules, '_socket' in sys.modules)\n"
+    "print('@@' + json.dumps({'before': before, 'after': after,"
     " 'error_code': result.error_code, 'success': result.success, 'probe': probe}))\n"
 )
 
@@ -413,8 +423,8 @@ def test_status_fast_paths_skip_socket_import_when_socket_path_is_missing(tmp_pa
     )
     line = next(line for line in result.stdout.splitlines() if line.startswith("@@"))
     payload = json.loads(line[2:])
-    assert payload["before"] is False
-    assert payload["after"] is False
+    assert payload["before"] == [False, False]
+    assert payload["after"] == [False, False]
     assert payload["success"] is False
     assert payload["error_code"] == "daemon_not_running"
     assert payload["probe"] is None
