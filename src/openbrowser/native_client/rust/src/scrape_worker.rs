@@ -131,9 +131,15 @@ fn unique_marker_id() -> String {
 }
 
 fn write_response(value: Value) {
-    let mut stdout = io::stdout().lock();
-    let _ = writeln!(stdout, "{value}");
-    let _ = stdout.flush();
+    let mut line = match serde_json::to_string(&value) {
+        Ok(line) => line,
+        Err(_) => "{\"ok\":false,\"error\":\"response serialization failed\"}".to_string(),
+    };
+    line.push('\n');
+    let stdout = io::stdout();
+    let mut lock = stdout.lock();
+    let _ = lock.write_all(line.as_bytes());
+    let _ = lock.flush();
 }
 
 fn error_response(error: impl Into<String>) {
@@ -438,6 +444,13 @@ pub(crate) struct Fetched {
     pub(crate) body_len: usize,
 }
 
+fn decode_body_bytes(bytes: Vec<u8>) -> String {
+    match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(error) => String::from_utf8_lossy(error.as_bytes()).to_string(),
+    }
+}
+
 pub(crate) fn fetch_url(url: &str, timeout_ms: u64) -> Result<Fetched, String> {
     let mut current = url.to_string();
     for _ in 0..6 {
@@ -454,7 +467,7 @@ pub(crate) fn fetch_url(url: &str, timeout_ms: u64) -> Result<Fetched, String> {
         if status >= 400 {
             return Err(format!("HTTP {status} for {current}"));
         }
-        let decoded = String::from_utf8_lossy(&body.body).to_string();
+        let decoded = decode_body_bytes(body.body);
         let final_url = current;
         return Ok(Fetched {
             final_url,
@@ -851,11 +864,7 @@ impl Document {
                 out.push(',');
             }
             match part {
-                Part::Text(text) => {
-                    out.push_str("{\"tag\":\"#text\",\"text\":");
-                    push_json_string(text, out);
-                    out.push('}');
-                }
+                Part::Text(text) => push_json_string(text, out),
                 Part::Child(child) => self.write_tree_json(*child, out),
             }
         }
@@ -863,30 +872,64 @@ impl Document {
 
     fn write_tree_json(&self, node_id: usize, out: &mut String) {
         let node = &self.nodes[node_id];
-        out.push_str("{\"tag\":");
+        out.push('[');
         push_json_string(&node.tag, out);
-        out.push_str(",\"attrs\":{");
-        let mut attrs: Vec<(&String, &String)> = node.attrs.iter().collect();
-        attrs.sort_by(|left, right| left.0.cmp(right.0));
-        for (index, (key, value)) in attrs.into_iter().enumerate() {
-            if index > 0 {
-                out.push(',');
+        out.push_str(",{");
+        match node.attrs.len() {
+            0 => {}
+            1 => {
+                let (key, value) = node.attrs.iter().next().expect("one attribute");
+                push_json_string(key, out);
+                out.push(':');
+                push_json_string(value, out);
             }
-            push_json_string(key, out);
-            out.push(':');
-            push_json_string(value, out);
+            count => {
+                let mut attrs: Vec<(&String, &String)> = Vec::with_capacity(count);
+                attrs.extend(node.attrs.iter());
+                attrs.sort_by(|left, right| left.0.cmp(right.0));
+                for (index, (key, value)) in attrs.into_iter().enumerate() {
+                    if index > 0 {
+                        out.push(',');
+                    }
+                    push_json_string(key, out);
+                    out.push(':');
+                    push_json_string(value, out);
+                }
+            }
         }
-        out.push_str("},\"children\":[");
+        out.push_str("},[");
         self.write_children_json(node_id, out);
-        out.push_str("]}");
+        out.push_str("]]");
     }
 }
 
 fn push_json_string(value: &str, out: &mut String) {
-    match serde_json::to_string(value) {
-        Ok(encoded) => out.push_str(&encoded),
-        Err(_) => out.push_str("\"\""),
+    use std::fmt::Write as _;
+
+    out.push('"');
+    let mut start = 0usize;
+    for (index, byte) in value.bytes().enumerate() {
+        let escape = match byte {
+            b'"' => Some("\\\""),
+            b'\\' => Some("\\\\"),
+            b'\n' => Some("\\n"),
+            b'\r' => Some("\\r"),
+            b'\t' => Some("\\t"),
+            0x08 => Some("\\b"),
+            0x0c => Some("\\f"),
+            0x00..=0x1f => None,
+            _ => continue,
+        };
+        out.push_str(&value[start..index]);
+        if let Some(escape) = escape {
+            out.push_str(escape);
+        } else {
+            let _ = write!(out, "\\u{:04x}", byte);
+        }
+        start = index + 1;
     }
+    out.push_str(&value[start..]);
+    out.push('"');
 }
 
 fn is_descendant(document: &Document, mut index: usize, root: usize) -> bool {
@@ -1045,7 +1088,6 @@ fn decode_entities(text: &str) -> String {
             for _ in index..end {
                 let _ = chars.next();
             }
-            let _ = chars.next();
         } else {
             out.push(ch);
         }
@@ -1141,7 +1183,7 @@ pub(crate) fn parse_html(input: &str) -> Document {
                 index = end + 1;
                 if (tag == "script" || tag == "style") && !self_closing {
                     let close = format!("</{tag}");
-                    if let Some(offset) = input[index..].to_ascii_lowercase().find(&close) {
+                    if let Some(offset) = find_ascii_case_insensitive(&input[index..], &close) {
                         let content = input[index..index + offset].to_string();
                         if !content.is_empty() {
                             nodes[node_id].parts.push(Part::Text(content));
@@ -1193,6 +1235,17 @@ pub(crate) fn parse_html(input: &str) -> Document {
         body,
         has_script,
     }
+}
+
+fn find_ascii_case_insensitive(haystack: &str, needle: &str) -> Option<usize> {
+    let haystack = haystack.as_bytes();
+    let needle = needle.as_bytes();
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|window| window.eq_ignore_ascii_case(needle))
 }
 
 fn find_tag_end(bytes: &[u8], mut index: usize) -> Option<usize> {
@@ -1477,5 +1530,107 @@ mod tests {
         let text = document.text_content(document.body);
         assert!(text.contains("before"));
         assert!(text.contains("after"));
+    }
+
+    #[test]
+    fn compact_tree_json_preserves_structure_and_attribute_order() {
+        let html = r#"<div data-b="2" id="root" data-a="1">plain<span class="x" title="T">nested</span><br></div>"#;
+        let document = parse_html(html);
+        let tree = document.tree_json_string(0);
+        let value: Value = serde_json::from_str(&tree).expect("valid tree JSON");
+        assert_eq!(value[0], json!("#document"));
+        let div = &value[2][0];
+        assert_eq!(div[0], json!("div"));
+        assert_eq!(div[1]["id"], json!("root"));
+        assert_eq!(div[1]["data-a"], json!("1"));
+        assert_eq!(div[1]["data-b"], json!("2"));
+        assert_eq!(div[2][0], json!("plain"));
+        assert_eq!(div[2][1][0], json!("span"));
+        assert_eq!(div[2][1][1]["class"], json!("x"));
+        assert_eq!(div[2][1][2][0], json!("nested"));
+        assert_eq!(div[2][2][0], json!("br"));
+        let pos_a = tree.find("\"data-a\"").expect("data-a");
+        let pos_b = tree.find("\"data-b\"").expect("data-b");
+        let pos_id = tree.find("\"id\"").expect("id");
+        assert!(pos_a < pos_b && pos_b < pos_id, "{tree}");
+        let simple = parse_html(r#"<p title="only">x</p><i>y</i>"#);
+        let simple_json = simple.tree_json_string(0);
+        let _: Value = serde_json::from_str(&simple_json).expect("valid simple tree JSON");
+        assert!(
+            simple_json.contains(r#"["p",{"title":"only"},["x"]]"#),
+            "{simple_json}"
+        );
+        assert!(simple_json.contains(r#"["i",{},["y"]]"#), "{simple_json}");
+    }
+
+    #[test]
+    fn push_json_string_matches_serde_json_for_edge_cases() {
+        let values = [
+            "",
+            "plain",
+            "quote \" and slash \\ and newline\n",
+            "\u{0000}\u{0001}\u{0008}\u{000c}\u{001f}",
+            "é 😀 中",
+            "\u{2028}\u{2029}\u{007f}",
+            "<tag>&\"'",
+        ];
+        for value in values {
+            let mut out = String::new();
+            push_json_string(value, &mut out);
+            assert_eq!(
+                out,
+                serde_json::to_string(value).expect("serde json"),
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn decode_body_bytes_is_exact_for_valid_utf8_and_lossy_for_invalid() {
+        let valid = "hello é 😀".as_bytes().to_vec();
+        assert_eq!(decode_body_bytes(valid), "hello é 😀");
+        assert_eq!(decode_body_bytes(vec![b'a', 0xff, b'b']), "a\u{fffd}b");
+    }
+
+    #[test]
+    fn decode_body_bytes_reuses_the_valid_utf8_allocation() {
+        let bytes = "allocated utf8 buffer".as_bytes().to_vec();
+        let pointer = bytes.as_ptr();
+        let decoded = decode_body_bytes(bytes);
+        assert_eq!(decoded.as_ptr(), pointer);
+    }
+
+    #[test]
+    fn decode_entities_keeps_characters_after_the_entity() {
+        let html = r#"<title>A &amp; B &lt; C</title><body><p>x &quot;y&quot; z</p><a href="/?a=1&amp;b=2">L</a></body>"#;
+        let document = parse_html(html);
+        assert_eq!(document.title(), "A & B < C");
+        let text = document.text_content(document.body);
+        assert!(text.contains("x \"y\" z"), "{text}");
+        let body = document.body;
+        let link = document.nodes[body]
+            .parts
+            .iter()
+            .find_map(|part| match part {
+                Part::Child(child) if document.nodes[*child].tag == "a" => Some(*child),
+                _ => None,
+            })
+            .expect("link node");
+        assert_eq!(
+            document.nodes[link].attrs.get("href").map(String::as_str),
+            Some("/?a=1&b=2")
+        );
+    }
+
+    #[test]
+    fn find_ascii_case_insensitive_matches_original_case_folding() {
+        let haystack = "abc</SCRIPT>tail";
+        assert_eq!(find_ascii_case_insensitive(haystack, "</script"), Some(3));
+        assert_eq!(find_ascii_case_insensitive(haystack, "</style"), None);
+        assert_eq!(find_ascii_case_insensitive("", "</x"), None);
+        assert_eq!(find_ascii_case_insensitive("abc", ""), None);
+        let document = parse_html("<SCRIPT>var x = 1;</SCRIPT><p>ok</p>");
+        assert!(document.has_script);
+        assert_eq!(document.text_content(document.body).trim(), "ok");
     }
 }
