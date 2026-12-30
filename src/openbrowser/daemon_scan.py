@@ -14,6 +14,9 @@ DARWIN_KERN_PROCARGS2 = 49
 DARWIN_PATH_MAX = 4096
 DARWIN_MAX_PROCARGS2_BYTES = 1 << 20
 
+_DARWIN_LIBPROC = None
+_DARWIN_LIBSYSTEM = None
+
 
 def _command_name(command: str) -> str:
     """Return the lowercased executable name matching ``pathlib.Path(command).name``."""
@@ -133,12 +136,40 @@ def _parse_procargs2(raw: bytes) -> list[str] | None:
     return arguments
 
 
+def _darwin_libproc():
+    """Return the cached libproc handle, or None when it cannot load."""
+    global _DARWIN_LIBPROC
+    if _DARWIN_LIBPROC is None:
+        import ctypes
+
+        try:
+            _DARWIN_LIBPROC = ctypes.CDLL(DARWIN_LIBPROC_PATH)
+        except OSError:
+            return None
+    return _DARWIN_LIBPROC
+
+
+def _darwin_libsystem():
+    """Return the cached libSystem handle, or None when it cannot load."""
+    global _DARWIN_LIBSYSTEM
+    if _DARWIN_LIBSYSTEM is None:
+        import ctypes
+
+        try:
+            _DARWIN_LIBSYSTEM = ctypes.CDLL(DARWIN_LIBSYSTEM_PATH)
+        except OSError:
+            return None
+    return _DARWIN_LIBSYSTEM
+
+
 def _macos_pids() -> list[int] | None:
     """Return every macOS PID from libproc, or None when it cannot answer."""
     import ctypes
 
+    libproc = _darwin_libproc()
+    if libproc is None:
+        return None
     try:
-        libproc = ctypes.CDLL(DARWIN_LIBPROC_PATH)
         byte_count = libproc.proc_listpids(DARWIN_PROC_ALL_PIDS, 0, None, 0)
         if byte_count <= 0:
             return None
@@ -156,8 +187,10 @@ def _macos_command_name(pid: int) -> str | None:
     """Return the lowercased executable name of one macOS process."""
     import ctypes
 
+    libproc = _darwin_libproc()
+    if libproc is None:
+        return None
     try:
-        libproc = ctypes.CDLL(DARWIN_LIBPROC_PATH)
         buffer = ctypes.create_string_buffer(DARWIN_PATH_MAX)
         length = libproc.proc_pidpath(pid, buffer, DARWIN_PATH_MAX)
     except (OSError, AttributeError, TypeError, ValueError):
@@ -171,8 +204,10 @@ def _macos_proc_cmdline(pid: int) -> list[str]:
     """Return one macOS command line from KERN_PROCARGS2 using psutil's layout."""
     import ctypes
 
+    libsystem = _darwin_libsystem()
+    if libsystem is None:
+        return []
     try:
-        libsystem = ctypes.CDLL(DARWIN_LIBSYSTEM_PATH)
         mib = (ctypes.c_int * 3)(DARWIN_CTL_KERN, DARWIN_KERN_PROCARGS2, pid)
         size = ctypes.c_size_t(0)
         if libsystem.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0:
