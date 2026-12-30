@@ -120,6 +120,76 @@ def test_cpu_map_skips_children_that_exit_during_the_read():
     assert sampler._cpu_map([alive, exited]) == {1: 0.75}
 
 
+def test_schedstat_parser_reads_the_first_field_and_rejects_bad_input(tmp_path):
+    from benchmarks.scraping.resource_compare import _read_schedstat_nanoseconds
+
+    good = tmp_path / "good"
+    good.write_text("123456789 4321 7\n", encoding="utf-8")
+    assert _read_schedstat_nanoseconds(str(good)) == 123456789
+
+    zeros = tmp_path / "zeros"
+    zeros.write_text("0 0 1\n", encoding="utf-8")
+    assert _read_schedstat_nanoseconds(str(zeros)) == 0
+
+    negative = tmp_path / "negative"
+    negative.write_text("-5 0 1\n", encoding="utf-8")
+    assert _read_schedstat_nanoseconds(str(negative)) is None
+
+    malformed = tmp_path / "malformed"
+    malformed.write_text("nan 0 1\n", encoding="utf-8")
+    assert _read_schedstat_nanoseconds(str(malformed)) is None
+
+    empty = tmp_path / "empty"
+    empty.write_text("\n", encoding="utf-8")
+    assert _read_schedstat_nanoseconds(str(empty)) is None
+
+    assert _read_schedstat_nanoseconds(str(tmp_path / "missing")) is None
+
+
+def test_linux_schedstat_sums_every_thread_in_the_task_group(monkeypatch):
+    from benchmarks.scraping import resource_compare
+
+    reads = {
+        "/proc/4242/task/4242/schedstat": 2_000_000_000,
+        "/proc/4242/task/4243/schedstat": 1_500_000_000,
+        "/proc/4242/schedstat": 99_000_000_000,
+    }
+    monkeypatch.setattr(resource_compare.os, "listdir", lambda _path: ["4242", "4243", "4244"])
+    monkeypatch.setattr(
+        resource_compare,
+        "_read_schedstat_nanoseconds",
+        lambda path: reads.get(path),
+    )
+    assert resource_compare._linux_schedstat_cpu_seconds(4242) == 3.5
+
+
+def test_linux_schedstat_falls_back_to_the_leader_and_then_psutil(monkeypatch):
+    from types import SimpleNamespace
+
+    from benchmarks.scraping import resource_compare
+
+    reads = {"/proc/77/schedstat": 12_500_000}
+    monkeypatch.setattr(resource_compare.os, "listdir", lambda _path: ["88"])
+    monkeypatch.setattr(resource_compare, "_read_schedstat_nanoseconds", lambda path: reads.get(path))
+    assert resource_compare._linux_schedstat_cpu_seconds(77) == 0.0125
+
+    monkeypatch.setattr(resource_compare, "_read_schedstat_nanoseconds", lambda _path: None)
+    assert resource_compare._linux_schedstat_cpu_seconds(77) is None
+
+    monkeypatch.setattr(resource_compare.sys, "platform", "linux")
+    monkeypatch.setattr(resource_compare, "_linux_schedstat_cpu_seconds", lambda _pid: None)
+    fake = SimpleNamespace(pid=77, cpu_times=lambda: SimpleNamespace(user=0.5, system=0.25))
+    assert ResourceSampler._cpu_seconds(fake) == 0.75
+
+    monkeypatch.setattr(resource_compare, "_linux_schedstat_cpu_seconds", lambda _pid: 0.0125)
+
+    def forbidden():
+        raise AssertionError("psutil fallback must not run when schedstat is readable")
+
+    fake_ns = SimpleNamespace(pid=77, cpu_times=forbidden)
+    assert ResourceSampler._cpu_seconds(fake_ns) == 0.0125
+
+
 def test_native_worker_args_keep_one_shell_process_tree():
     args = OpenBrowserWorkerArm.NATIVE_BROWSER_ARGS
     assert "--single-process" in args
