@@ -1,4 +1,4 @@
-name: Scraping resources CPU precision rerun
+name: Scraping lanes CPU precision rerun
 
 on:
   push:
@@ -9,10 +9,10 @@ permissions:
   contents: read
 
 jobs:
-  scrape_resources:
-    name: Scrape resources with schedstat CPU
+  scrape:
+    name: Scrape latency and resources with schedstat CPU
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,11 +33,24 @@ jobs:
           except OSError as error:
               print("schedstat unavailable", error)
           PY
-      - name: Scrape resources lane
+      - name: Scrape latency lane
         run: |
           set -euo pipefail
           source .github/scripts/cohort-0262-env.sh
           mkdir -p run
+          export OPENBROWSER_SOURCE_COMMIT=5cbb5269864e689add60bf4ada954b01b282fb0e
+          "$BENCH_PYTHON" .github/scripts/cohort-0262-load.py before run/load-receipt.json scrape_latency
+          "$BENCH_PYTHON" -m benchmarks.scraping.scrape_compare \
+            --arms openbrowser-full openbrowser-lightweight openbrowser-no-render firecrawl-local lightpanda playwright-cli playwright-mcp blood-browser bareweb \
+            --tasks static_article pagination table js_list asset_heavy --samples 5 --warmups 1 --interleave \
+            --chrome "$CHROME_BIN" --firecrawl-bin "$FIRECRAWL_LOCAL_BIN" --lightpanda-bin "$LIGHTPANDA_BIN" \
+            --blood-browser-bin "$BLOOD_BROWSER_BIN" --bareweb-bin "$BAREWEB_BIN" \
+            --output run/scrape-latency.json --raw-jsonl run/scrape-latency.jsonl
+          "$BENCH_PYTHON" .github/scripts/cohort-0262-load.py after run/load-receipt.json scrape_latency
+      - name: Scrape resources lane
+        run: |
+          set -euo pipefail
+          source .github/scripts/cohort-0262-env.sh
           export OPENBROWSER_SOURCE_COMMIT=5cbb5269864e689add60bf4ada954b01b282fb0e
           "$BENCH_PYTHON" .github/scripts/cohort-0262-load.py before run/load-receipt.json scrape_resources
           "$BENCH_PYTHON" -m benchmarks.scraping.resource_compare \
@@ -52,6 +65,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: scrape-resources-cpu-precision
+          name: scrape-lanes-cpu-precision
           path: run/
           if-no-files-found: error
