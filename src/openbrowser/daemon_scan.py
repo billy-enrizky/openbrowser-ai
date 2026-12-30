@@ -19,6 +19,7 @@ DARWIN_MAX_PROC_TABLE_BYTES = 64 << 20
 DARWIN_MAX_PROCARGS2_BYTES = 1 << 20
 
 _DARWIN_LIBSYSTEM = None
+_DARWIN_RUNTIME = None
 
 
 def _command_name(command: str) -> str:
@@ -139,15 +140,61 @@ def _parse_procargs2(raw: bytes) -> list[str] | None:
     return arguments
 
 
+def _darwin_runtime():
+    """Return the minimal ``_ctypes`` types and sysctl callable class, or None."""
+    global _DARWIN_RUNTIME
+    if _DARWIN_RUNTIME is None:
+        try:
+            import _ctypes
+
+            class c_int(_ctypes._SimpleCData):
+                _type_ = "i"
+
+            class c_uint(_ctypes._SimpleCData):
+                _type_ = "I"
+
+            class c_ulong(_ctypes._SimpleCData):
+                _type_ = "L"
+
+            class c_ulonglong(_ctypes._SimpleCData):
+                _type_ = "Q"
+
+            class c_char(_ctypes._SimpleCData):
+                _type_ = "c"
+
+            class _SysctlFunc(_ctypes.CFuncPtr):
+                _flags_ = _ctypes.FUNCFLAG_CDECL
+                _restype_ = c_int
+
+                def sysctl(self, mib, namelen, oldp, oldlenp, newp, newlen):
+                    return self(mib, namelen, oldp, oldlenp, newp, newlen)
+
+            pointer_size = 8 if sys.maxsize > 2**32 else 4
+            for candidate in (c_uint, c_ulong, c_ulonglong):
+                if _ctypes.sizeof(candidate) == pointer_size:
+                    c_size_t = candidate
+                    break
+            else:
+                return None
+        except (ImportError, AttributeError, TypeError):
+            return None
+        _DARWIN_RUNTIME = (_ctypes, c_int, c_size_t, c_char, _SysctlFunc)
+    return _DARWIN_RUNTIME
+
+
 def _darwin_libsystem():
-    """Return the cached libSystem handle, or None when it cannot load."""
+    """Return the cached libSystem sysctl function, or None when it cannot load."""
     global _DARWIN_LIBSYSTEM
     if _DARWIN_LIBSYSTEM is None:
-        import ctypes
-
+        runtime = _darwin_runtime()
+        if runtime is None:
+            return None
+        _ctypes, _, _, _, sysctl_func = runtime
         try:
-            _DARWIN_LIBSYSTEM = ctypes.CDLL(DARWIN_LIBSYSTEM_PATH)
-        except OSError:
+            handle = _ctypes.dlopen(DARWIN_LIBSYSTEM_PATH, _ctypes.RTLD_LOCAL)
+            address = _ctypes.dlsym(handle, "sysctl")
+            _DARWIN_LIBSYSTEM = sysctl_func(address)
+        except (OSError, AttributeError, TypeError, ValueError):
             return None
     return _DARWIN_LIBSYSTEM
 
@@ -165,23 +212,23 @@ def _macos_python_pids() -> list[int] | None:
     probe and the fetch is retried once. Malformed or unreadable tables return
     ``None`` so the psutil fallback still runs.
     """
-    import ctypes
-
+    runtime = _darwin_runtime()
     libsystem = _darwin_libsystem()
-    if libsystem is None:
+    if runtime is None or libsystem is None:
         return None
+    _ctypes, c_int, c_size_t, c_char, _ = runtime
     try:
-        mib = (ctypes.c_int * 3)(DARWIN_CTL_KERN, DARWIN_KERN_PROC, DARWIN_KERN_PROC_ALL)
-        size = ctypes.c_size_t(0)
-        if libsystem.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0:
+        mib = (c_int * 3)(DARWIN_CTL_KERN, DARWIN_KERN_PROC, DARWIN_KERN_PROC_ALL)
+        size = c_size_t(0)
+        if libsystem.sysctl(mib, 3, None, _ctypes.byref(size), None, 0) != 0:
             return None
         if not _valid_proc_table_size(size.value):
             return None
         raw: memoryview | None = None
         for _attempt in range(2):
-            buffer = ctypes.create_string_buffer(size.value)
-            requested = ctypes.c_size_t(size.value)
-            status = libsystem.sysctl(mib, 3, buffer, ctypes.byref(requested), None, 0)
+            buffer = (c_char * size.value)()
+            requested = c_size_t(size.value)
+            status = libsystem.sysctl(mib, 3, buffer, _ctypes.byref(requested), None, 0)
             actual = requested.value
             if not _valid_proc_table_size(actual):
                 return None
@@ -192,7 +239,7 @@ def _macos_python_pids() -> list[int] | None:
                 break
             if actual <= size.value:
                 return None
-            size = ctypes.c_size_t(actual)
+            size = c_size_t(actual)
         if raw is None:
             return None
     except (OSError, AttributeError, TypeError, ValueError, OverflowError):
@@ -220,20 +267,20 @@ def _macos_python_pids() -> list[int] | None:
 
 def _macos_proc_cmdline(pid: int) -> list[str]:
     """Return one macOS command line from KERN_PROCARGS2 using psutil's layout."""
-    import ctypes
-
+    runtime = _darwin_runtime()
     libsystem = _darwin_libsystem()
-    if libsystem is None:
+    if runtime is None or libsystem is None:
         return []
+    _ctypes, c_int, c_size_t, c_char, _ = runtime
     try:
-        mib = (ctypes.c_int * 3)(DARWIN_CTL_KERN, DARWIN_KERN_PROCARGS2, pid)
-        size = ctypes.c_size_t(0)
-        if libsystem.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0:
+        mib = (c_int * 3)(DARWIN_CTL_KERN, DARWIN_KERN_PROCARGS2, pid)
+        size = c_size_t(0)
+        if libsystem.sysctl(mib, 3, None, _ctypes.byref(size), None, 0) != 0:
             return []
         if size.value <= 0 or size.value > DARWIN_MAX_PROCARGS2_BYTES:
             return []
-        buffer = ctypes.create_string_buffer(size.value)
-        if libsystem.sysctl(mib, 3, buffer, ctypes.byref(size), None, 0) != 0:
+        buffer = (c_char * size.value)()
+        if libsystem.sysctl(mib, 3, buffer, _ctypes.byref(size), None, 0) != 0:
             return []
     except (OSError, AttributeError, TypeError, ValueError):
         return []
