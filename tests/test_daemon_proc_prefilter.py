@@ -1,5 +1,6 @@
 """Tests for the Linux /proc daemon candidate prefilter."""
 
+import sys
 from pathlib import Path
 
 from openbrowser.daemon import diagnostics
@@ -35,7 +36,7 @@ def test_proc_cmdline_returns_empty_for_missing_or_empty_files(tmp_path):
 
 
 def test_linux_daemon_candidates_selects_only_daemon_commands(monkeypatch, tmp_path):
-    monkeypatch.setattr(diagnostics.sys, "platform", "linux")
+    monkeypatch.setattr(sys, "platform", "linux")
     _write_proc_entry(tmp_path, 51, b"python3\x00-m\x00openbrowser.daemon.server\x00")
     _write_proc_entry(tmp_path, 52, b"python3\x00script.py\x00")
     _write_proc_entry(tmp_path, 53, b"python3\x00-m\x00openbrowser.daemon.server_extra\x00")
@@ -45,16 +46,16 @@ def test_linux_daemon_candidates_selects_only_daemon_commands(monkeypatch, tmp_p
 
 
 def test_linux_daemon_candidates_returns_none_off_linux(monkeypatch, tmp_path):
-    monkeypatch.setattr(diagnostics.sys, "platform", "darwin")
+    monkeypatch.setattr(sys, "platform", "darwin")
     assert diagnostics._linux_daemon_candidates(str(tmp_path)) is None
 
 
 def test_linux_daemon_candidates_returns_none_without_proc(monkeypatch, tmp_path):
-    monkeypatch.setattr(diagnostics.sys, "platform", "linux")
+    monkeypatch.setattr(sys, "platform", "linux")
     assert diagnostics._linux_daemon_candidates(str(tmp_path / "missing")) is None
 
 
 def test_linux_daemon_candidates_returns_empty_list_when_no_daemon(monkeypatch, tmp_path):
-    monkeypatch.setattr(diagnostics.sys, "platform", "linux")
+    monkeypatch.setattr(sys, "platform", "linux")
     _write_proc_entry(tmp_path, 61, b"python3\x00script.py\x00")
     assert diagnostics._linux_daemon_candidates(str(tmp_path)) == []
