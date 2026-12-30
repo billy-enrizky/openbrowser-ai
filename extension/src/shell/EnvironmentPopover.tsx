@@ -236,7 +236,8 @@ export function EnvironmentPopover({
                   onClick={() => void tryAutoConnect()}
                   style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "6px 8px", borderRadius: 6, border: "1px solid var(--border)", background: "transparent", color: "inherit", cursor: "pointer" }}
                 >
-                  Auto-connect runtime
+                  {connecting ? <span className="spinner" aria-hidden="true" /> : null}
+                  {connecting ? "Connecting..." : "Auto-connect runtime"}
                 </button>
               )}
             </div>

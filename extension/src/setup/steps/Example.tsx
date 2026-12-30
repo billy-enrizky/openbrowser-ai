@@ -22,6 +22,7 @@ export function ExampleStep({
   const [round, setRound] = useState(0);
   const [done, setDone] = useState<boolean[]>(() => JOBS.map(() => false));
   const [finished, setFinished] = useState(false);
+  const [starting, setStarting] = useState(false);
 
   useEffect(() => {
     const timers = JOBS.map((job, index) =>
@@ -65,7 +66,11 @@ export function ExampleStep({
           variant="primary"
           className="setup-button"
           data-testid="setup-first-chat"
-          onClick={() => void (onStart ? onStart() : setup.finish())}
+          loading={starting}
+          onClick={() => {
+            setStarting(true);
+            void Promise.resolve(onStart ? onStart() : setup.finish()).finally(() => setStarting(false));
+          }}
         >
           Start my first chat
         </Button>

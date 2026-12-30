@@ -97,11 +97,8 @@ afterEach(async () => {
 });
 
 describe("SetupPage", () => {
-  it("the_sidebar_shows_projects_and_threads_by_default_and_offers_all_14_views", async () => {
-    const primary = [
-      ["projects", "Choose Project"],
-      ["threads", "Threads and Tasks"],
-    ];
+  it("the_sidebar_shows_threads_by_default_and_offers_all_13_views", async () => {
+    const primary = [["threads", "Threads and Tasks"]];
     const railHost = document.createElement("div");
     const railRoot = createRoot(railHost);
     await act(async () => {
@@ -121,8 +118,8 @@ describe("SetupPage", () => {
       el.getAttribute("data-view"),
       el.getAttribute("aria-label"),
     ]);
-    expect(allIcons).toHaveLength(14);
-    expect(allIcons.slice(0, 2)).toEqual(primary);
+    expect(allIcons).toHaveLength(13);
+    expect(allIcons.slice(0, 1)).toEqual(primary);
     await act(async () => {
       railRoot.unmount();
     });
@@ -142,9 +139,22 @@ describe("SetupPage", () => {
     const onNavigate = vi.fn();
     await render(<SetupPage setup={makeSetup({ step: "start" })} onNavigate={onNavigate} platform="mac" />);
     await act(async () => {
-      (container.querySelector('[data-view="projects"]') as HTMLButtonElement).click();
+      (container.querySelector('[data-view="threads"]') as HTMLButtonElement).click();
     });
-    expect(onNavigate).toHaveBeenCalledWith("projects");
+    expect(onNavigate).toHaveBeenCalledWith("threads");
+  });
+
+  it("the_install_line_carries_the_extension_id_when_chrome_exposes_it", async () => {
+    vi.stubGlobal("chrome", { runtime: { id: "cbanpfbkhhnjaphpknfloohodngpplip" } });
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    await render(<SetupPage setup={makeSetup({ step: "install" })} onNavigate={() => undefined} platform="mac" />);
+    const expected = "curl -fsSL https://openbrowser.me/install.sh | bash -s -- --extension-id cbanpfbkhhnjaphpknfloohodngpplip";
+    expect(container.querySelector("code")?.textContent).toBe(expected);
+    await act(async () => {
+      (container.querySelector("[data-testid=setup-copy-line]") as HTMLButtonElement).click();
+    });
+    expect(writeText).toHaveBeenCalledWith(expected);
   });
 
   it("shows the draft heading and main button on every step", async () => {
@@ -370,8 +380,8 @@ describe("SetupPage", () => {
   it("has a clear keyboard order and screen reader names", async () => {
     await render(<SetupPage setup={makeSetup({ step: "start" })} onNavigate={() => undefined} platform="mac" />);
     const focusables = [...container.querySelectorAll("button:not([disabled]), a[href], input, select, textarea")];
-    expect(focusables.slice(0, 3).every((el) => el.closest(".activity-rail") !== null)).toBe(true);
-    expect(focusables[3]?.textContent?.trim()).toBe("Get started");
+    expect(focusables.slice(0, 2).every((el) => el.closest(".activity-rail") !== null)).toBe(true);
+    expect(focusables[2]?.textContent?.trim()).toBe("Get started");
     expect(container.querySelector('[role="img"]')?.getAttribute("aria-label")).toBe("Step 1 of 5");
 
     await render(
@@ -416,5 +426,73 @@ describe("SetupPage", () => {
 
     await render(<SetupPage setup={makeSetup({ step: "start" })} onNavigate={() => undefined} platform="mac" />);
     expect(container.querySelector("[data-testid=setup-finish-later]")).toBeNull();
+  });
+
+  it("finish_later shows a spinner until the step is stored", async () => {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const setup = makeSetup({
+      step: "agents",
+      agents: [makeAgent({ id: "codex", name: "Codex" })],
+      finishLater: vi.fn(() => pending),
+    });
+    await render(<SetupPage setup={setup} onNavigate={() => undefined} platform="mac" />);
+    const later = container.querySelector("[data-testid=setup-finish-later]") as HTMLButtonElement;
+    await act(async () => {
+      later.click();
+    });
+    expect(later.disabled).toBe(true);
+    expect(later.querySelector(".spinner")).not.toBeNull();
+    await act(async () => {
+      release();
+      await pending;
+    });
+    expect(later.disabled).toBe(false);
+    expect(later.querySelector(".spinner")).toBeNull();
+  });
+
+  it("copy shows a spinner while the clipboard write is pending", async () => {
+    let release!: () => void;
+    const writeText = vi.fn(() => new Promise<void>((resolve) => { release = resolve; }));
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    await render(<SetupPage setup={makeSetup({ step: "install" })} onNavigate={() => undefined} platform="mac" />);
+    const button = container.querySelector("[data-testid=setup-copy-line]") as HTMLButtonElement;
+    await act(async () => {
+      button.click();
+    });
+    expect(button.disabled).toBe(true);
+    expect(button.querySelector(".spinner")).not.toBeNull();
+    await act(async () => {
+      release();
+    });
+    expect(button.disabled).toBe(false);
+    expect(button.querySelector(".spinner")).toBeNull();
+    expect(button.textContent?.trim()).toBe("Copied");
+  });
+
+  it("agent retry shows a spinner until the reinstall request settles", async () => {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const install = vi.fn(() => pending);
+    const setup = makeSetup({
+      step: "agents",
+      agents: [makeAgent({ id: "codex", name: "Codex" })],
+      progress: { codex: { state: "failed", error: "network" } },
+      install,
+    });
+    await render(<SetupPage setup={setup} onNavigate={() => undefined} platform="mac" />);
+    const retry = buttonNamed("Try again") as HTMLButtonElement;
+    expect(retry).toBeTruthy();
+    await act(async () => {
+      retry.click();
+    });
+    expect(retry.disabled).toBe(true);
+    expect(retry.querySelector(".spinner")).not.toBeNull();
+    await act(async () => {
+      release();
+      await pending;
+    });
+    expect(retry.disabled).toBe(false);
+    expect(retry.querySelector(".spinner")).toBeNull();
   });
 });

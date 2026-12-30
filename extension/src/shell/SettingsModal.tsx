@@ -123,6 +123,7 @@ export function SettingsModal({
   const [restoreSnapshotConfirmId, setRestoreSnapshotConfirmId] = useState<string | null>(null);
   const [deleteSnapshotConfirmId, setDeleteSnapshotConfirmId] = useState<string | null>(null);
   const [snapshotBusy, setSnapshotBusy] = useState<string | null>(null);
+  const [kbSaving, setKbSaving] = useState(false);
   const [kbDraft, setKbDraft] = useState<Record<string, string>>({});
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -368,6 +369,7 @@ export function SettingsModal({
   }
 
   const saveKeybindings = async () => {
+    if (kbSaving) return;
     const cleaned: Record<string, string> = {};
     const claimed = new Map<string, KeybindingAction>();
     for (const action of Object.keys(KEYBINDING_DEFAULTS) as KeybindingAction[]) {
@@ -385,7 +387,12 @@ export function SettingsModal({
       claimed.set(norm, action);
       cleaned[action] = norm;
     }
-    await patchPreference({ keybindings: cleaned });
+    setKbSaving(true);
+    try {
+      await patchPreference({ keybindings: cleaned });
+    } finally {
+      setKbSaving(false);
+    }
   };
 
   const createSettingsSnapshot = async () => {
@@ -908,7 +915,13 @@ export function SettingsModal({
                   </label>
                 ))}
                 <div style={{ display: "flex", gap: 8, paddingTop: 6 }}>
-                  <button type="button" data-testid="keybindings-save" onClick={() => void saveKeybindings()}>
+                  <button
+                    type="button"
+                    data-testid="keybindings-save"
+                    disabled={kbSaving}
+                    onClick={() => void saveKeybindings()}
+                  >
+                    {kbSaving ? <span className="spinner" aria-hidden="true" /> : null}
                     Save keybindings
                   </button>
                   <button

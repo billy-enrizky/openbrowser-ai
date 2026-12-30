@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSPr
 import { Menu } from "@base-ui/react/menu";
 import { toast } from "sonner";
 import { ArrowLeft, ArrowRight, ArrowUp, Check, ChevronLeft, ChevronRight, CircleAlert, Copy, Ellipsis, FileText, Focus, Folder, GitBranch, GitCompareArrows, GitPullRequest, Globe, Link2, ListTree, LoaderCircle, type LucideIcon, MessageSquareText, MonitorSmartphone, Navigation, PanelTop, Pencil, Pin, PinOff, Plus, RefreshCw, RotateCw, ScrollText, Search, ShieldCheck, Sparkles, SquareTerminal, Trash2, Users, Volume2, VolumeX, Wrench, X } from "lucide-react";
-import { Badge, Button, Card, CardHeader, EmptyState, Field, InlineMeta, Input, Select, ShowMore, Skeleton } from "../components/ui";
+import { Badge, Button, Card, CardHeader, EmptyState, Field, InlineMeta, Input, LoadingState, Select, ShowMore, Skeleton } from "../components/ui";
 import { RichText } from "../components/RichText";
 import { isRichText } from "../lib/rich-text";
 import { ExternalLink } from "../components/ExternalLink";
@@ -686,7 +686,10 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
                   <div className="browser-tab-main">
                     <div className="browser-tab-copy">
                       <div className="browser-tab-title-row">
-                        <p className="browser-tab-title">{label}</p>
+                        <p className="browser-tab-title">
+                          {label}
+                          {busy ? <span className="spinner" aria-hidden="true" /> : null}
+                        </p>
                         {workspaceTab ? <span className="browser-tab-badge browser-tab-badge-workspace">Workspace</span> : null}
                         {tab.active ? <span className="browser-tab-badge browser-tab-badge-focus">Active</span> : null}
                         {tab.in_scope ? <span className="browser-tab-badge browser-tab-badge-scope">In scope</span> : null}
@@ -1433,7 +1436,7 @@ export function TerminalPanel({ broker, thread }: { broker: BrokerClient; thread
               <Button data-testid="approve-terminal" variant="primary" onClick={() => void decideTerminal("approved")} loading={busy === "approval"}>
                 Approve and run
               </Button>
-              <Button variant="danger" onClick={() => void decideTerminal("declined")}>Decline</Button>
+              <Button data-testid="decline-terminal" variant="danger" onClick={() => void decideTerminal("declined")} loading={busy === "approval"}>Decline</Button>
             </div>
           </div>
         ) : null}
@@ -1522,6 +1525,7 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
   const [saveError, setSaveError] = useState("");
   const [saving, setSaving] = useState(false);
   const [reloading, setReloading] = useState(false);
+  const [fileBusy, setFileBusy] = useState(false);
   const [filter, setFilter] = useState("");
   const [limit, setLimit] = useState(200);
   const filterRef = useRef<HTMLInputElement>(null);
@@ -1731,6 +1735,7 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
           />
         </div>
       ) : null}
+      {fileBusy ? <LoadingState data-testid="file-loading">Loading file...</LoadingState> : null}
       {file ? (
         <div className="editor" data-testid="file-editor">
           <div className="editor-header">
@@ -1893,12 +1898,15 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
                     else if (entry.type === "file") {
                       resetEditorState();
                       setLoadError("");
+                      setFileBusy(true);
                       try {
                         const nextFile = await broker.request("project.read", { project_id: project.id || project.path, root: project.path, ...(worktreeId ? { worktree_id: worktreeId } : {}), path: entry.path });
                         setFile(nextFile);
                         setEditContent(String(nextFile?.content ?? ""));
                       } catch (error) {
                         setLoadError(editorErrorMessage(error, "Could not read the file"));
+                      } finally {
+                        setFileBusy(false);
                       }
                     }
                   }}

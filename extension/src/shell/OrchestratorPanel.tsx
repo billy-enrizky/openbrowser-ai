@@ -549,6 +549,7 @@ export function OrchestratorPanel({
             data-testid="orchestrator-refresh"
             onClick={() => void refresh()}
             disabled={!connected}
+            loading={loading}
           >
             <RefreshCw size={13} />
           </Button>
@@ -558,7 +559,7 @@ export function OrchestratorPanel({
       {!connected ? (
         <div className="orchestrator-notice" role="status">
           <span>Connect to the broker to launch and observe workers.</span>
-          <Button size="sm" variant="secondary" onClick={() => void refresh()}>Retry</Button>
+          <Button size="sm" variant="secondary" loading={loading} onClick={() => void refresh()}>Retry</Button>
         </div>
       ) : null}
 
@@ -680,7 +681,7 @@ export function OrchestratorPanel({
       {!unsupported && error ? (
         <div className="orchestrator-notice orchestrator-notice-error" role="alert">
           <span>{error}</span>
-          <Button size="sm" variant="secondary" onClick={() => void refresh()}>Retry</Button>
+          <Button size="sm" variant="secondary" loading={loading} onClick={() => void refresh()}>Retry</Button>
         </div>
       ) : null}
 

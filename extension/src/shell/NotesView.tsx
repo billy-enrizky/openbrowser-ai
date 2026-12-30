@@ -461,6 +461,7 @@ export function NotesView({
             variant="secondary"
             size="sm"
             data-testid="notes-retry"
+            loading={loading}
             onClick={() => void load(projectId || undefined)}
           >
             Retry

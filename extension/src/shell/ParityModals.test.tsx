@@ -1879,6 +1879,42 @@ describe("Parity modals and workbench surfaces", () => {
     expect(container.querySelector("[data-testid=thread-draft-status]")).toBeNull();
   });
 
+  it("shows a spinner on the draft status while the draft save is in flight", async () => {
+    useWorkspaceStore.setState({ status: "connected", capabilities: testCapabilities, selection: testSelection, host: testCapabilities.host });
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const broker = makeMockBroker(async (method) => {
+      if (method === "thread.get") return { messages: [], queue: null };
+      if (method === "run.list") return { runs: [] };
+      if (method === "audit.list") return { events: [] };
+      if (method === "thread.queue.list") return { queue: null };
+      if (method === "thread.draft.save") {
+        await gate;
+        return { draft: { thread_id: "t-1", content: "Draft in flight" } };
+      }
+      return {};
+    });
+    await act(async () => {
+      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+    });
+    await settle();
+    const textarea = container.querySelector("#thread-composer") as HTMLTextAreaElement;
+    await act(async () => {
+      setNativeValue(textarea, "Draft in flight");
+    });
+    await settle(620);
+    const status = container.querySelector("[data-testid=thread-draft-status]");
+    expect(status?.textContent).toContain("Saving");
+    expect(status?.querySelector(".spinner")).not.toBeNull();
+    await act(async () => {
+      release();
+    });
+    await settle();
+    expect(container.querySelector("[data-testid=thread-draft-status]")?.textContent).toBe("Draft saved");
+  });
+
   it.each([
     { start: "succeeds", typed: "Next question", kept: "Next question" },
     { start: "fails", typed: "", kept: "First question" },

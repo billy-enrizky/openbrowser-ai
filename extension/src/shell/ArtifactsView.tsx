@@ -392,7 +392,7 @@ export function ArtifactsView({ broker }: { broker: BrokerClient }) {
       ) : loadError ? (
         <div className="resource-state resource-state-error" role="alert" data-testid="artifacts-error">
           <span>{loadError}</span>
-          <Button variant="secondary" size="sm" data-testid="artifacts-retry" onClick={() => void load()}>
+          <Button variant="secondary" size="sm" data-testid="artifacts-retry" loading={loading} onClick={() => void load()}>
             Retry
           </Button>
         </div>

@@ -27,7 +27,7 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { Badge, Button, Card, CardHeader, EmptyState, Field, InlineMeta, Input, Select, ShowMore, Skeleton } from "../components/ui";
+import { Badge, Button, Card, CardHeader, EmptyState, Field, InlineMeta, Input, LoadingState, Select, ShowMore, Skeleton } from "../components/ui";
 import { ExternalLink } from "../components/ExternalLink";
 import { RichText } from "../components/RichText";
 import { isRichText } from "../lib/rich-text";
@@ -494,6 +494,9 @@ export function ThreadsView({
   const [loading, setLoading] = useState(Boolean(thread));
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [pinning, setPinning] = useState(false);
+  const [severalBusy, setSeveralBusy] = useState(false);
+  const [attaching, setAttaching] = useState(false);
   const [activeRun, setActiveRun] = useState<AgentRun | null>(null);
   const [lastRun, setLastRun] = useState<AgentRun | null>(null);
   const [runRecords, setRunRecords] = useState<AgentRun[]>([]);
@@ -513,6 +516,7 @@ export function ThreadsView({
   const runDraftRef = useRef<RunDraft | null>(null);
   const [queueState, setQueueState] = useState<ThreadQueueState | null>(null);
   const [queueBusy, setQueueBusy] = useState<string | null>(null);
+  const [sharingTabId, setSharingTabId] = useState<string | null>(null);
   const [draftStatus, setDraftStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [draftRestored, setDraftRestored] = useState(false);
   const [mentionOpen, setMentionOpen] = useState(false);
@@ -1092,11 +1096,14 @@ export function ThreadsView({
   };
 
   const toggleSeveralAgents = async () => {
-    if (!thread) return;
+    if (!thread || severalBusy) return;
+    setSeveralBusy(true);
     try {
       await update({ several_agents: !thread.several_agents });
     } catch (error) {
       toast.error(userErrorMessage(error, "Could not change the Several agents switch"));
+    } finally {
+      setSeveralBusy(false);
     }
   };
 
@@ -1201,11 +1208,16 @@ export function ThreadsView({
   };
 
   const shareMentionedTab = async (tab: BrowserTab) => {
+    const key = String(tab.tab_id);
+    if (sharingTabId) return;
+    setSharingTabId(key);
     try {
       await useWorkspaceStore.getState().toggleScope(tab);
       toast.success(`Shared ${tabMentionLabel(tab)} with the workspace`);
     } catch (error) {
       toast.error(userErrorMessage(error, "Could not share tab"));
+    } finally {
+      setSharingTabId(null);
     }
   };
 
@@ -1264,7 +1276,8 @@ export function ThreadsView({
   }, [thread?.thread_id, ctrlTTargetRunId, toggleToolActivity]);
 
   const attachFile = async (file: File) => {
-    if (!thread) return;
+    if (!thread || attaching) return;
+    setAttaching(true);
     try {
       if (file.size > 256 * 1024) throw new Error("Attachments are limited to 256 KiB.");
       const content = `Attachment ${file.name}:\n${await file.text()}`;
@@ -1281,6 +1294,8 @@ export function ThreadsView({
       toast.success(`Attached ${file.name}`);
     } catch (error) {
       toast.error(userErrorMessage(error, "Attachment failed"));
+    } finally {
+      setAttaching(false);
     }
   };
 
@@ -1288,6 +1303,18 @@ export function ThreadsView({
     if (!thread) return;
     await broker.request("thread.update", { thread_id: thread.thread_id, patch });
     onRefresh();
+  };
+
+  const togglePin = async () => {
+    if (!thread || pinning) return;
+    setPinning(true);
+    try {
+      await update({ pinned: !thread.pinned });
+    } catch (error) {
+      toast.error(userErrorMessage(error, "Could not update this thread"));
+    } finally {
+      setPinning(false);
+    }
   };
 
   if (!thread) {
@@ -1327,7 +1354,7 @@ export function ThreadsView({
             {activeStatus ? <LoaderCircle size={13} className={activeRun ? "spin" : ""} aria-hidden="true" /> : null}
             {activeStatus ?? threadStatus}
           </span>
-          <Button size="sm" variant="ghost" onClick={() => void update({ pinned: !thread.pinned })}>
+          <Button data-testid="thread-pin" size="sm" variant="ghost" loading={pinning} onClick={() => void togglePin()}>
             {thread.pinned ? <PinOff size={14} /> : <Pin size={14} />}
             {thread.pinned ? "Unpin" : "Pin"}
           </Button>
@@ -1666,10 +1693,11 @@ export function ThreadsView({
                       className="composer-mention-share"
                       data-testid={`composer-tab-mention-share-${tabId}`}
                       title={statusTitle}
+                      disabled={sharingTabId !== null}
                       onClick={() => void shareMentionedTab(tab)}
                     >
-                      <ShieldCheck size={11} aria-hidden="true" />
-                      Share
+                      {sharingTabId !== null ? <span className="spinner" aria-hidden="true" /> : <ShieldCheck size={11} aria-hidden="true" />}
+                      {sharingTabId !== null ? "Sharing" : "Share"}
                     </button>
                   ) : null}
                 </span>
@@ -1703,7 +1731,7 @@ export function ThreadsView({
             >
               <AtSign size={15} />
             </Button>
-            <Button className="composer-attach" size="icon" variant="ghost" aria-label="Attach file" title="Attach file" onClick={() => fileInputRef.current?.click()}><Paperclip size={15} /></Button>
+            <Button className="composer-attach" size="icon" variant="ghost" aria-label="Attach file" title="Attach file" data-testid="composer-attach" loading={attaching} onClick={() => fileInputRef.current?.click()}><Paperclip size={15} /></Button>
             {capabilities ? (
               <>
                 <Select aria-label="Harness" data-testid="thread-harness-select" value={selection?.harness_id ?? ""} onChange={(event) => void selectHarness(event.target.value)}>
@@ -1745,6 +1773,7 @@ export function ThreadsView({
                 data-testid="thread-several-agents"
                 aria-pressed={severalAgents}
                 title="Let the agent split this message between helpers"
+                loading={severalBusy}
                 onClick={() => void toggleSeveralAgents()}
               >
                 <Users size={14} aria-hidden="true" />
@@ -1755,6 +1784,7 @@ export function ThreadsView({
           <div className="composer-submit">
             {draftStatus !== "idle" && draft.trim() ? (
               <span className="draft-status" data-testid="thread-draft-status" data-status={draftStatus}>
+                {draftStatus === "saving" ? <span className="spinner" aria-hidden="true" /> : null}
                 {draftStatus === "saving" ? "Saving" : draftStatus === "saved" ? "Draft saved" : "Draft save failed"}
               </span>
             ) : null}
@@ -2325,13 +2355,13 @@ export function AutomationsView({ broker }: { broker: BrokerClient }) {
     <div className="view-stack">
       <header className="view-header">
         <h1>Scheduled work and bots</h1>
-        <Button variant="secondary" data-testid="automations-refresh" onClick={() => void load()}>Refresh</Button>
+        <Button variant="secondary" data-testid="automations-refresh" loading={loading} disabled={loading} onClick={() => void load()}>Refresh</Button>
       </header>
       {error ? (
         <div className="resource-state resource-state-error" role="alert" data-testid="automations-error">
           <span>{error.message}</span>
           {error.scope === "list" ? (
-            <Button variant="secondary" size="sm" data-testid="automations-retry" onClick={() => void load()}>Retry</Button>
+            <Button variant="secondary" size="sm" data-testid="automations-retry" loading={loading} onClick={() => void load()}>Retry</Button>
           ) : (
             <Button variant="secondary" size="sm" data-testid="automations-error-dismiss" onClick={() => setError(null)}>Dismiss</Button>
           )}
@@ -2459,13 +2489,13 @@ export function ConnectorsView({ broker }: { broker: BrokerClient }) {
     <div className="view-stack">
       <header className="view-header">
         <h1>Services and webhooks</h1>
-        <Button variant="secondary" data-testid="connectors-refresh" onClick={() => void load()}>Refresh</Button>
+        <Button variant="secondary" data-testid="connectors-refresh" loading={loading} disabled={loading} onClick={() => void load()}>Refresh</Button>
       </header>
       {error ? (
         <div className="resource-state resource-state-error" role="alert" data-testid="connectors-error">
           <span>{error.message}</span>
           {error.scope === "list" ? (
-            <Button variant="secondary" size="sm" data-testid="connectors-retry" onClick={() => void load()}>Retry</Button>
+            <Button variant="secondary" size="sm" data-testid="connectors-retry" loading={loading} onClick={() => void load()}>Retry</Button>
           ) : (
             <Button variant="secondary" size="sm" data-testid="connectors-error-dismiss" onClick={() => setError(null)}>Dismiss</Button>
           )}
@@ -2588,7 +2618,7 @@ export function SkillsView({ broker }: { broker: BrokerClient }) {
       <header className="view-header">
         <h1>OpenBrowser CLI and MCP skills</h1>
         <div className="view-header-actions">
-          <Button variant="secondary" data-testid="skills-refresh" onClick={() => void load()}>Refresh</Button>
+          <Button variant="secondary" data-testid="skills-refresh" loading={loading} disabled={loading} onClick={() => void load()}>Refresh</Button>
           <Button variant="primary" onClick={() => void install()} disabled={!inventory?.valid || installing} loading={installing}>Install or refresh</Button>
         </div>
       </header>
@@ -2596,7 +2626,7 @@ export function SkillsView({ broker }: { broker: BrokerClient }) {
         <div className="resource-state resource-state-error" role="alert" data-testid="skills-error">
           <span>{error.message}</span>
           {error.scope === "list" ? (
-            <Button variant="secondary" size="sm" data-testid="skills-retry" onClick={() => void load()}>Retry</Button>
+            <Button variant="secondary" size="sm" data-testid="skills-retry" loading={loading} onClick={() => void load()}>Retry</Button>
           ) : (
             <Button variant="secondary" size="sm" data-testid="skills-error-dismiss" onClick={() => setError(null)}>Dismiss</Button>
           )}
@@ -2712,7 +2742,7 @@ export function SearchView({ broker, query, onQueryChange, onOpenThread }: { bro
 export function RuntimeConnectionCard({ broker }: { broker: BrokerClient }) {
   const [brokerUrl, setBrokerUrl] = useState(broker.connectedUrl ?? "ws://127.0.0.1:8765");
   const [pairingCode, setPairingCode] = useState("");
-  const [busy, setBusy] = useState<null | "auto" | "manual">(null);
+  const [busy, setBusy] = useState<null | "auto" | "manual" | "disconnect">(null);
   const editedUrlRef = useRef(false);
   useEffect(() => {
     if (!editedUrlRef.current && broker.status === "connected" && broker.connectedUrl) {
@@ -2740,6 +2770,16 @@ export function RuntimeConnectionCard({ broker }: { broker: BrokerClient }) {
       toast.success("Runtime connected");
     } catch (error) {
       toast.error(userErrorMessage(error, "Could not connect to runtime"));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const disconnect = async () => {
+    setBusy("disconnect");
+    try {
+      await broker.disconnect();
+    } catch (error) {
+      toast.error(userErrorMessage(error, "Could not disconnect"));
     } finally {
       setBusy(null);
     }
@@ -2791,7 +2831,7 @@ export function RuntimeConnectionCard({ broker }: { broker: BrokerClient }) {
           {connected ? "Reconnect with code" : "Connect with code"}
         </Button>
         {broker.status !== "disconnected" ? (
-          <Button variant="ghost" onClick={() => void broker.disconnect()}>
+          <Button variant="ghost" loading={busy === "disconnect"} onClick={() => void disconnect()}>
             Disconnect
           </Button>
         ) : null}
@@ -2804,6 +2844,7 @@ export function SettingsView({ broker, theme, setTheme }: { broker: BrokerClient
   const [settings, setSettings] = useState<any>(null);
   const [audit, setAudit] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [auditBusy, setAuditBusy] = useState(false);
   const [auditLimit, setAuditLimit] = useState(50);
   useEffect(() => {
     if (broker.status === "connected") {
@@ -2826,7 +2867,28 @@ export function SettingsView({ broker, theme, setTheme }: { broker: BrokerClient
         {loading ? <Skeleton rows={5} label="Loading runtime settings" /> : <pre className="receipt-inline">{JSON.stringify(settings, null, 2)}</pre>}
       </Card>
       <Card>
-        <CardHeader title="Audit log" action={<Button size="sm" variant="secondary" onClick={async () => setAudit((await broker.request("audit.list", { limit: 100 })).events)}>Load audit</Button>} />
+        <CardHeader
+          title="Audit log"
+          action={
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={auditBusy}
+              onClick={async () => {
+                setAuditBusy(true);
+                try {
+                  setAudit((await broker.request("audit.list", { limit: 100 })).events);
+                } catch (error) {
+                  toast.error(userErrorMessage(error, "Could not load the audit log"));
+                } finally {
+                  setAuditBusy(false);
+                }
+              }}
+            >
+              Load audit
+            </Button>
+          }
+        />
         <div className="log">{audit.slice(0, auditLimit).map((event) => <p key={event.seq}>#{event.seq} {eventLabel(event.event)}</p>)}</div>
         {auditLimit < audit.length ? <ShowMore onClick={() => setAuditLimit((value) => value + 50)} /> : null}
       </Card>
@@ -2840,10 +2902,14 @@ export function ImportsView({ broker }: { broker: BrokerClient }) {
   const [status, setStatus] = useState<ImportStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
+  const [autoBusy, setAutoBusy] = useState(false);
+  const [harnessBusy, setHarnessBusy] = useState<string | null>(null);
+  const [purgeBusy, setPurgeBusy] = useState(false);
+  const [sessionsBusy, setSessionsBusy] = useState(false);
   const [sessionLimit, setSessionLimit] = useState(10);
   const [sessionHasMore, setSessionHasMore] = useState(false);
   const [sessionNextOffset, setSessionNextOffset] = useState(0);
-  const [opened, setOpened] = useState<{ key: string; messages?: { role: string; content: string }[]; hasEarlier?: boolean; error?: string } | null>(null);
+  const [opened, setOpened] = useState<{ key: string; loading?: boolean; messages?: { role: string; content: string }[]; hasEarlier?: boolean; error?: string } | null>(null);
 
   const load = async () => {
     setLoading(true);
@@ -2866,16 +2932,24 @@ export function ImportsView({ broker }: { broker: BrokerClient }) {
   };
 
   const showMoreSessions = async () => {
-    if (sessionLimit >= sessions.length && sessionHasMore) {
-      const next = await broker.request("imports.sessions", { limit: 100, offset: sessionNextOffset });
-      setSessions((current) => {
-        const seen = new Set(current.map(importedSessionKey));
-        return [...current, ...(next.sessions ?? []).filter((session: ImportedSession) => !seen.has(importedSessionKey(session)))];
-      });
-      setSessionHasMore(Boolean(next.has_more));
-      setSessionNextOffset(Number(next.next_offset ?? sessionNextOffset));
+    if (sessionsBusy) return;
+    setSessionsBusy(true);
+    try {
+      if (sessionLimit >= sessions.length && sessionHasMore) {
+        const next = await broker.request("imports.sessions", { limit: 100, offset: sessionNextOffset });
+        setSessions((current) => {
+          const seen = new Set(current.map(importedSessionKey));
+          return [...current, ...(next.sessions ?? []).filter((session: ImportedSession) => !seen.has(importedSessionKey(session)))];
+        });
+        setSessionHasMore(Boolean(next.has_more));
+        setSessionNextOffset(Number(next.next_offset ?? sessionNextOffset));
+      }
+      setSessionLimit((value) => value + 10);
+    } catch (error) {
+      toast.error(userErrorMessage(error, "Could not load more sessions"));
+    } finally {
+      setSessionsBusy(false);
     }
-    setSessionLimit((value) => value + 10);
   };
 
   useEffect(() => {
@@ -2900,25 +2974,35 @@ export function ImportsView({ broker }: { broker: BrokerClient }) {
   };
 
   const toggleAuto = async (enabled: boolean) => {
+    if (autoBusy) return;
+    setAutoBusy(true);
     try {
       await broker.request("imports.auto.set", { enabled });
       setStatus((current) => (current ? { ...current, auto_import: enabled } : current));
     } catch (error) {
       toast.error(userErrorMessage(error, "Could not change automatic import"));
+    } finally {
+      setAutoBusy(false);
     }
   };
 
   const toggleHarness = async (harness: ImportedHarness) => {
+    if (harnessBusy) return;
+    setHarnessBusy(harness.id);
     try {
       await broker.request("imports.harness.set", { harness_id: harness.id, enabled: !harness.enabled });
       await load();
     } catch (error) {
       toast.error(userErrorMessage(error, "Could not change this agent"));
+    } finally {
+      setHarnessBusy(null);
     }
   };
 
   const purge = async () => {
+    if (purgeBusy) return;
     if (!window.confirm("Remove all sessions from this list? The files of your agents stay as they are.")) return;
+    setPurgeBusy(true);
     try {
       const result = await broker.request("imports.purge", {});
       toast.success(`Removed ${result.deleted} ${result.deleted === 1 ? "session" : "sessions"}`);
@@ -2926,6 +3010,8 @@ export function ImportsView({ broker }: { broker: BrokerClient }) {
       await load();
     } catch (error) {
       toast.error(userErrorMessage(error, "Could not remove the sessions"));
+    } finally {
+      setPurgeBusy(false);
     }
   };
 
@@ -2935,7 +3021,7 @@ export function ImportsView({ broker }: { broker: BrokerClient }) {
       setOpened(null);
       return;
     }
-    setOpened({ key });
+    setOpened({ key, loading: true });
     const show = (result: Omit<NonNullable<typeof opened>, "key">) =>
       setOpened((current) => (current?.key === key ? { key, ...result } : current));
     try {
@@ -2956,14 +3042,15 @@ export function ImportsView({ broker }: { broker: BrokerClient }) {
       </header>
       <Card>
         <label className="toggle-row" title="Lists new sessions of your agents. Files that hold keys are skipped.">
-          <input type="checkbox" checked={status?.auto_import ?? false} onChange={(event) => void toggleAuto(event.target.checked)} />
+          <input type="checkbox" checked={status?.auto_import ?? false} disabled={autoBusy} onChange={(event) => void toggleAuto(event.target.checked)} />
           Import local sessions automatically
+          {autoBusy ? <span className="spinner" aria-hidden="true" /> : null}
         </label>
         {lastRun?.session_files_truncated ? <p className="muted">Only the newest sessions of each agent are listed.</p> : null}
         {lastRun?.session_scan_truncated ? <p className="muted">Some folders were not read. Older sessions can be missing.</p> : null}
         {status?.last_error ? <p className="error-text">{status.last_error}</p> : null}
         <div className="button-row">
-          <Button size="sm" variant="danger" onClick={() => void purge()}>Remove imported sessions</Button>
+          <Button size="sm" variant="danger" loading={purgeBusy} onClick={() => void purge()}>Remove imported sessions</Button>
         </div>
       </Card>
       {loading && harnesses.length === 0 ? <Skeleton rows={4} label="Loading imports" /> : null}
@@ -2984,7 +3071,7 @@ export function ImportsView({ broker }: { broker: BrokerClient }) {
               <Button size="sm" variant="secondary" loading={running} disabled={!harness.enabled} onClick={() => void runImport([harness.id])}>
                 Import
               </Button>
-              <Button size="sm" variant="ghost" onClick={() => void toggleHarness(harness)}>
+              <Button size="sm" variant="ghost" loading={harnessBusy === harness.id} onClick={() => void toggleHarness(harness)}>
                 {harness.enabled ? "Disable" : "Enable"}
               </Button>
             </div>
@@ -3006,13 +3093,14 @@ export function ImportsView({ broker }: { broker: BrokerClient }) {
                   <span>{session.project}</span>
                   {typeof session.messages === "number" ? <span>{counted(session.messages, "message")}</span> : null}
                 </button>
+                {isOpen && opened.loading ? <LoadingState className="import-session-loading">Loading messages...</LoadingState> : null}
                 {isOpen && opened.error ? <p className="error-text" role="alert">{opened.error}</p> : null}
                 {isOpen && opened.messages ? <SessionMessages messages={opened.messages} hasEarlier={Boolean(opened.hasEarlier)} /> : null}
               </div>
             );
           })}
         </div>
-        {sessionLimit < sessions.length || sessionHasMore ? <ShowMore onClick={() => void showMoreSessions()} /> : null}
+        {sessionLimit < sessions.length || sessionHasMore ? <ShowMore onClick={() => void showMoreSessions()} loading={sessionsBusy} /> : null}
       </Card>
     </div>
   );

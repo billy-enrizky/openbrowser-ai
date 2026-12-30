@@ -5,7 +5,6 @@ mod extension_ids;
 mod install;
 
 use clap::Parser;
-use extension_ids::discover_extension_ids;
 use install::{default_install_dir, install, Binaries};
 use openbrowser_broker_core::protocol::valid_extension_id;
 use serde_json::json;
@@ -69,11 +68,19 @@ fn main() {
             push_valid(&mut ids, part.trim());
         }
     }
-    for id in discover_extension_ids(&home, platform) {
+    let discovery = extension_ids::discover_extension_ids_report(&home, platform);
+    for id in discovery.ids {
         push_valid(&mut ids, &id);
     }
     if ids.is_empty() {
         eprintln!("Open the OpenBrowser extension in your browser, then run this again.");
+        if !discovery.blocked_browser_dirs.is_empty() {
+            eprintln!("This Terminal cannot read the browser profile folder. Pass the extension id directly:");
+            eprintln!(
+                "  curl -fsSL https://openbrowser.me/install.sh | bash -s -- --extension-id <id>"
+            );
+            eprintln!("Copy the install line from the OpenBrowser setup page, or find the id on the card at chrome://extensions.");
+        }
         std::process::exit(2);
     }
     let dir = args

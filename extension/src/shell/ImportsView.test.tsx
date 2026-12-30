@@ -142,6 +142,133 @@ describe("ImportsView", () => {
     await vi.waitFor(() => expect(container.querySelectorAll("[data-testid^=imported-session-]").length).toBe(14));
   });
 
+  it("shows a spinner while a session opens, then its messages", async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const broker = makeBroker({
+      "agent_sessions.open": async () => {
+        await gate;
+        return {
+          session: session(1),
+          messages: [{ role: "user", kind: "chat", content: "Where is the login page?" }],
+          has_earlier: false,
+        };
+      },
+    });
+    await show(broker);
+    await click("Question 1");
+    const loading = container.querySelector(".import-session-loading");
+    expect(loading?.textContent).toContain("Loading messages");
+    expect(loading?.querySelector(".spinner")).not.toBeNull();
+    await act(async () => {
+      release();
+    });
+    await vi.waitFor(() => expect(container.textContent).toContain("Where is the login page?"));
+    expect(container.querySelector(".import-session-loading")).toBeNull();
+  });
+
+  it("shows a spinner while the automatic import setting saves", async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const broker = makeBroker({
+      "imports.auto.set": async () => {
+        await gate;
+        return {};
+      },
+    });
+    await show(broker);
+    const checkbox = container.querySelector("input[type=checkbox]") as HTMLInputElement;
+    await act(async () => {
+      checkbox.click();
+    });
+    expect(checkbox.disabled).toBe(true);
+    expect(container.querySelector(".toggle-row .spinner")).not.toBeNull();
+    await act(async () => {
+      release();
+    });
+    await vi.waitFor(() => expect((container.querySelector("input[type=checkbox]") as HTMLInputElement).disabled).toBe(false));
+    expect(container.querySelector(".toggle-row .spinner")).toBeNull();
+  });
+
+  it("shows a spinner on a harness button while the harness setting saves", async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const broker = makeBroker({
+      "imports.harness.set": async () => {
+        await gate;
+        return {};
+      },
+    });
+    await show(broker);
+    const disable = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Disable")) as HTMLButtonElement;
+    expect(disable).toBeTruthy();
+    await act(async () => {
+      disable.click();
+    });
+    expect(disable.disabled).toBe(true);
+    expect(disable.querySelector(".spinner")).not.toBeNull();
+    await act(async () => {
+      release();
+    });
+    await vi.waitFor(() => expect(disable.disabled).toBe(false));
+  });
+
+  it("shows a spinner on Remove imported sessions while the purge runs", async () => {
+    vi.stubGlobal("confirm", () => true);
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const broker = makeBroker({
+      "imports.purge": async () => {
+        await gate;
+        return { deleted: 2, harnesses: ["codex"], remaining: 0 };
+      },
+    });
+    await show(broker);
+    const purge = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Remove imported sessions")) as HTMLButtonElement;
+    await act(async () => {
+      purge.click();
+    });
+    expect(purge.disabled).toBe(true);
+    expect(purge.querySelector(".spinner")).not.toBeNull();
+    await act(async () => {
+      release();
+    });
+    await vi.waitFor(() => expect(toast.success).toHaveBeenCalledWith("Removed 2 sessions"));
+  });
+
+  it("shows a spinner on Show more while the next page loads", async () => {
+    const all = Array.from({ length: 14 }, (_, index) => session(index + 1));
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const broker = makeBroker({
+      "imports.sessions": async ({ offset = 0 }) => {
+        if (offset > 0) await gate;
+        return { sessions: all.slice(offset, offset + 10), next_offset: Math.min(offset + 10, 14), has_more: offset === 0 };
+      },
+    });
+    await show(broker);
+    const more = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Show more")) as HTMLButtonElement;
+    await act(async () => {
+      more.click();
+    });
+    expect(more.disabled).toBe(true);
+    expect(more.querySelector(".spinner")).not.toBeNull();
+    await act(async () => {
+      release();
+    });
+    await vi.waitFor(() => expect(container.querySelectorAll("[data-testid^=imported-session-]").length).toBe(14));
+  });
+
   it("explains a list that is not complete", async () => {
     const broker = makeBroker({
       "imports.status": () => ({ auto_import: true, last_error: "OpenCode history could not be read: locked", last_run: { sessions: { session_files_truncated: true } } }),

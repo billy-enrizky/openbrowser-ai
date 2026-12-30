@@ -40,6 +40,7 @@ export interface SetupPageProps {
 export function SetupPage({ setup, onNavigate, onStartChat, platform }: SetupPageProps) {
   const resolvedPlatform = platform ?? detectPlatform();
   const [override, setOverride] = useState<SetupStep | null>(null);
+  const [finishing, setFinishing] = useState(false);
   useEffect(() => {
     setOverride(null);
   }, [setup.step]);
@@ -125,8 +126,14 @@ export function SetupPage({ setup, onNavigate, onStartChat, platform }: SetupPag
               type="button"
               className="setup-link setup-skip"
               data-testid="setup-finish-later"
-              onClick={() => void setup.finishLater()}
+              disabled={finishing}
+              onClick={() => {
+                if (finishing) return;
+                setFinishing(true);
+                void setup.finishLater().finally(() => setFinishing(false));
+              }}
             >
+              {finishing ? <span className="spinner" aria-hidden="true" /> : null}
               Finish later
             </button>
           ) : null}

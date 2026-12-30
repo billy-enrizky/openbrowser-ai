@@ -479,7 +479,7 @@ export function PluginsView({ broker, shortcut }: { broker: BrokerClient; shortc
       ) : loadError ? (
         <div className="resource-state resource-state-error" role="alert" data-testid="plugins-error">
           <span>{loadError}</span>
-          <Button variant="secondary" size="sm" data-testid="plugins-retry" onClick={() => void load()}>
+          <Button variant="secondary" size="sm" data-testid="plugins-retry" loading={loading} onClick={() => void load()}>
             Retry
           </Button>
         </div>

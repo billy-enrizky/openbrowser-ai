@@ -73,6 +73,56 @@ describe("TerminalPanel command approval workbench", () => {
     expect(container.textContent).not.toContain("/bin/sh");
   });
 
+  it("shows a spinner on both approval buttons while a decision is in flight", async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const broker = makeMockBroker(async (method) => {
+      if (method === "terminal.list") return { terminals: [] };
+      if (method === "terminal.request")
+        return {
+          request_id: "req-busy",
+          command_hash: "hash-busy",
+          argv: ["/bin/sh", "-c", "echo openbrowser-broker-ok; sleep 30"],
+          cwd: "/tmp/project",
+          env_keys: [],
+          permission_mode: "supervised",
+          provenance: { kind: "user", surface: "terminal-inspector" },
+          timeout_seconds: 60,
+          requires_approval: true,
+        };
+      if (method === "approval.decide") {
+        await gate;
+        return { decided: true };
+      }
+      return {};
+    });
+    await act(async () => {
+      root.render(<TerminalPanel broker={broker} thread={null} />);
+    });
+    await settle();
+    await act(async () => {
+      (container.querySelector("[data-testid=request-terminal]") as HTMLButtonElement).click();
+    });
+    await settle();
+    const decline = container.querySelector("[data-testid=decline-terminal]") as HTMLButtonElement;
+    const approve = container.querySelector("[data-testid=approve-terminal]") as HTMLButtonElement;
+    await act(async () => {
+      decline.click();
+    });
+    await settle();
+    expect(decline.disabled).toBe(true);
+    expect(decline.querySelector(".spinner")).not.toBeNull();
+    expect(approve.disabled).toBe(true);
+    expect(approve.querySelector(".spinner")).not.toBeNull();
+    await act(async () => {
+      release();
+    });
+    await settle();
+    expect(useWorkspaceStore.getState().terminalRequest).toBeNull();
+  });
+
   it("requests approval, starts on approval, stops with proof, and builds a local receipt", async () => {
     const broker = makeMockBroker(async (method) => {
       if (method === "terminal.list") return { terminals: [] };

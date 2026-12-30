@@ -518,3 +518,12 @@
   align-items: center;
   gap: 10px;
 }
+.setup-loading {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  background: var(--canvas);
+  color: var(--text);
+  font-size: 14px;
+}

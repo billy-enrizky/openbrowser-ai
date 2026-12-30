@@ -128,7 +128,8 @@ describe("Workspace views schema resilience", () => {
     });
 
     expect(container.querySelector('[data-view="home"]')).toBeNull();
-    expect(container.querySelector('[data-view="projects"]')).not.toBeNull();
+    expect(container.querySelector('[data-view="projects"]')).toBeNull();
+    expect(container.querySelector('[data-view="threads"]')).not.toBeNull();
     expect(container.textContent).not.toContain("Validate source");
 
     await act(async () => {
@@ -633,5 +634,35 @@ describe("Workspace views schema resilience", () => {
       (container.querySelector("[data-testid=connectors-error-dismiss]") as HTMLButtonElement).click();
     });
     expect(container.querySelector("[data-testid=connectors-error]")).toBeNull();
+  });
+
+  it("shows a spinner on AutomationsView refresh while the list request is pending", async () => {
+    let release!: () => void;
+    let calls = 0;
+    const broker = makeBroker(async (method) => {
+      if (method === "automation.list") {
+        calls += 1;
+        if (calls === 1) return { automations: [automationRecord()] };
+        await new Promise<void>((resolve) => { release = resolve; });
+        return { automations: [automationRecord()] };
+      }
+      return {};
+    });
+    await act(async () => {
+      root.render(<AutomationsView broker={broker} />);
+    });
+    await settle();
+    const refresh = container.querySelector("[data-testid=automations-refresh]") as HTMLButtonElement;
+    await act(async () => {
+      refresh.click();
+    });
+    expect(refresh.disabled).toBe(true);
+    expect(refresh.querySelector(".spinner")).not.toBeNull();
+    await act(async () => {
+      release();
+    });
+    await settle();
+    expect(refresh.disabled).toBe(false);
+    expect(refresh.querySelector(".spinner")).toBeNull();
   });
 });

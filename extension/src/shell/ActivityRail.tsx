@@ -1,4 +1,4 @@
-import { ArchiveRestore, Blocks, Bot, BotMessageSquare, ChevronDown, ChevronUp, FolderGit2, History, MessagesSquare, Package, Plug, Puzzle, Search, Settings, SquareKanban, StickyNote } from "lucide-react";
+import { ArchiveRestore, Blocks, Bot, BotMessageSquare, ChevronDown, ChevronUp, History, MessagesSquare, Package, Plug, Puzzle, Search, Settings, SquareKanban, StickyNote } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 export type ViewId = "projects" | "threads" | "bots" | "automations" | "connectors" | "artifacts" | "skills" | "plugins" | "boards" | "imports" | "session-vault" | "search" | "notes" | "settings";
@@ -11,7 +11,6 @@ interface RailItem {
 }
 
 const ITEMS: RailItem[] = [
-  { id: "projects", label: "Choose Project", icon: <FolderGit2 size={16} strokeWidth={1.75} />, primary: true },
   { id: "threads", label: "Threads and Tasks", icon: <MessagesSquare size={16} strokeWidth={1.75} />, primary: true },
   { id: "bots", label: "Bots", icon: <BotMessageSquare size={16} strokeWidth={1.75} /> },
   { id: "automations", label: "Automations and Bots", icon: <Bot size={16} strokeWidth={1.75} /> },

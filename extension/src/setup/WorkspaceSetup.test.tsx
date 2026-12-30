@@ -119,6 +119,15 @@ function railButton(view: string) {
   return container.querySelector(`.activity-rail [data-view="${view}"]`) as HTMLButtonElement | null;
 }
 
+async function openRailView(view: string) {
+  if (!railButton(view)) {
+    (container.querySelector("[data-testid=activity-rail-more]") as HTMLButtonElement | null)?.click();
+    await settle();
+  }
+  railButton(view)?.click();
+  await settle();
+}
+
 function buttonWithText(text: string) {
   return [...container.querySelectorAll("button")].find((button) => button.textContent?.trim() === text) as
     | HTMLButtonElement
@@ -160,18 +169,44 @@ async function connectedShell(next: SetupNext, options: { later?: boolean; proje
 }
 
 describe("WorkspaceShell setup flow", () => {
-  it("shows the setup page on the threads view with two primary rail icons and optional views", async () => {
+  it("setup_loading_shows_a_spinner_until_setup_state_is_read", async () => {
+    installChrome({});
+    let release: (value: Record<string, unknown>) => void = () => {};
+    const pending = new Promise<Record<string, unknown>>((resolve) => {
+      release = resolve;
+    });
+    const chromeGlobal = (globalThis as unknown as { chrome: { storage: { local: { get: (keys: unknown) => Promise<unknown> } } } }).chrome;
+    chromeGlobal.storage.local.get = vi.fn(() => pending);
+    const broker = makeBroker("connected");
+    broker.handlers.set("setup.status", () => setupStatus("agents"));
+    await mountShell(broker);
+    const loading = container.querySelector("[data-testid=setup-loading]") as HTMLElement | null;
+    expect(loading).not.toBeNull();
+    expect(loading?.querySelector(".spinner")).not.toBeNull();
+    expect(loading?.textContent).toContain("Loading OpenBrowser");
+    expect(setupPage()).toBeNull();
+    await act(async () => {
+      release({});
+      await pending;
+    });
+    await settle();
+    await settle();
+    expect(container.querySelector("[data-testid=setup-loading]")).toBeNull();
+  });
+
+  it("shows the setup page on the threads view with one primary rail icon and optional views", async () => {
     await connectedShell("agents");
     const page = setupPage();
     expect(page).not.toBeNull();
     expect(page?.getAttribute("data-step")).toBe("agents");
-    expect(container.querySelectorAll(".activity-rail [data-view]")).toHaveLength(2);
+    expect(container.querySelectorAll(".activity-rail [data-view]")).toHaveLength(1);
+    expect(container.querySelector('[data-view="projects"]')).toBeNull();
     const more = container.querySelector("[data-testid=activity-rail-more]") as HTMLButtonElement;
     expect(more?.getAttribute("aria-expanded")).toBe("false");
     await act(async () => {
       more.click();
     });
-    expect(container.querySelectorAll(".activity-rail [data-view]")).toHaveLength(14);
+    expect(container.querySelectorAll(".activity-rail [data-view]")).toHaveLength(13);
     expect(container.querySelector(".topbar")).toBeNull();
   });
 
@@ -179,12 +214,9 @@ describe("WorkspaceShell setup flow", () => {
     await connectedShell("agents");
     expect(setupPage()?.getAttribute("data-step")).toBe("agents");
 
-    await act(async () => {
-      railButton("projects")?.click();
-    });
-    await settle();
+    await openRailView("search");
     expect(setupPage()).toBeNull();
-    expect(container.querySelector("[data-testid=choose-project-view]")).not.toBeNull();
+    expect(container.querySelector(".view-header h1")?.textContent).toBe("Search");
 
     await act(async () => {
       buttonWithText("New thread")?.click();
@@ -199,10 +231,7 @@ describe("WorkspaceShell setup flow", () => {
       expect(setupPage()?.getAttribute("data-step")).toBe(next);
 
       // New thread from another page returns to the step.
-      await act(async () => {
-        railButton("projects")?.click();
-      });
-      await settle();
+      await openRailView("search");
       await act(async () => {
         buttonWithText("New thread")?.click();
       });
@@ -210,10 +239,7 @@ describe("WorkspaceShell setup flow", () => {
       expect(setupPage()?.getAttribute("data-step")).toBe(next);
 
       // The New thread shortcut returns to the step.
-      await act(async () => {
-        railButton("projects")?.click();
-      });
-      await settle();
+      await openRailView("search");
       await act(async () => {
         window.dispatchEvent(new KeyboardEvent("keydown", { key: "N", ctrlKey: true, shiftKey: true, bubbles: true }));
       });
@@ -241,7 +267,7 @@ describe("WorkspaceShell setup flow", () => {
     }
   });
 
-  it("choose_a_folder_opens_the_unfinished_step_when_the_runtime_is_missing", async () => {
+  it("new_thread_opens_the_unfinished_step_when_the_runtime_is_missing", async () => {
     const store: Record<string, unknown> = {
       "openbrowser.setup": { started: true, later: false, finished: false, tourSeen: false },
     };
@@ -252,14 +278,11 @@ describe("WorkspaceShell setup flow", () => {
     await mountShell(broker);
     expect(setupPage()?.getAttribute("data-step")).toBe("install");
 
-    await act(async () => {
-      railButton("projects")?.click();
-    });
-    await settle();
+    await openRailView("search");
     expect(setupPage()).toBeNull();
 
     await act(async () => {
-      (container.querySelector("[data-testid=choose-project-pick-folder]") as HTMLButtonElement | null)?.click();
+      buttonWithText("New thread")?.click();
     });
     await settle();
     expect(setupPage()?.getAttribute("data-step")).toBe("install");

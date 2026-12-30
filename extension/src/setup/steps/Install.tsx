@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "../../components/ui";
-import { INSTALL_SH_COMMAND, WINDOWS_DOWNLOAD_FILE_NAME, WINDOWS_DOWNLOAD_URL } from "../install-command";
+import { installShCommand, WINDOWS_DOWNLOAD_FILE_NAME, WINDOWS_DOWNLOAD_URL } from "../install-command";
 import type { SetupPlatform } from "../platform";
 import { SETUP_UNAVAILABLE, type UseSetupResult } from "../useSetup";
 
@@ -14,11 +14,21 @@ function Waiting() {
 }
 
 function Unavailable({ setup, onDownloadAgain }: { setup: UseSetupResult; onDownloadAgain: () => void }) {
+  const [retrying, setRetrying] = useState(false);
   return (
     <div className="setup-error" role="alert" data-testid="setup-unavailable">
       <p>{SETUP_UNAVAILABLE}</p>
       <div className="setup-row">
-        <Button variant="secondary" className="setup-button" data-testid="setup-try-again" onClick={() => void setup.probe()}>
+        <Button
+          variant="secondary"
+          className="setup-button"
+          data-testid="setup-try-again"
+          loading={retrying}
+          onClick={() => {
+            setRetrying(true);
+            void setup.probe().finally(() => setRetrying(false));
+          }}
+        >
           Try again
         </Button>
         <Button variant="ghost" className="setup-button" data-testid="setup-download-again" onClick={onDownloadAgain}>
@@ -55,14 +65,20 @@ function InstallOutline({ platform }: { platform: SetupPlatform }) {
 
 function InstallCommand({ setup, platform }: { setup: UseSetupResult; platform: "mac" | "linux" }) {
   const [copied, setCopied] = useState(false);
+  const [copying, setCopying] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
   const unavailable = setup.error === SETUP_UNAVAILABLE;
+  const command = installShCommand();
   const copy = async () => {
+    if (copying) return;
+    setCopying(true);
     try {
-      await navigator.clipboard.writeText(INSTALL_SH_COMMAND);
+      await navigator.clipboard.writeText(command);
       setCopyFailed(false);
     } catch {
       setCopyFailed(true);
+    } finally {
+      setCopying(false);
     }
     setCopied(true);
   };
@@ -71,8 +87,15 @@ function InstallCommand({ setup, platform }: { setup: UseSetupResult; platform: 
       <h1>Install OpenBrowser on this computer</h1>
       <p>Copy this line, paste it into Terminal and press Return. This page continues by itself.</p>
       <div className="setup-line">
-        <code>{INSTALL_SH_COMMAND}</code>
-        <Button variant="primary" className="setup-button" data-testid="setup-copy-line" onClick={() => void copy()}>
+        <code>{command}</code>
+        <Button
+          variant="primary"
+          className="setup-button"
+          data-testid="setup-copy-line"
+          loading={copying}
+          disabled={copying}
+          onClick={() => void copy()}
+        >
           {copied ? "Copied" : "Copy"}
         </Button>
       </div>
@@ -121,6 +144,7 @@ function InstallDownload({ setup }: { setup: UseSetupResult }) {
   const [phase, setPhase] = useState<DownloadPhase>("download");
   const [downloadId, setDownloadId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [opening, setOpening] = useState(false);
   const mountedRef = useRef(true);
   const unavailable = setup.error === SETUP_UNAVAILABLE;
 
@@ -158,12 +182,15 @@ function InstallDownload({ setup }: { setup: UseSetupResult }) {
   }, []);
 
   const openInstaller = async () => {
-    if (downloadId === null) return;
+    if (downloadId === null || opening) return;
+    setOpening(true);
     try {
       await chrome.downloads.open(downloadId);
       if (mountedRef.current) setPhase("confirm");
     } catch (caught) {
       if (mountedRef.current) setError(caught instanceof Error ? caught.message : "The installer did not open.");
+    } finally {
+      if (mountedRef.current) setOpening(false);
     }
   };
 
@@ -173,7 +200,14 @@ function InstallDownload({ setup }: { setup: UseSetupResult }) {
         <h1>Open OpenBrowser</h1>
         <p>Click Open. If Windows shows a warning, click More info, then Run anyway.</p>
         <div className="setup-row">
-          <Button variant="primary" className="setup-button" data-testid="setup-open-download" onClick={() => void openInstaller()}>
+          <Button
+            variant="primary"
+            className="setup-button"
+            data-testid="setup-open-download"
+            loading={opening}
+            disabled={opening}
+            onClick={() => void openInstaller()}
+          >
             Open
           </Button>
         </div>
