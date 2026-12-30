@@ -129,3 +129,131 @@ def test_daemon_processes_skips_macos_prefilter_after_linux_answer(monkeypatch):
     monkeypatch.setattr(diagnostics, "_macos_daemon_candidates", lambda: calls.append(1) or [])
     assert diagnostics.daemon_processes() == []
     assert calls == []
+
+
+def test_darwin_libproc_handle_is_cached(monkeypatch):
+    import ctypes
+
+    calls: list[str] = []
+    fake = object()
+
+    def fake_cdll(path):
+        calls.append(path)
+        return fake
+
+    monkeypatch.setattr(daemon_scan, "_DARWIN_LIBPROC", None)
+    monkeypatch.setattr(ctypes, "CDLL", fake_cdll)
+    assert daemon_scan._darwin_libproc() is fake
+    assert daemon_scan._darwin_libproc() is fake
+    assert calls == [daemon_scan.DARWIN_LIBPROC_PATH]
+
+
+def test_darwin_libproc_failure_is_not_cached(monkeypatch):
+    import ctypes
+
+    calls: list[str] = []
+
+    def failing_cdll(path):
+        calls.append(path)
+        raise OSError("libproc missing")
+
+    monkeypatch.setattr(daemon_scan, "_DARWIN_LIBPROC", None)
+    monkeypatch.setattr(ctypes, "CDLL", failing_cdll)
+    assert daemon_scan._darwin_libproc() is None
+    assert daemon_scan._darwin_libproc() is None
+    assert len(calls) == 2
+    assert daemon_scan._DARWIN_LIBPROC is None
+
+
+def test_darwin_libsystem_handle_is_cached(monkeypatch):
+    import ctypes
+
+    calls: list[str] = []
+    fake = object()
+
+    def fake_cdll(path):
+        calls.append(path)
+        return fake
+
+    monkeypatch.setattr(daemon_scan, "_DARWIN_LIBSYSTEM", None)
+    monkeypatch.setattr(ctypes, "CDLL", fake_cdll)
+    assert daemon_scan._darwin_libsystem() is fake
+    assert daemon_scan._darwin_libsystem() is fake
+    assert calls == [daemon_scan.DARWIN_LIBSYSTEM_PATH]
+
+
+def test_darwin_libsystem_failure_is_not_cached(monkeypatch):
+    import ctypes
+
+    calls: list[str] = []
+
+    def failing_cdll(path):
+        calls.append(path)
+        raise OSError("libsystem missing")
+
+    monkeypatch.setattr(daemon_scan, "_DARWIN_LIBSYSTEM", None)
+    monkeypatch.setattr(ctypes, "CDLL", failing_cdll)
+    assert daemon_scan._darwin_libsystem() is None
+    assert daemon_scan._darwin_libsystem() is None
+    assert len(calls) == 2
+    assert daemon_scan._DARWIN_LIBSYSTEM is None
+
+
+def test_macos_daemon_candidates_loads_each_handle_once(monkeypatch):
+    import ctypes
+
+    cdll_paths: list[str] = []
+    pidpath_calls: list[int] = []
+
+    class FakeLibproc:
+        def proc_listpids(self, kind, info, buffer, size):
+            if buffer is None:
+                return 3 * 4
+            buffer[0] = 10
+            buffer[1] = 11
+            buffer[2] = 12
+            return 3 * 4
+
+        def proc_pidpath(self, pid, buffer, size):
+            pidpath_calls.append(pid)
+            path = {
+                10: b"/usr/bin/python3",
+                11: b"/usr/bin/node",
+                12: b"/usr/local/bin/pypy3",
+            }[pid]
+            buffer.value = path
+            return len(path)
+
+    class FakeLibsystem:
+        def sysctl(self, mib, namelen, oldp, oldlenp, newp, newlen):
+            return -1
+
+    def fake_cdll(path):
+        cdll_paths.append(path)
+        if path == daemon_scan.DARWIN_LIBPROC_PATH:
+            return FakeLibproc()
+        return FakeLibsystem()
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(daemon_scan, "_DARWIN_LIBPROC", None)
+    monkeypatch.setattr(daemon_scan, "_DARWIN_LIBSYSTEM", None)
+    monkeypatch.setattr(ctypes, "CDLL", fake_cdll)
+    assert daemon_scan.macos_daemon_candidates() == []
+    assert daemon_scan.macos_daemon_candidates() == []
+    assert cdll_paths == [daemon_scan.DARWIN_LIBPROC_PATH, daemon_scan.DARWIN_LIBSYSTEM_PATH]
+    assert pidpath_calls == [10, 11, 12, 10, 11, 12]
+
+
+def test_macos_pids_returns_none_without_libproc(monkeypatch):
+    monkeypatch.setattr(daemon_scan, "_darwin_libproc", lambda: None)
+    assert daemon_scan._macos_pids() is None
+
+
+def test_macos_command_name_returns_none_without_libproc(monkeypatch):
+    monkeypatch.setattr(daemon_scan, "_darwin_libproc", lambda: None)
+    assert daemon_scan._macos_command_name(10) is None
+
+
+def test_macos_proc_cmdline_returns_empty_without_libsystem(monkeypatch):
+    monkeypatch.setattr(daemon_scan, "_darwin_libsystem", lambda: None)
+    assert daemon_scan._macos_proc_cmdline(10) == []
