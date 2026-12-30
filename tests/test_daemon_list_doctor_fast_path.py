@@ -156,8 +156,17 @@ def test_daemon_list_socket_candidates_match_heavy_path(tmp_path):
 
     heavy, fast = _pair(["daemon", "list"], home=tmp_path, socket=str(override))
 
-    assert (heavy.returncode, heavy.stdout, heavy.stderr) == (fast.returncode, fast.stdout, fast.stderr)
-    payload = json.loads(fast.stdout)
+    assert heavy.returncode == fast.returncode == 0
+    assert heavy.stderr == fast.stderr
+    heavy_payload = json.loads(heavy.stdout)
+    fast_payload = json.loads(fast.stdout)
+    # `processes` lists machine-wide daemon processes, and a test in a parallel
+    # worker can start or stop one between the two runs, so compare the
+    # deterministic socket payload exactly and the processes list by shape.
+    assert isinstance(heavy_payload.pop("processes"), list)
+    assert isinstance(fast_payload.pop("processes"), list)
+    assert heavy_payload == fast_payload
+    payload = fast_payload
     sockets = [row["socket"] for row in payload["sockets"]]
     assert str(override) in sockets
     assert str(daemon_dir / "daemon.sock") in sockets
