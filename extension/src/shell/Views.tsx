@@ -2170,7 +2170,7 @@ export function ProjectsView({
       </Card>
       {error ? <p className="error-text">{error}</p> : null}
       {loading && projects.length === 0 ? <Skeleton rows={4} label="Loading projects" /> : null}
-      {!loading && projects.length === 0 ? <EmptyState title="No projects yet" /> : null}
+      {!loading && !error && projects.length === 0 ? <EmptyState title={broker.status === "connected" ? "No projects yet" : "Connect the runtime to load projects"} /> : null}
       <div className="card-grid">
         {projects.map((project) => {
           const worktrees = Array.isArray(project.worktrees) ? project.worktrees : [];
@@ -2691,13 +2691,22 @@ export function SkillsView({ broker }: { broker: BrokerClient }) {
 export function SearchView({ broker, query, onQueryChange, onOpenThread }: { broker: BrokerClient; query: string; onQueryChange: (query: string) => void; onOpenThread: (threadId: string) => void }) {
   const [results, setResults] = useState<any>(null);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [limits, setLimits] = useState({ threads: 5, projects: 5, skills: 5 });
+  const searchSequence = useRef(0);
   const search = async () => {
+    const sequence = ++searchSequence.current;
     setLoading(true);
+    setError(null);
     try {
-      setResults(await broker.request("search.query", { query }));
+      const result = await broker.request("search.query", { query });
+      if (sequence !== searchSequence.current) return;
+      setResults(result);
+    } catch (caught) {
+      if (sequence !== searchSequence.current) return;
+      setError(userErrorMessage(caught, "Could not search."));
     } finally {
-      setLoading(false);
+      if (sequence === searchSequence.current) setLoading(false);
     }
   };
   useEffect(() => {
@@ -2712,10 +2721,17 @@ export function SearchView({ broker, query, onQueryChange, onOpenThread }: { bro
       <header className="view-header"><h1>Search</h1></header>
       <div className="search-bar">
         <Input aria-label="Global search" value={query} onChange={(event) => onQueryChange(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void search(); }} placeholder="Search threads, projects, and skills" />
-        <Button variant="primary" onClick={search}>Search</Button>
+        <Button variant="primary" data-testid="search-submit" loading={loading} onClick={() => void search()}>Search</Button>
       </div>
       {loading ? <Skeleton rows={5} label="Searching" /> : null}
-      {!loading && empty ? <EmptyState title="No results" /> : null}
+      {error ? (
+        <div className="resource-state resource-state-error" role="alert" data-testid="search-error">
+          <span>{error}</span>
+          <Button variant="secondary" size="sm" data-testid="search-retry" loading={loading} onClick={() => void search()}>Retry</Button>
+        </div>
+      ) : null}
+      {!loading && !error && broker.status !== "connected" && !results ? <EmptyState title="Connect the runtime to search" /> : null}
+      {!loading && !error && empty ? <EmptyState title="No results" /> : null}
       {!loading && results && !empty ? (
         <div className="view-stack">
           {foundThreads.length ? (
@@ -2850,16 +2866,35 @@ export function SettingsView({ broker, theme, setTheme }: { broker: BrokerClient
   const [settings, setSettings] = useState<any>(null);
   const [audit, setAudit] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [auditBusy, setAuditBusy] = useState(false);
   const [auditLimit, setAuditLimit] = useState(50);
-  useEffect(() => {
-    if (broker.status === "connected") {
-      setLoading(true);
-      void broker.request("settings.get").then(setSettings).finally(() => setLoading(false));
-    } else {
-      setLoading(false);
+  const loadSequence = useRef(0);
+  const load = useCallback(async () => {
+    const sequence = ++loadSequence.current;
+    setLoading(true);
+    setError(null);
+    try {
+      const result = await broker.request("settings.get");
+      if (sequence !== loadSequence.current) return;
+      setSettings(result);
+    } catch (caught) {
+      if (sequence !== loadSequence.current) return;
+      setError(userErrorMessage(caught, "Could not load runtime settings."));
+    } finally {
+      if (sequence === loadSequence.current) setLoading(false);
     }
-  }, [broker.status]);
+  }, [broker]);
+  useEffect(() => {
+    if (broker.status !== "connected") {
+      setLoading(false);
+      return;
+    }
+    void load();
+    return () => {
+      loadSequence.current += 1;
+    };
+  }, [broker.status, load]);
   return (
     <div className="view-stack">
       <header className="view-header"><h1>Workspace settings</h1></header>
@@ -2869,8 +2904,16 @@ export function SettingsView({ broker, theme, setTheme }: { broker: BrokerClient
         <div className="button-row"><Button variant={theme === "dark" ? "primary" : "secondary"} onClick={() => setTheme("dark")}>Dark</Button><Button variant={theme === "light" ? "primary" : "secondary"} onClick={() => setTheme("light")}>Light</Button></div>
       </Card>
       <Card>
-        <CardHeader title="Runtime" />
-        {loading ? <Skeleton rows={5} label="Loading runtime settings" /> : <pre className="receipt-inline">{JSON.stringify(settings, null, 2)}</pre>}
+        <CardHeader title="Runtime" action={<Button size="sm" variant="secondary" data-testid="settings-runtime-refresh" loading={loading} onClick={() => void load()}>Refresh</Button>} />
+        {loading ? <Skeleton rows={5} label="Loading runtime settings" /> : null}
+        {!loading && error ? (
+          <div className="resource-state resource-state-error" role="alert" data-testid="settings-runtime-error">
+            <span>{error}</span>
+            <Button variant="secondary" size="sm" data-testid="settings-runtime-retry" loading={loading} onClick={() => void load()}>Retry</Button>
+          </div>
+        ) : null}
+        {!loading && !error && settings === null ? <EmptyState title="Connect the runtime to load runtime settings" /> : null}
+        {!loading && !error && settings !== null ? <pre className="receipt-inline">{JSON.stringify(settings, null, 2)}</pre> : null}
       </Card>
       <Card>
         <CardHeader
@@ -3060,7 +3103,7 @@ export function ImportsView({ broker }: { broker: BrokerClient }) {
         </div>
       </Card>
       {loading && harnesses.length === 0 ? <Skeleton rows={4} label="Loading imports" /> : null}
-      {!loading && installed.length === 0 ? <EmptyState title="No supported agents found" /> : null}
+      {!loading && installed.length === 0 ? <EmptyState title={broker.status === "connected" ? "No supported agents found" : "Connect the runtime to load local sessions"} /> : null}
       <div className="card-grid">
         {installed.map((harness) => (
           <Card key={harness.id}>
