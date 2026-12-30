@@ -9854,3 +9854,26 @@ body {
     transition: none !important;
   }
 }
+
+/* Loading spinners carry status, so under reduced motion they keep rotating, at a slower pace. */
+@media (prefers-reduced-motion: reduce) {
+  .spinner,
+  .hosts-settings .spinner,
+  .settings-pane-stack .spinner,
+  .view-remote-hosts .spinner {
+    animation-name: spin !important;
+    animation-duration: 1.4s !important;
+    animation-timing-function: linear !important;
+    animation-iteration-count: infinite !important;
+  }
+
+  .spin,
+  .hosts-settings .spin,
+  .settings-pane-stack .spin,
+  .view-remote-hosts .spin {
+    animation-name: ob-spin !important;
+    animation-duration: 1.4s !important;
+    animation-timing-function: linear !important;
+    animation-iteration-count: infinite !important;
+  }
+}
