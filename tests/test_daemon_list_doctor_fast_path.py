@@ -223,6 +223,18 @@ def _run_with_server(module: str, args: list[str], reply: object, tmp_path: Path
         {"id": 1, "success": True, "output": '{"state": "starting"}', "error": None},
         {"id": 1, "success": False, "output": "", "error": "boom", "error_code": "daemon_busy", "hint": "retry"},
         {"id": 1, "success": True, "output": "not-json", "error": None},
+        {
+            "id": 1,
+            "success": True,
+            "output": json.dumps(
+                {
+                    "state": "starting",
+                    "label": "caf\u00e9 \u0000 \U0001f600",
+                    "nested": {"items": [1, 2.5, None, True]},
+                }
+            ),
+            "error": None,
+        },
     ],
 )
 def test_daemon_doctor_matches_heavy_path_for_live_daemon(tmp_path, socket_path, reply):
@@ -458,3 +470,99 @@ def test_status_fast_paths_skip_socket_import_when_socket_path_is_missing(tmp_pa
     assert payload["success"] is False
     assert payload["error_code"] == "daemon_not_running"
     assert payload["probe"] is None
+
+
+NO_JSON_PROBE = (
+    "import sys\n"
+    "args = sys.argv[1:]\n"
+    "sys.argv = ['openbrowser-ai', *args]\n"
+    "from openbrowser.cli_entry import cli\n"
+    "rc = 0\n"
+    "try:\n"
+    "    cli()\n"
+    "except SystemExit as error:\n"
+    "    rc = int(error.code or 0)\n"
+    "print('@@', rc, 'json' in sys.modules, 're' in sys.modules, 'enum' in sys.modules)\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("args", "expected_rc"),
+    [(["daemon", "list"], 0), (["daemon", "doctor"], 1)],
+)
+def test_daemon_list_and_doctor_skip_json_re_enum_without_daemon(args, expected_rc, tmp_path, socket_path):
+    env = _env(tmp_path, str(socket_path))
+    env["HOME"] = str(tmp_path)
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", NO_JSON_PROBE, *args],
+        check=False,
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    line = next(line for line in result.stdout.splitlines() if line.startswith("@@"))
+    assert line.split() == ["@@", str(expected_rc), "False", "False", "False"]
+
+
+def test_daemon_list_live_socket_unicode_status_matches_heavy_path(tmp_path, socket_path):
+    reply = {
+        "id": 1,
+        "success": True,
+        "output": json.dumps(
+            {
+                "state": "ready",
+                "note": "caf\u00e9 \u0000 \U0001f600",
+                "nested": {"items": [1, 2.5, None, True]},
+            }
+        ),
+        "error": None,
+    }
+    heavy = _run_with_server("openbrowser.cli", ["daemon", "list"], reply, tmp_path, socket_path)
+    fast = _run_with_server("openbrowser.cli_entry", ["daemon", "list"], reply, tmp_path, socket_path)
+
+    assert heavy.returncode == fast.returncode == 0
+    assert heavy.stderr == fast.stderr
+    heavy_payload = json.loads(heavy.stdout)
+    fast_payload = json.loads(fast.stdout)
+    assert isinstance(heavy_payload.pop("processes"), list)
+    assert isinstance(fast_payload.pop("processes"), list)
+    assert heavy_payload == fast_payload
+    assert fast_payload["sockets"][0]["status"] == {
+        "state": "ready",
+        "note": "caf\u00e9 \u0000 \U0001f600",
+        "nested": {"items": [1, 2.5, None, True]},
+    }
+    assert "caf\\u00e9" in fast.stdout
+    assert "\\ud83d\\ude00" in fast.stdout
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {},
+        [],
+        {"sockets": [], "processes": []},
+        {"socket": "/tmp/a.sock", "running": True, "status": None, "error": None, "error_code": None},
+        {"scalars": [1, -2, 0, 2.5, -0.0, 0.0, float("nan"), float("inf"), float("-inf"), True, False, None]},
+        {"text": 'quote " backslash \\ tab \t newline \n bell \x07 nul \x00 del \x7f'},
+        {"unicode": "caf\u00e9 \u65e5\u672c\u8a9e \U0001f600", "surrogate": "\ud800", "line_separator": "\u2028"},
+        {'k"ey\\': {"caf\u00e9": [1, {}]}},
+        {"empty": {"a": [], "b": {}, "c": [[]], "d": [{}]}},
+        {"tuple": (1, "two", None)},
+        {"tail": "line 1\nline 2\n"},
+    ],
+)
+def test_daemon_json_dumps_matches_json_dumps(value):
+    from openbrowser.cli_entry import _daemon_json_dumps
+
+    assert _daemon_json_dumps(value) == json.dumps(value, indent=2)
+
+
+def test_json_string_matches_json_dumps_across_code_points():
+    from openbrowser.cli_entry import _json_string
+
+    sample = "".join(chr(code) for code in range(128)) + "\u00e9\u2028\ud800\ufeff\U0001f600\U0010ffff"
+    assert _json_string(sample) == json.dumps(sample)

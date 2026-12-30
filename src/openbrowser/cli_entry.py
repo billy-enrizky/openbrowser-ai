@@ -89,6 +89,7 @@ _SCRAPE_FLAG_OPTIONS = {
 }
 _FORMATS = {"markdown", "text", "html", "links", "json"}
 _OUTPUT_FORMATS = {"json", "jsonl"}
+_DAEMON_STATUS_REQUEST = b'{"id": 1, "action": "status"}\n'
 
 
 def _exit_cancelled() -> NoReturn:
@@ -109,6 +110,83 @@ def _run_async(operation):
         if isinstance(error, asyncio.CancelledError):
             _exit_cancelled()
         raise
+
+
+def _json_string(value: str) -> str:
+    """Encode one JSON string with ``json.dumps`` defaults (ASCII escaping)."""
+    out = ['"']
+    for char in value:
+        code = ord(char)
+        if code == 34:
+            out.append('\\"')
+        elif code == 92:
+            out.append('\\\\')
+        elif code < 0x20:
+            if code == 8:
+                out.append('\\b')
+            elif code == 9:
+                out.append('\\t')
+            elif code == 10:
+                out.append('\\n')
+            elif code == 12:
+                out.append('\\f')
+            elif code == 13:
+                out.append('\\r')
+            else:
+                out.append(f'\\u{code:04x}')
+        elif code <= 0x7E:
+            out.append(char)
+        elif code <= 0xFFFF:
+            out.append(f'\\u{code:04x}')
+        else:
+            code -= 0x10000
+            out.append(f'\\u{0xD800 + (code >> 10):04x}\\u{0xDC00 + (code & 0x3FF):04x}')
+    out.append('"')
+    return ''.join(out)
+
+
+def _daemon_json_dumps(value: object, level: int = 0) -> str:
+    """Render daemon reports exactly like ``json.dumps(value, indent=2)``.
+
+    The daemon list and doctor fast paths only use JSON objects, arrays,
+    strings, integers, floats, booleans, and null. Keeping this renderer in
+    ``cli_entry`` avoids importing ``json`` (and through it ``re`` and
+    ``enum``) on the no-daemon path.
+    """
+    if value is None:
+        return "null"
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    if isinstance(value, str):
+        return _json_string(value)
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if value != value:
+            return "NaN"
+        if value == float("inf"):
+            return "Infinity"
+        if value == float("-inf"):
+            return "-Infinity"
+        return repr(value)
+    pad = "  " * (level + 1)
+    close = "  " * level
+    if isinstance(value, (list, tuple)):
+        if not value:
+            return "[]"
+        return "[\n" + ",\n".join(pad + _daemon_json_dumps(item, level + 1) for item in value) + "\n" + close + "]"
+    if isinstance(value, dict):
+        if not value:
+            return "{}"
+        items = []
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise TypeError("daemon report keys must be strings")
+            items.append(pad + _json_string(key) + ": " + _daemon_json_dumps(item, level + 1))
+        return "{\n" + ",\n".join(items) + "\n" + close + "}"
+    raise TypeError(f"unsupported daemon report value: {type(value).__name__}")
 
 
 def _version_fast_path(argv: list[str]) -> bool:
@@ -187,7 +265,6 @@ def _daemon_command_request(request: dict, timeout: float) -> dict:
     timeout, or parse error; returns the payload dict on success.
     """
     import _socket as socket
-    import json
     import os
 
     sock = None
@@ -205,6 +282,8 @@ def _daemon_command_request(request: dict, timeout: float) -> dict:
             sock.close()
         _print_daemon_response_failure("", "Daemon not running", "daemon_not_running", None)
     try:
+        import json
+
         sock.settimeout(timeout)
         sock.sendall(json.dumps(request).encode() + b"\n")
         raw = _read_daemon_status_line(sock, timeout)
@@ -310,7 +389,6 @@ def _daemon_status_probe() -> _DaemonStatusReply | None:
     line, status timeout 5 s. Returns None instead of raising on every
     transport, timeout, or parse failure so ensure falls back to the client.
     """
-    import json
     import os
 
     if os.name == "nt":
@@ -331,7 +409,7 @@ def _daemon_status_probe() -> _DaemonStatusReply | None:
         sock.settimeout(_DAEMON_CONNECT_TIMEOUT)
         sock.connect(address)
         sock.settimeout(_DAEMON_STATUS_TIMEOUT)
-        sock.sendall(json.dumps({"id": 1, "action": "status"}).encode() + b"\n")
+        sock.sendall(_DAEMON_STATUS_REQUEST)
         raw = _read_daemon_status_line(sock, _DAEMON_STATUS_TIMEOUT)
     except (OSError, TimeoutError):
         return None
@@ -340,6 +418,8 @@ def _daemon_status_probe() -> _DaemonStatusReply | None:
             sock.close()
     if not raw:
         return None
+    import json
+
     try:
         payload = json.loads(raw.decode())
     except ValueError:
@@ -486,7 +566,6 @@ def _daemon_status_fast_path(argv: list[str]) -> bool:
         return False
     _load_dotenv_if_present()
     import _socket as socket
-    import json
     import os
 
     if os.name == "nt":
@@ -501,7 +580,7 @@ def _daemon_status_fast_path(argv: list[str]) -> bool:
     except OSError:
         sock.close()
         _print_daemon_response_failure("", "Daemon not running", "daemon_not_running", None)
-    request = json.dumps({"id": 1, "action": "status"}).encode() + b"\n"
+    request = _DAEMON_STATUS_REQUEST
     try:
         sock.settimeout(_DAEMON_STATUS_TIMEOUT)
         sock.sendall(request)
@@ -524,6 +603,8 @@ def _daemon_status_fast_path(argv: list[str]) -> bool:
         )
     finally:
         sock.close()
+    import json
+
     try:
         payload = json.loads(raw.decode())
     except ValueError as error:
@@ -568,7 +649,6 @@ class _DaemonStatusResult:
 
 def _daemon_status_result() -> _DaemonStatusResult:
     """Query daemon status over a fresh socket, matching DaemonClient.status()."""
-    import json
     import os
 
     if os.name == "nt":
@@ -594,7 +674,7 @@ def _daemon_status_result() -> _DaemonStatusResult:
 
     try:
         sock.settimeout(_DAEMON_STATUS_TIMEOUT)
-        sock.sendall(json.dumps({"id": 1, "action": "status"}).encode() + b"\n")
+        sock.sendall(_DAEMON_STATUS_REQUEST)
         raw = _read_daemon_status_line(sock, _DAEMON_STATUS_TIMEOUT)
         if not raw:
             raise ConnectionResetError("Daemon closed the connection without responding")
@@ -616,6 +696,8 @@ def _daemon_status_result() -> _DaemonStatusResult:
         )
     finally:
         sock.close()
+
+    import json
 
     try:
         payload = json.loads(raw.decode())
@@ -672,11 +754,12 @@ def _daemon_doctor_fast_path(argv: list[str]) -> bool:
         return False
 
     _load_dotenv_if_present(_DAEMON_RESULT_DOTENV_KEYS)
-    import json
 
     status = _daemon_status_result()
     payload = None
     if status.success:
+        import json
+
         try:
             payload = json.loads(status.output)
         except json.JSONDecodeError:
@@ -722,7 +805,7 @@ def _daemon_doctor_fast_path(argv: list[str]) -> bool:
         "pid_file": {"path": pid_path, "exists": os.path.exists(pid_path), "pid": pid},
         "log": {"path": log_path, "tail": log_tail},
     }
-    print(json.dumps(report, indent=2))
+    print(_daemon_json_dumps(report))
     if not healthy:
         raise SystemExit(1)
     return True
@@ -738,7 +821,6 @@ def _daemon_list_fast_path(argv: list[str]) -> bool:
         return False
 
     _load_dotenv_if_present(_DAEMON_RESULT_DOTENV_KEYS)
-    import json
 
     original_socket = os.environ.get("OPENBROWSER_SOCKET")
     results = []
@@ -748,6 +830,8 @@ def _daemon_list_fast_path(argv: list[str]) -> bool:
             status = _daemon_status_result()
             payload = None
             if status.success:
+                import json
+
                 try:
                     payload = json.loads(status.output)
                 except (TypeError, json.JSONDecodeError):
@@ -781,7 +865,7 @@ def _daemon_list_fast_path(argv: list[str]) -> bool:
         from openbrowser.daemon.diagnostics import daemon_processes
 
         processes = daemon_processes()
-    print(json.dumps({"sockets": results, "processes": processes}, indent=2))
+    print(_daemon_json_dumps({"sockets": results, "processes": processes}))
     return True
 
 
