@@ -2,16 +2,69 @@
 
 from __future__ import annotations
 
+import os
 import socket
+import sys
 import time
 from pathlib import Path
 from typing import Any
 
-import psutil
-
 from openbrowser.daemon import DAEMON_DIR, IS_WINDOWS, SOCKET_PATH, WINDOWS_PORT, get_socket_path
 
 DAEMON_MODULE = 'openbrowser.daemon.server'
+
+
+def __getattr__(name: str) -> Any:
+    """Import ``psutil`` on first use so the Linux /proc prefilter can skip it."""
+    if name == 'psutil':
+        import psutil
+
+        globals()['psutil'] = psutil
+        return psutil
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
+
+
+def _proc_cmdline(pid: int, root: str = '/proc') -> list[str]:
+    """Return one Linux command line using the same rules as psutil."""
+    try:
+        with open(f'{root}/{pid}/cmdline', 'rb') as handle:
+            raw = handle.read()
+    except OSError:
+        return []
+    if not raw:
+        return []
+    data = raw.decode('utf-8', 'surrogateescape')
+    separator = '\x00' if data.endswith('\x00') else ' '
+    if data.endswith(separator):
+        data = data[:-1]
+    parts = data.split(separator)
+    # Some processes replace their cmdline with space-separated text while the
+    # block still ends with a null byte, so mirror psutil's fallback.
+    if separator == '\x00' and len(parts) == 1 and ' ' in data:
+        parts = data.split(' ')
+    return parts
+
+
+def _linux_daemon_candidates(root: str = '/proc') -> list[int] | None:
+    """Return Linux PIDs whose /proc command line runs the daemon module.
+
+    Returns None when the /proc prefilter cannot answer, so the psutil scan
+    still runs on every other platform and mount.
+    """
+    if not sys.platform.startswith('linux') or not os.path.isdir(root):
+        return None
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return None
+    candidates: list[int] = []
+    for name in names:
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        if is_daemon_cmdline(_proc_cmdline(pid, root)):
+            candidates.append(pid)
+    return candidates
 
 
 def is_daemon_cmdline(cmdline: Any) -> bool:
@@ -72,6 +125,8 @@ def _unix_socket_is_live(path: Path) -> bool:
 
 def _windows_daemon_is_listening(pid: int) -> bool:
     """Return True when the process owns the daemon's loopback listener."""
+    import psutil
+
     try:
         for connection in psutil.net_connections(kind='tcp'):
             if (
@@ -88,6 +143,11 @@ def _windows_daemon_is_listening(pid: int) -> bool:
 
 def daemon_processes() -> list[dict[str, Any]]:
     """Return this user's OpenBrowser daemon processes and their socket context."""
+    candidates = _linux_daemon_candidates()
+    if candidates is not None and not candidates:
+        return []
+    import psutil
+
     try:
         current_user = psutil.Process().username()
     except (psutil.Error, OSError):
@@ -161,6 +221,8 @@ def daemon_processes() -> list[dict[str, Any]]:
 
 def reap_orphan_processes(*, min_age_seconds: float = 30.0, timeout: float = 5.0) -> list[dict[str, Any]]:
     """Terminate this user's daemon processes that have no live socket."""
+    import psutil
+
     results: list[dict[str, Any]] = []
     for row in daemon_processes():
         orphaned = row['socket_known'] and not row['socket_live']

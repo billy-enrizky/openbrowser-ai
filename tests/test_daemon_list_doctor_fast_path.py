@@ -321,3 +321,91 @@ def test_daemon_list_fast_path_skips_asyncio_and_dotenv(tmp_path, socket_path):
     assert "asyncio" not in payload["heavy"]
     assert "dotenv" not in payload["heavy"]
     assert "openbrowser.cli" not in payload["heavy"]
+
+
+LIGHT_PROBE = (
+    "import json, sys\n"
+    "args = json.loads(sys.argv[1])\n"
+    "tracked = json.loads(sys.argv[2])\n"
+    "sys.argv = ['openbrowser-ai', *args]\n"
+    "from openbrowser.cli_entry import cli\n"
+    "rc = 0\n"
+    "try:\n"
+    "    cli()\n"
+    "except SystemExit as error:\n"
+    "    rc = int(error.code or 0)\n"
+    "print('@@' + json.dumps({'rc': rc, 'loaded': sorted(name for name in tracked if name in sys.modules)}))\n"
+)
+
+
+def _light(args: list[str], tracked: list[str], *, cwd: Path, env: dict[str, str]) -> dict:
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", LIGHT_PROBE, json.dumps(args), json.dumps(tracked)],
+        check=False,
+        cwd=str(cwd),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    line = next(line for line in result.stdout.splitlines() if line.startswith("@@"))
+    return json.loads(line[2:])
+
+
+def test_daemon_list_skips_dotenv_and_socket_when_env_file_is_irrelevant(tmp_path, socket_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / ".env").write_text("OPENAI_API_KEY=unused\n", encoding="utf-8")
+    env = _env(tmp_path, str(socket_path))
+    payload = _light(["daemon", "list"], ["dotenv"], cwd=project, env=env)
+    assert payload["rc"] == 0
+    assert "dotenv" not in payload["loaded"]
+
+
+def test_daemon_list_loads_dotenv_when_it_names_a_relevant_key(tmp_path, socket_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    server = OneShotServer({"id": 1, "success": True, "output": '{"state": "ready"}', "error": None})
+    server.start(socket_path)
+    (project / ".env").write_text(f"OPENBROWSER_SOCKET={socket_path}\n", encoding="utf-8")
+    env = _env(tmp_path, str(socket_path))
+    env.pop("OPENBROWSER_SOCKET")
+    try:
+        payload = _light(["daemon", "list"], ["dotenv", "socket"], cwd=project, env=env)
+    finally:
+        server.join()
+    assert payload["rc"] == 0
+    assert "dotenv" in payload["loaded"]
+    assert "socket" in payload["loaded"]
+
+
+STATUS_PROBE = (
+    "import json, os, sys\n"
+    "os.environ['OPENBROWSER_SOCKET'] = sys.argv[1]\n"
+    "sys.argv = ['openbrowser-ai', 'daemon', 'status']\n"
+    "from openbrowser.cli_entry import _daemon_status_probe, _daemon_status_result\n"
+    "before = 'socket' in sys.modules\n"
+    "result = _daemon_status_result()\n"
+    "probe = _daemon_status_probe()\n"
+    "print('@@' + json.dumps({'before': before, 'after': 'socket' in sys.modules,"
+    " 'error_code': result.error_code, 'success': result.success, 'probe': probe}))\n"
+)
+
+
+def test_status_fast_paths_skip_socket_import_when_socket_path_is_missing(tmp_path):
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", STATUS_PROBE, str(tmp_path / "missing.sock")],
+        check=False,
+        cwd=str(ROOT),
+        env={**os.environ, "PYTHONPATH": str(ROOT / "src"), "OPENBROWSER_SETUP_LOGGING": "false"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    line = next(line for line in result.stdout.splitlines() if line.startswith("@@"))
+    payload = json.loads(line[2:])
+    assert payload["before"] is False
+    assert payload["after"] is False
+    assert payload["success"] is False
+    assert payload["error_code"] == "daemon_not_running"
+    assert payload["probe"] is None
