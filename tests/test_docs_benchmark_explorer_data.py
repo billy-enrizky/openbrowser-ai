@@ -269,11 +269,14 @@ def test_explorer_component_is_wired_into_the_comparison_page():
     assert "order-5 justify-self-end" in component
     assert "vs best" in component
     assert "multiplier(value, best, metric.kind, metric.unit)" in component
+    assert "thinRatioTicks" in component
+    assert "Axis ticks thin to at most six labels so they never overlap." in component
     assert 'from "react"' not in component
     page = (ROOT / "docs" / "comparison.mdx").read_text(encoding="utf-8")
     assert 'import { BenchmarkExplorer } from "/snippets/BenchmarkExplorer.jsx"' in page
     assert 'defaultLane="cold"' in page
     assert 'defaultLane="scraping"' in page
+    assert "Axis tick labels thin to at most six." in page
 
 
 def test_explorer_chart_scale_handles_zero_best_without_overlapping_labels():
@@ -306,6 +309,24 @@ def test_explorer_chart_scale_handles_zero_best_without_overlapping_labels():
         component.index("function formatValue(") : component.index("export function BenchmarkExplorer(")
     ]
     arm_values = {arm["id"]: [metric["rows"][task["id"]][arm["id"]] for task in lane["tasks"]] for arm in lane["arms"]}
+    tick_cases = []
+    for lane_entry in data["lanes"]:
+        for metric_entry in lane_entry["metrics"]:
+            for task_entry in lane_entry["tasks"]:
+                finite = sorted(
+                    value
+                    for value in (metric_entry["rows"][task_entry["id"]][arm["id"]] for arm in lane_entry["arms"])
+                    if isinstance(value, (int, float)) and math.isfinite(value)
+                )
+                tick_cases.append(
+                    {
+                        "lane": lane_entry["id"],
+                        "metric": metric_entry["id"],
+                        "task": task_entry["id"],
+                        "best": finite[0],
+                        "worst": finite[-1],
+                    }
+                )
     script = (
         helpers
         + f"""
@@ -321,6 +342,19 @@ const zero = worsts.map((worst) => {{
 const ratioBest = 4.582;
 const ratioWorst = 3057.379;
 const ratioTicks = axisTicks(ratioBest, ratioWorst);
+const tickCases = {json.dumps(tick_cases)};
+const allTicks = tickCases.map((entry) => {{
+  const ticks = axisTicks(entry.best, entry.worst);
+  return {{
+    lane: entry.lane,
+    metric: entry.metric,
+    task: entry.task,
+    kind: axisScale(entry.best, entry.worst).kind,
+    labels: ticks.map((tick) => tick.label),
+    positions: ticks.map((tick) => barPosition(tick.value, entry.best, entry.worst)),
+  }};
+}});
+const wideTicks = axisTicks(1, 10000);
 const zeroBestTasks = {json.dumps(zero_best_tasks)};
 const zeroBestMultipliers = zeroBestTasks.map((values) =>
   values.filter((value) => Number.isFinite(value)).map((value) => multiplier(value, 0, "ms", "ms")),
@@ -338,6 +372,9 @@ process.stdout.write(JSON.stringify({{
   ratioLabels: ratioTicks.map((tick) => tick.label),
   ratioPositions: ratioTicks.map((tick) => barPosition(tick.value, ratioBest, ratioWorst)),
   ratioBounds: [barPosition(ratioBest, ratioBest, ratioWorst), barPosition(ratioWorst, ratioBest, ratioWorst)],
+  allTicks,
+  wideLabels: wideTicks.map((tick) => tick.label),
+  widePositions: wideTicks.map((tick) => barPosition(tick.value, 1, 10000)),
   methods,
   cpuMethod,
   ranked,
@@ -369,10 +406,48 @@ process.stdout.write(JSON.stringify({{
     largest = result["zero"][zero_best_worsts.index(max(zero_best_worsts))]
     assert largest["labels"][-1] == f"{round(max(zero_best_worsts)):,}"
 
-    assert result["ratioLabels"] == ["1x", "2x", "3x", "5x", "10x", "20x", "30x", "50x", "100x", "300x"]
+    assert result["ratioLabels"] == ["1x", "5x", "20x", "300x"]
     assert all(math.isfinite(position) for position in result["ratioPositions"])
     assert result["ratioPositions"] == sorted(result["ratioPositions"])
     assert result["ratioBounds"] == pytest.approx([4, 100])
+
+    def tick_boxes(labels: list[str], positions: list[float]) -> list[tuple[float, float]]:
+        boxes = []
+        for label, position in zip(labels, positions, strict=True):
+            width = len(label) * 7.0 + 2.0
+            center = position / 100 * 372
+            if position < 10:
+                left = center
+            elif position > 90:
+                left = center - width
+            else:
+                left = center - width / 2
+            boxes.append((left, left + width))
+        return boxes
+
+    def boxes_overlap(boxes: list[tuple[float, float]]) -> bool:
+        for index, left in enumerate(boxes):
+            for right in boxes[index + 1 :]:
+                if left[0] < right[1] - 0.5 and right[0] < left[1] - 0.5:
+                    return True
+        return False
+
+    assert result["wideLabels"] == ["1x", "10x", "100x", "1000x", "10000x"]
+    assert result["widePositions"] == pytest.approx([4, 28, 52, 76, 100])
+    assert not boxes_overlap(tick_boxes(result["wideLabels"], result["widePositions"]))
+    assert max(len(entry["labels"]) for entry in result["allTicks"]) <= 6
+    for entry in result["allTicks"]:
+        labels = entry["labels"]
+        positions = entry["positions"]
+        assert positions == sorted(positions), entry
+        assert all(math.isfinite(position) for position in positions), entry
+        assert not boxes_overlap(tick_boxes(labels, positions)), entry
+        if entry["kind"] == "linear":
+            assert len(labels) == 5, entry
+        elif labels:
+            assert labels[0].startswith("1"), entry
+            assert positions[0] == pytest.approx(4), entry
+            assert positions[-1] <= 100, entry
 
     assert result["cpuMethod"] == "arithmetic"
     assert result["methods"]["lightpanda"] == "geometric"
