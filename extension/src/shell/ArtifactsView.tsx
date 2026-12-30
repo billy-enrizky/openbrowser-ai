@@ -129,15 +129,25 @@ export function ArtifactsView({ broker }: { broker: BrokerClient }) {
   const [ingestSourceKind, setIngestSourceKind] = useState("manual");
   const [ingestSourceId, setIngestSourceId] = useState("artifacts-view");
   const [ingestContent, setIngestContent] = useState("");
-  const [ingestBusy, setIngestBusy] = useState(false);
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null);
   const [previewText, setPreviewText] = useState<string | null>(null);
   const [previewTruncated, setPreviewTruncated] = useState(false);
-  const [previewBusy, setPreviewBusy] = useState(false);
-  const [downloadBusy, setDownloadBusy] = useState(false);
   const [provenanceDraft, setProvenanceDraft] = useState<ProvenanceDraft | null>(null);
-  const [provenanceBusy, setProvenanceBusy] = useState(false);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const busyRef = useRef<string | null>(null);
   const loadSequence = useRef(0);
+
+  const beginBusy = (action: string): boolean => {
+    if (busyRef.current) return false;
+    busyRef.current = action;
+    setBusyAction(action);
+    return true;
+  };
+
+  const endBusy = () => {
+    busyRef.current = null;
+    setBusyAction(null);
+  };
 
   const load = useCallback(async () => {
     const sequence = ++loadSequence.current;
@@ -202,7 +212,7 @@ export function ArtifactsView({ broker }: { broker: BrokerClient }) {
   );
 
   const previewArtifact = async (artifact: ArtifactRecord) => {
-    setPreviewBusy(true);
+    if (!beginBusy(`preview:${artifact.artifact_id}`)) return;
     setActionError(null);
     try {
       const result = await broker.request("artifacts.read", {
@@ -222,12 +232,12 @@ export function ArtifactsView({ broker }: { broker: BrokerClient }) {
       setActionError(message);
       toast.error(message);
     } finally {
-      setPreviewBusy(false);
+      endBusy();
     }
   };
 
   const downloadArtifact = async (artifact: ArtifactRecord) => {
-    setDownloadBusy(true);
+    if (!beginBusy(`download:${artifact.artifact_id}`)) return;
     setActionError(null);
     try {
       const chunks: Uint8Array[] = [];
@@ -274,7 +284,7 @@ export function ArtifactsView({ broker }: { broker: BrokerClient }) {
       setActionError(message);
       toast.error(message);
     } finally {
-      setDownloadBusy(false);
+      endBusy();
     }
   };
 
@@ -306,7 +316,7 @@ export function ArtifactsView({ broker }: { broker: BrokerClient }) {
       toast.error(message);
       return;
     }
-    setIngestBusy(true);
+    if (!beginBusy("ingest")) return;
     setActionError(null);
     try {
       const result = await broker.request("artifacts.ingest", requestPayload);
@@ -327,11 +337,12 @@ export function ArtifactsView({ broker }: { broker: BrokerClient }) {
       setActionError(message);
       toast.error(message);
     } finally {
-      setIngestBusy(false);
+      endBusy();
     }
   };
 
   const beginProvenanceEdit = (artifact: ArtifactRecord) => {
+    if (busyRef.current) return;
     setProvenanceDraft({
       id: artifact.artifact_id,
       name: artifact.name,
@@ -344,7 +355,7 @@ export function ArtifactsView({ broker }: { broker: BrokerClient }) {
 
   const saveProvenance = async () => {
     if (!provenanceDraft) return;
-    setProvenanceBusy(true);
+    if (!beginBusy(`provenance:${provenanceDraft.id}`)) return;
     setActionError(null);
     try {
       const result = await broker.request("artifacts.provenance.update", {
@@ -369,12 +380,14 @@ export function ArtifactsView({ broker }: { broker: BrokerClient }) {
       setActionError(message);
       toast.error(message);
     } finally {
-      setProvenanceBusy(false);
+      endBusy();
     }
   };
 
+  const busy = busyAction !== null;
+
   return (
-    <div className="resource-page" data-testid="artifacts-view">
+    <div className="resource-page" data-testid="artifacts-view" aria-busy={busy ? true : undefined}>
       <header className="resource-page-header">
         <div className="resource-page-heading">
           <h1>Artifacts</h1>
@@ -420,6 +433,7 @@ export function ArtifactsView({ broker }: { broker: BrokerClient }) {
                   aria-label="Artifact name"
                   placeholder="artifact.txt"
                   maxLength={ARTIFACT_NAME_MAX}
+                  disabled={busy}
                   value={ingestName}
                   onChange={(event) => setIngestName(event.target.value)}
                 />
@@ -431,6 +445,7 @@ export function ArtifactsView({ broker }: { broker: BrokerClient }) {
                   data-testid="artifact-mime"
                   aria-label="Artifact MIME type"
                   placeholder="text/plain"
+                  disabled={busy}
                   value={ingestMime}
                   onChange={(event) => setIngestMime(event.target.value)}
                 />
@@ -443,6 +458,7 @@ export function ArtifactsView({ broker }: { broker: BrokerClient }) {
                   aria-label="Artifact source kind"
                   placeholder="manual"
                   maxLength={ARTIFACT_SOURCE_MAX}
+                  disabled={busy}
                   value={ingestSourceKind}
                   onChange={(event) => setIngestSourceKind(event.target.value)}
                 />
@@ -455,6 +471,7 @@ export function ArtifactsView({ broker }: { broker: BrokerClient }) {
                   aria-label="Artifact source id"
                   placeholder="artifacts-view"
                   maxLength={ARTIFACT_SOURCE_MAX}
+                  disabled={busy}
                   value={ingestSourceId}
                   onChange={(event) => setIngestSourceId(event.target.value)}
                 />
@@ -466,6 +483,7 @@ export function ArtifactsView({ broker }: { broker: BrokerClient }) {
               aria-label="Artifact content"
               placeholder="Artifact text (secret-like values are refused)"
               maxLength={ARTIFACT_CONTENT_MAX}
+              disabled={busy}
               value={ingestContent}
               onChange={(event) => setIngestContent(event.target.value)}
             />
@@ -474,8 +492,8 @@ export function ArtifactsView({ broker }: { broker: BrokerClient }) {
                 variant="primary"
                 size="sm"
                 data-testid="artifact-view-ingest"
-                disabled={ingestBusy}
-                loading={ingestBusy}
+                disabled={busy}
+                loading={busyAction === "ingest"}
                 onClick={() => void ingestArtifact()}
               >
                 Ingest artifact
@@ -507,6 +525,9 @@ export function ArtifactsView({ broker }: { broker: BrokerClient }) {
               <div className="resource-list">
                 {visibleArtifacts.map((artifact) => {
                   const editing = provenanceDraft?.id === artifact.artifact_id;
+                  const previewLoading = busyAction === `preview:${artifact.artifact_id}`;
+                  const downloadLoading = busyAction === `download:${artifact.artifact_id}`;
+                  const provenanceLoading = busyAction === `provenance:${artifact.artifact_id}`;
                   return (
                     <article key={artifact.artifact_id} className="resource-row" data-testid={`artifact-row-${artifact.artifact_id}`}>
                       {editing && provenanceDraft ? (
@@ -517,6 +538,7 @@ export function ArtifactsView({ broker }: { broker: BrokerClient }) {
                               <input
                                 className="resource-input"
                                 aria-label="Edit artifact name"
+                                disabled={busy}
                                 value={provenanceDraft.name}
                                 maxLength={ARTIFACT_NAME_MAX}
                                 onChange={(event) =>
@@ -529,6 +551,7 @@ export function ArtifactsView({ broker }: { broker: BrokerClient }) {
                               <input
                                 className="resource-input"
                                 aria-label="Edit artifact MIME type"
+                                disabled={busy}
                                 value={provenanceDraft.mime_type}
                                 onChange={(event) =>
                                   setProvenanceDraft((current) => (current ? { ...current, mime_type: event.target.value } : current))
@@ -540,6 +563,7 @@ export function ArtifactsView({ broker }: { broker: BrokerClient }) {
                               <input
                                 className="resource-input"
                                 aria-label="Edit artifact source kind"
+                                disabled={busy}
                                 value={provenanceDraft.source_kind}
                                 maxLength={ARTIFACT_SOURCE_MAX}
                                 onChange={(event) =>
@@ -552,6 +576,7 @@ export function ArtifactsView({ broker }: { broker: BrokerClient }) {
                               <input
                                 className="resource-input"
                                 aria-label="Edit artifact source id"
+                                disabled={busy}
                                 value={provenanceDraft.source_id}
                                 maxLength={ARTIFACT_SOURCE_MAX}
                                 onChange={(event) =>
@@ -565,13 +590,13 @@ export function ArtifactsView({ broker }: { broker: BrokerClient }) {
                               variant="primary"
                               size="sm"
                               data-testid={`artifact-provenance-save-${artifact.artifact_id}`}
-                              disabled={provenanceBusy}
-                              loading={provenanceBusy}
+                              disabled={busy}
+                              loading={provenanceLoading}
                               onClick={() => void saveProvenance()}
                             >
                               Save provenance
                             </Button>
-                            <Button variant="ghost" size="sm" onClick={() => setProvenanceDraft(null)}>
+                            <Button variant="ghost" size="sm" disabled={busy} onClick={() => setProvenanceDraft(null)}>
                               Cancel
                             </Button>
                           </div>
@@ -599,7 +624,8 @@ export function ArtifactsView({ broker }: { broker: BrokerClient }) {
                                 variant="secondary"
                                 size="sm"
                                 data-testid={`artifact-open-${artifact.artifact_id}`}
-                                loading={previewBusy}
+                                disabled={busy}
+                                loading={previewLoading}
                                 onClick={() => void previewArtifact(artifact)}
                               >
                                 Preview
@@ -608,7 +634,8 @@ export function ArtifactsView({ broker }: { broker: BrokerClient }) {
                                 variant="secondary"
                                 size="sm"
                                 data-testid={`artifact-download-${artifact.artifact_id}`}
-                                loading={downloadBusy}
+                                disabled={busy}
+                                loading={downloadLoading}
                                 onClick={() => void downloadArtifact(artifact)}
                               >
                                 Download
@@ -617,6 +644,7 @@ export function ArtifactsView({ broker }: { broker: BrokerClient }) {
                                 variant="ghost"
                                 size="sm"
                                 data-testid={`artifact-edit-${artifact.artifact_id}`}
+                                disabled={busy}
                                 onClick={() => beginProvenanceEdit(artifact)}
                               >
                                 Edit provenance
@@ -646,7 +674,8 @@ export function ArtifactsView({ broker }: { broker: BrokerClient }) {
                     variant="secondary"
                     size="sm"
                     data-testid="artifact-preview-download"
-                    loading={downloadBusy}
+                    disabled={busy}
+                    loading={busyAction === `download:${selectedArtifact.artifact_id}`}
                     onClick={() => void downloadArtifact(selectedArtifact)}
                   >
                     Download
@@ -654,6 +683,7 @@ export function ArtifactsView({ broker }: { broker: BrokerClient }) {
                   <Button
                     variant="ghost"
                     size="sm"
+                    disabled={busy}
                     onClick={() => {
                       setSelectedArtifactId(null);
                       setPreviewText(null);
