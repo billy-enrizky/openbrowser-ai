@@ -1,4 +1,4 @@
-export type WorkspaceOverlay = "none" | "palette" | "settings" | "tour" | "project-source";
+export type WorkspaceOverlay = "none" | "palette" | "settings" | "tour" | "project-source" | "new-thread";
 
 export interface OverlayState {
   overlay: WorkspaceOverlay;

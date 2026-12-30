@@ -271,6 +271,77 @@ describe("the Several agents switch", () => {
     expect(start?.params?.several_agents).toBe(true);
   });
 
+  it("shows a spinner on the pin button while the thread update is in flight", async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const broker = makeMockBroker(async (method) => {
+      if (method === "thread.get") return { messages: [], queue: null };
+      if (method === "run.list") return { runs: [] };
+      if (method === "audit.list") return { events: [] };
+      if (method === "thread.queue.list") return { queue: null };
+      if (method === "thread.update") {
+        await gate;
+        return {};
+      }
+      return {};
+    });
+    act(() => {
+      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+    });
+    await settle();
+    const pin = container.querySelector("[data-testid=thread-pin]") as HTMLButtonElement;
+    expect(pin.textContent).toContain("Pin");
+    await act(async () => {
+      pin.click();
+    });
+    await settle();
+    expect(pin.disabled).toBe(true);
+    expect(pin.querySelector(".spinner")).not.toBeNull();
+    await act(async () => {
+      release();
+    });
+    await settle();
+    expect(pin.disabled).toBe(false);
+    expect(pin.querySelector(".spinner")).toBeNull();
+  });
+
+  it("shows a spinner on the Several agents switch while the thread update is in flight", async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const broker = makeMockBroker(async (method) => {
+      if (method === "thread.get") return { messages: [], queue: null };
+      if (method === "run.list") return { runs: [] };
+      if (method === "audit.list") return { events: [] };
+      if (method === "thread.queue.list") return { queue: null };
+      if (method === "thread.update") {
+        await gate;
+        return {};
+      }
+      return {};
+    });
+    act(() => {
+      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+    });
+    await settle();
+    const toggle = container.querySelector("[data-testid=thread-several-agents]") as HTMLButtonElement;
+    await act(async () => {
+      toggle.click();
+    });
+    await settle();
+    expect(toggle.disabled).toBe(true);
+    expect(toggle.querySelector(".spinner")).not.toBeNull();
+    await act(async () => {
+      release();
+    });
+    await settle();
+    expect(toggle.disabled).toBe(false);
+    expect(toggle.querySelector(".spinner")).toBeNull();
+  });
+
   it("shows the helpers of a run with their name and state", async () => {
     const runWithHelpers = makeRun({
       status: "running",

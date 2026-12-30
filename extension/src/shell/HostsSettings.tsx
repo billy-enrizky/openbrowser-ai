@@ -605,7 +605,7 @@ export function HostsSettings({
       {loadError && loaded ? (
         <div className="hosts-inline-error" role="alert" data-testid="remote-hosts-inline-error">
           {loadError}{" "}
-          <Button variant="secondary" size="sm" onClick={() => void load()}>
+          <Button variant="secondary" size="sm" loading={loading} onClick={() => void load()}>
             Retry
           </Button>
         </div>
@@ -720,7 +720,7 @@ export function HostsSettings({
       {loadError && !loaded ? (
         <div className="hosts-inline-error" role="alert" data-testid="remote-hosts-error">
           {loadError}{" "}
-          <Button variant="secondary" size="sm" data-testid="remote-hosts-retry" onClick={() => void load()}>
+          <Button variant="secondary" size="sm" loading={loading} data-testid="remote-hosts-retry" onClick={() => void load()}>
             Retry
           </Button>
         </div>

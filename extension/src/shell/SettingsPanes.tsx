@@ -240,7 +240,7 @@ export function ProviderAccountsPane({
       <div className="settings-pane-stack" data-testid="settings-providers-pane">
         <div className="hosts-inline-error" role="alert">
           {error}{" "}
-          <Button variant="secondary" size="sm" onClick={() => void load()}>
+          <Button variant="secondary" size="sm" loading={loading} onClick={() => void load()}>
             Retry
           </Button>
         </div>
@@ -259,7 +259,7 @@ export function ProviderAccountsPane({
       {error ? (
         <div className="hosts-inline-error" role="alert">
           {error}{" "}
-          <Button variant="secondary" size="sm" onClick={() => void load()}>
+          <Button variant="secondary" size="sm" loading={loading} onClick={() => void load()}>
             Retry
           </Button>
         </div>

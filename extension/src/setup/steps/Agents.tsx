@@ -10,6 +10,8 @@ export function AgentsStep({ setup }: { setup: UseSetupResult }) {
   const [selected, setSelected] = useState<Set<string>>(
     () => new Set(DEFAULT_SELECTED.filter((id) => setup.agents.some((agent) => agent.id === id && !agent.installed))),
   );
+  const [advancing, setAdvancing] = useState(false);
+  const [retrying, setRetrying] = useState(false);
 
   const inFlight = Object.entries(setup.progress).filter(
     ([, item]) => item.state === "downloading" || item.state === "installing",
@@ -33,11 +35,16 @@ export function AgentsStep({ setup }: { setup: UseSetupResult }) {
       : `Install ${names.join(" and ")}`;
 
   const go = async () => {
-    if (names.length === 0) {
-      await setup.refresh();
-      return;
+    setAdvancing(true);
+    try {
+      if (names.length === 0) {
+        await setup.refresh();
+        return;
+      }
+      await setup.install(selectable.filter((agent) => selected.has(agent.id)).map((agent) => agent.id));
+    } finally {
+      setAdvancing(false);
     }
-    await setup.install(selectable.filter((agent) => selected.has(agent.id)).map((agent) => agent.id));
   };
 
   if (inFlight.length > 0) {
@@ -93,14 +100,26 @@ export function AgentsStep({ setup }: { setup: UseSetupResult }) {
           <Button
             variant="secondary"
             className="setup-button"
-            onClick={() => void setup.install(failed.map(([id]) => id))}
+            loading={retrying}
+            disabled={retrying}
+            onClick={() => {
+              if (retrying) return;
+              setRetrying(true);
+              void setup.install(failed.map(([id]) => id)).finally(() => setRetrying(false));
+            }}
           >
             Try again
           </Button>
         </div>
       ) : null}
       <div className="setup-row">
-        <Button variant="primary" className="setup-button" data-testid="setup-agents-continue" onClick={() => void go()}>
+        <Button
+          variant="primary"
+          className="setup-button"
+          data-testid="setup-agents-continue"
+          loading={advancing}
+          onClick={() => void go()}
+        >
           {label}
         </Button>
       </div>

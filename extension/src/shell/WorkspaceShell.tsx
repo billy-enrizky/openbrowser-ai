@@ -3,7 +3,7 @@ import { Component, useCallback, useEffect, useMemo, useReducer, useRef, useStat
 import { Toaster, toast } from "sonner";
 import { CommandPalette, type CommandAction } from "../components/CommandPalette";
 import { StarPrompt } from "../components/StarPrompt";
-import { Button } from "../components/ui";
+import { Button, LoadingState } from "../components/ui";
 import { activeProfileForHarness, BrokerClient, MAX_ATTACHMENT_CONTENT_CHARS, modelsForProfile, openSidePanelForWindow, selectionForProfile, usageBreakdown, userErrorMessage, type Capabilities, type Selection, type UsageBreakdown } from "../lib/protocol";
 import { captureTab, focusTab, listTabsAndWindows, readTab, type BrowserTab } from "../lib/chrome";
 import { createAuditedTab } from "../lib/tab-actions";
@@ -28,6 +28,7 @@ import { EnvironmentPopover } from "./EnvironmentPopover";
 import { NotesView } from "./NotesView";
 import { PluginsView } from "./PluginsView";
 import { ParityWorkbenchPanel } from "./ParityViews";
+import { NewThreadModal } from "./NewThreadModal";
 import { ProjectSourceSheet } from "./ProjectSourceSheet";
 import { SessionVaultView } from "./SessionVaultView";
 import { SettingsModal } from "./SettingsModal";
@@ -237,6 +238,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
   const settingsModalOpen = overlayIsOpen(overlayState, "settings");
   const tourOpen = overlayIsOpen(overlayState, "tour");
   const projectSourceOpen = overlayIsOpen(overlayState, "project-source");
+  const newThreadOpen = overlayIsOpen(overlayState, "new-thread");
   const openOverlay = useCallback(
     (overlay: Exclude<WorkspaceOverlay, "none">) => dispatchOverlay({ type: "open", overlay }),
     [],
@@ -247,6 +249,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [windowId, setWindowId] = useState<number | undefined>(undefined);
   const [runState, setRunState] = useState<{ status: string; runId?: string; usage?: UsageBreakdown }>({ status: "idle" });
+  const [stoppingRun, setStoppingRun] = useState(false);
   const [firstAnswer, setFirstAnswer] = useState(false);
   const skillsPreinstalledRef = useRef(false);
   const prefsHydratedRef = useRef(false);
@@ -403,7 +406,9 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
   }, [closeInspector, inspectorOpen, inspectorTab, openInspector]);
 
   const stopActiveTerminal = useCallback(async () => {
+    if (stoppingRun) return;
     if (runState.runId && !["idle", "completed", "failed", "stopped"].includes(runState.status)) {
+      setStoppingRun(true);
       try {
         const run = await broker.request("run.stop", { run_id: runState.runId });
         setRunState((current) => ({ ...current, status: run.status }));
@@ -412,6 +417,8 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
         else toast.success("Run stopped and the process group is gone");
       } catch (error) {
         toast.error(userErrorMessage(error, "Stop failed"));
+      } finally {
+        setStoppingRun(false);
       }
       return;
     }
@@ -420,6 +427,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
       toast.error("No active run to stop");
       return;
     }
+    setStoppingRun(true);
     try {
       const stop = await broker.request("terminal.stop", { terminal_id: terminal.terminal_id });
       useWorkspaceStore.getState().setStop(stop);
@@ -428,8 +436,10 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
       else toast.success("Terminal stopped and process tree is gone");
     } catch (error) {
       toast.error(userErrorMessage(error, "Stop failed"));
+    } finally {
+      setStoppingRun(false);
     }
-  }, [broker, runState.runId, runState.status]);
+  }, [broker, runState.runId, runState.status, stoppingRun]);
 
   const reviewFirstPending = useCallback(async () => {
     try {
@@ -784,6 +794,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
     const restore = () => {
       const next = readWorkspaceUrl();
       setActiveView(next.view);
+      if (next.view === "projects") setProjectsRevision((n) => n + 1);
       setInspectorOpen(next.inspectorOpen);
       setInspectorTab(next.inspectorTab);
       setActiveThreadId(next.threadId);
@@ -846,6 +857,15 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
     writeWorkspaceUrl({ thread: thread.thread_id });
     await refreshThreads();
   };
+
+  const openNewThread = useCallback(() => {
+    if (needsSetup()) return;
+    if (broker.status !== "connected") {
+      toast.error("Connect the runtime first");
+      return;
+    }
+    openOverlay("new-thread");
+  }, [broker, needsSetup, openOverlay]);
 
   const openProjectWorkspace = async (chosen: Project, worktree?: Worktree | null) => {
     setProject(chosen);
@@ -946,12 +966,12 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
   };
 
   const commandActions: CommandAction[] = [
-    { id: "new-thread", label: "New thread", shortcut: formatKeybinding(keybindings.newThread), run: () => void createThread() },
+    { id: "new-thread", label: "New thread", shortcut: formatKeybinding(keybindings.newThread), run: openNewThread },
     { id: "new-terminal", label: "Open terminal inspector", shortcut: formatKeybinding(keybindings.newTerminal), run: () => openInspector("Terminal") },
     { id: "new-browser-tab", label: "New browser tab", shortcut: formatKeybinding(keybindings.newBrowserTab), run: createBrowserTab },
     { id: "approve", label: "Review first pending approval", shortcut: formatKeybinding(keybindings.reviewApproval), run: reviewFirstPending },
     { id: "stop", label: "Stop active terminal", shortcut: formatKeybinding(keybindings.stopActive), run: stopActiveTerminal },
-    { id: "projects", label: "Choose Project", run: () => navigate("projects") },
+    { id: "projects", label: "Go to Projects", run: () => navigate("projects") },
     { id: "threads", label: "Go to Threads and Tasks", run: () => navigate("threads") },
     { id: "bots", label: "Go to Bots", run: () => navigate("bots") },
     { id: "automations", label: "Go to Automations and Bots", run: () => navigate("automations") },
@@ -1004,7 +1024,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
       if (overlayBlocksShortcuts(overlayState)) return;
       if (keybindingMatches(event, keybindings.newThread)) {
         event.preventDefault();
-        void createThread();
+        openNewThread();
         return;
       }
       if (keybindingMatches(event, keybindings.searchWorkspace)) {
@@ -1059,7 +1079,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
     };
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
-  }, [broker.status, keybindings, navigate, openInspector, project, overlayState, paletteOpen, closeOverlay, openOverlay, reviewFirstPending, stopActiveTerminal, createBrowserTab]);
+  }, [broker.status, keybindings, navigate, openInspector, project, overlayState, paletteOpen, closeOverlay, openOverlay, openNewThread, reviewFirstPending, stopActiveTerminal, createBrowserTab]);
 
   const finishSetup = useCallback(async () => {
     await loadCapabilities();
@@ -1106,7 +1126,23 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
           if (added) void openProjectWorkspace(added);
         }}
       />
-      {setupVisible ? (
+      <NewThreadModal
+        open={newThreadOpen}
+        onClose={closeOverlay}
+        broker={broker}
+        initialProjectId={project ? project.id || project.path : null}
+        onProjectsChanged={() => setProjectsRevision((n) => n + 1)}
+        onStart={async (chosen, worktree) => {
+          setProject(chosen);
+          setInspectorWorktreeId(worktree ? worktree.id : "");
+          await createThread(chosen, worktree);
+        }}
+      />
+      {setup.loading ? (
+        <div className="setup-loading" data-testid="setup-loading">
+          <LoadingState>Loading OpenBrowser</LoadingState>
+        </div>
+      ) : setupVisible ? (
         <SetupPage setup={setupPage} onNavigate={navigate} onStartChat={() => void startFirstChat()} />
       ) : (
         <>
@@ -1174,7 +1210,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
           activeThreadId={activeThreadId}
           query={threadQuery}
           onSelect={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }}
-          onCreate={() => void createThread()}
+          onCreate={openNewThread}
           onSearch={searchThreads}
           onTogglePin={togglePin}
           onDropFile={dropFile}
@@ -1240,7 +1276,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
         <span className="statusbar-usage" data-testid="token-usage">Tokens: {statusTokenLabel(runState.usage)}</span>
         <span className="statusbar-optional">Memory: {store.host ? `${Math.round(store.host.broker_rss_bytes / 1024 / 1024)} MiB` : "unavailable"}</span>
         <span className="statusbar-spacer" aria-hidden="true" />
-        <Button variant="ghost" size="sm" onClick={() => void stopActiveTerminal()} disabled={!store.terminal && (!runState.runId || ["idle", "completed", "failed", "stopped"].includes(runState.status))}>Stop</Button>
+        <Button variant="ghost" size="sm" onClick={() => void stopActiveTerminal()} loading={stoppingRun} disabled={!store.terminal && (!runState.runId || ["idle", "completed", "failed", "stopped"].includes(runState.status))}>Stop</Button>
         <Button variant="ghost" size="sm" onClick={() => void broker.resume()} disabled={status === "connected" || status === "disconnected"}>Reconnect</Button>
           </footer>
         </>

@@ -424,7 +424,7 @@ export function BoardsView({ broker }: { broker: BrokerClient }) {
       ) : loadError ? (
         <div className="resource-state resource-state-error" role="alert" data-testid="boards-error">
           <span>{loadError}</span>
-          <Button variant="secondary" size="sm" data-testid="boards-retry" onClick={() => void refresh()}>
+          <Button variant="secondary" size="sm" data-testid="boards-retry" loading={loading} onClick={() => void refresh()}>
             Retry
           </Button>
         </div>

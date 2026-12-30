@@ -112,12 +112,15 @@ function renderInline(text: string, broker?: BrokerClient): ReactNode[] {
 
 function CodeBlock({ text, lang }: { text: string; lang: string }) {
   const [copied, setCopied] = useState(false);
+  const [copying, setCopying] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tokens = useMemo(() => tokenizeCode(text, lang), [text, lang]);
   useEffect(() => () => {
     if (timerRef.current) clearTimeout(timerRef.current);
   }, []);
   const copy = async () => {
+    if (copying) return;
+    setCopying(true);
     try {
       if (!navigator.clipboard?.writeText) return;
       await navigator.clipboard.writeText(text);
@@ -126,6 +129,8 @@ function CodeBlock({ text, lang }: { text: string; lang: string }) {
       timerRef.current = setTimeout(() => setCopied(false), 1600);
     } catch {
       setCopied(false);
+    } finally {
+      setCopying(false);
     }
   };
   return (
@@ -137,8 +142,10 @@ function CodeBlock({ text, lang }: { text: string; lang: string }) {
           className="rich-code-copy"
           data-testid="rich-code-copy"
           aria-label="Copy code"
+          disabled={copying}
           onClick={() => void copy()}
         >
+          {copying ? <span className="spinner" aria-hidden="true" /> : null}
           {copied ? "Copied" : "Copy"}
         </button>
       </div>

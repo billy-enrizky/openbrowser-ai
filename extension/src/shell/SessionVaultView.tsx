@@ -396,7 +396,7 @@ export function SessionVaultView({
       ) : loadError ? (
         <div className="resource-state resource-state-error" role="alert" data-testid="vault-error">
           <span>{loadError}</span>
-          <Button variant="secondary" size="sm" data-testid="vault-retry" onClick={() => void load()}>
+          <Button variant="secondary" size="sm" data-testid="vault-retry" loading={loading} onClick={() => void load()}>
             Retry
           </Button>
         </div>

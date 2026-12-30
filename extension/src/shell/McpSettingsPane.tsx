@@ -347,7 +347,7 @@ export function McpSettingsPane({ broker, active }: { broker: BrokerClient; acti
         <div className="mcp-alert" role="alert">
           <AlertTriangle size={15} />
           <span>{loadError}</span>
-          <Button type="button" variant="secondary" size="sm" data-testid="mcp-retry" onClick={() => void loadTargets()}>
+          <Button type="button" variant="secondary" size="sm" data-testid="mcp-retry" loading={loading} onClick={() => void loadTargets()}>
             Try again
           </Button>
         </div>
@@ -426,7 +426,7 @@ export function McpSettingsPane({ broker, active }: { broker: BrokerClient; acti
         <div className="mcp-alert" role="alert">
           <AlertTriangle size={15} />
           <span>{loadError}</span>
-          <Button type="button" variant="secondary" size="sm" onClick={() => void loadTargets()}>
+          <Button type="button" variant="secondary" size="sm" loading={loading} onClick={() => void loadTargets()}>
             Retry
           </Button>
         </div>

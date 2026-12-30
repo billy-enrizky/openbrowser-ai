@@ -340,4 +340,23 @@ describe("RichText rendering", () => {
     expect(after.checked).toBe(true);
     expect(container.textContent).toContain("streamed suffix");
   });
+
+  it("shows a spinner on the code copy button while the clipboard write is pending", async () => {
+    let release!: () => void;
+    const writeText = vi.fn(() => new Promise<void>((resolve) => { release = resolve; }));
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    await render("```python\nprint('pending')\n```");
+    const button = container.querySelector<HTMLButtonElement>("[data-testid=rich-code-copy]")!;
+    await act(async () => {
+      button.click();
+    });
+    expect(button.disabled).toBe(true);
+    expect(button.querySelector(".spinner")).not.toBeNull();
+    await act(async () => {
+      release();
+    });
+    expect(button.disabled).toBe(false);
+    expect(button.querySelector(".spinner")).toBeNull();
+    expect(button.textContent).toBe("Copied");
+  });
 });

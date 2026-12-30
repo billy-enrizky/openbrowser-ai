@@ -56,6 +56,7 @@ export function SignInStep({ setup }: { setup: UseSetupResult }) {
   const [fields, setFields] = useState<Record<string, string>>({});
   const [also, setAlso] = useState<Record<string, boolean>>({});
   const [testing, setTesting] = useState(false);
+  const [continuing, setContinuing] = useState(false);
   const [saved, setSaved] = useState<Record<string, string>>({});
 
   const kindFor = (agent: SetupAgent): SetupAccountKind =>
@@ -153,6 +154,7 @@ export function SignInStep({ setup }: { setup: UseSetupResult }) {
                     variant="secondary"
                     className="setup-button"
                     data-testid={`setup-sign-in-${agent.id}`}
+                    loading={signing}
                     disabled={signing}
                     onClick={() => void setup.signIn(agent.id)}
                   >
@@ -268,8 +270,12 @@ export function SignInStep({ setup }: { setup: UseSetupResult }) {
           variant="primary"
           className="setup-button"
           data-testid="setup-sign-in-continue"
+          loading={continuing}
           disabled={!anyReady}
-          onClick={() => void setup.refresh()}
+          onClick={() => {
+            setContinuing(true);
+            void setup.refresh().finally(() => setContinuing(false));
+          }}
         >
           Continue
         </Button>
