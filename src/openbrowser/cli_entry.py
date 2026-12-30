@@ -539,6 +539,216 @@ def _daemon_status_fast_path(argv: list[str]) -> bool:
     return True
 
 
+class _DaemonStatusResult:
+    """Structured DaemonClient.status() outcome for stdlib fast paths."""
+
+    __slots__ = ("error", "error_code", "hint", "output", "success")
+
+    def __init__(
+        self,
+        success: bool,
+        output: str = "",
+        error: str | None = None,
+        error_code: str | None = None,
+        hint: str | None = None,
+    ) -> None:
+        self.success = success
+        self.output = output
+        self.error = error
+        self.error_code = error_code
+        self.hint = hint
+
+
+def _daemon_status_result() -> _DaemonStatusResult:
+    """Query daemon status over a fresh socket, matching DaemonClient.status()."""
+    import json
+    import os
+    import socket
+
+    sock = None
+    try:
+        if os.name == "nt":
+            address: str | tuple[str, int] = ("127.0.0.1", _DAEMON_WINDOWS_PORT)
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        else:
+            address = _daemon_socket_path()
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(_DAEMON_CONNECT_TIMEOUT)
+        sock.connect(address)
+    except OSError:
+        if sock is not None:
+            sock.close()
+        return _DaemonStatusResult(False, "", "Daemon not running", "daemon_not_running")
+
+    try:
+        sock.settimeout(_DAEMON_STATUS_TIMEOUT)
+        sock.sendall(json.dumps({"id": 1, "action": "status"}).encode() + b"\n")
+        raw = _read_daemon_status_line(sock, _DAEMON_STATUS_TIMEOUT)
+        if not raw:
+            raise ConnectionResetError("Daemon closed the connection without responding")
+    except TimeoutError:
+        return _DaemonStatusResult(
+            False,
+            "",
+            f"Daemon did not respond within {_DAEMON_STATUS_TIMEOUT:g}s",
+            "daemon_timeout",
+            "Run `openbrowser-ai daemon status` or `openbrowser-ai daemon doctor`.",
+        )
+    except OSError as error:
+        return _DaemonStatusResult(
+            False,
+            "",
+            f"Daemon connection lost: {error}",
+            "daemon_connection_lost",
+            "The request may have started. Check `openbrowser-ai daemon status` before retrying.",
+        )
+    finally:
+        sock.close()
+
+    try:
+        payload = json.loads(raw.decode())
+    except ValueError as error:
+        return _DaemonStatusResult(False, "", f"Invalid daemon response: {error}", "daemon_invalid_response")
+    if not isinstance(payload, dict):
+        return _DaemonStatusResult(
+            False,
+            "",
+            "Invalid daemon response: Daemon returned a non-object response",
+            "daemon_invalid_response",
+        )
+    return _DaemonStatusResult(
+        bool(payload.get("success", False)),
+        str(payload.get("output") or ""),
+        payload.get("error"),
+        payload.get("error_code"),
+        payload.get("hint"),
+    )
+
+
+def _daemon_socket_candidates() -> list[str]:
+    """Return the current socket plus owned daemon sockets, matching socket_candidates()."""
+    import glob
+    import os
+
+    current = os.path.normpath(_daemon_socket_path())
+    home = os.path.expanduser("~")
+    daemon_dir = os.path.join(home, ".openbrowser")
+    default_socket = os.path.join(daemon_dir, "daemon.sock")
+    sockets = {current}
+    for directory in {daemon_dir, os.path.dirname(current)}:
+        for path in glob.glob(os.path.join(directory, "*.sock"), include_hidden=True):
+            stem = os.path.splitext(os.path.basename(path))[0]
+            if path == default_socket or os.path.exists(os.path.join(directory, stem + ".pid")):
+                sockets.add(path)
+    return sorted(sockets, key=lambda path: tuple(path.split(os.sep)))
+
+
+def _daemon_doctor_fast_path(argv: list[str]) -> bool:
+    """Diagnose daemon connectivity without importing asyncio, dotenv, or psutil on POSIX."""
+    if argv[1:] != ["daemon", "doctor"]:
+        return False
+    import os
+
+    if os.name == "nt":
+        return False
+
+    _load_dotenv_if_present()
+    import json
+
+    status = _daemon_status_result()
+    payload = None
+    if status.success:
+        try:
+            payload = json.loads(status.output)
+        except json.JSONDecodeError:
+            payload = {"raw": status.output}
+
+    socket_path = os.path.normpath(_daemon_socket_path())
+    parent = os.path.dirname(socket_path)
+    stem = os.path.splitext(os.path.basename(socket_path))[0]
+    pid_path = os.path.join(parent, stem + ".pid")
+    home = os.path.expanduser("~")
+    if socket_path == os.path.join(home, ".openbrowser", "daemon.sock"):
+        log_path = os.path.join(home, ".openbrowser", "daemon.log")
+    else:
+        log_path = os.path.join(parent, stem + ".log")
+
+    pid = None
+    if os.path.exists(pid_path):
+        try:
+            with open(pid_path, encoding="utf-8") as handle:
+                pid = int(handle.read().strip())
+        except (OSError, ValueError):
+            pid = None
+    log_tail = ""
+    if os.path.exists(log_path):
+        try:
+            with open(log_path, encoding="utf-8", errors="replace") as handle:
+                log_tail = "\n".join(handle.read().splitlines()[-15:])
+        except OSError:
+            log_tail = ""
+
+    healthy = bool(status.success and payload and payload.get("state") == "ready")
+    report = {
+        "healthy": healthy,
+        "status": payload,
+        "status_error": status.error,
+        "error_code": status.error_code,
+        "hint": status.hint,
+        "socket": {
+            "transport": "unix",
+            "path": socket_path,
+            "exists": os.path.exists(socket_path),
+        },
+        "pid_file": {"path": pid_path, "exists": os.path.exists(pid_path), "pid": pid},
+        "log": {"path": log_path, "tail": log_tail},
+    }
+    print(json.dumps(report, indent=2))
+    if not healthy:
+        raise SystemExit(1)
+    return True
+
+
+def _daemon_list_fast_path(argv: list[str]) -> bool:
+    """List daemon sockets and processes without importing asyncio or dotenv."""
+    if argv[1:] != ["daemon", "list"]:
+        return False
+    _load_dotenv_if_present()
+    import json
+    import os
+
+    original_socket = os.environ.get("OPENBROWSER_SOCKET")
+    results = []
+    try:
+        for socket_path in _daemon_socket_candidates():
+            os.environ["OPENBROWSER_SOCKET"] = socket_path
+            status = _daemon_status_result()
+            payload = None
+            if status.success:
+                try:
+                    payload = json.loads(status.output)
+                except (TypeError, json.JSONDecodeError):
+                    payload = {"raw": status.output}
+            results.append(
+                {
+                    "socket": socket_path,
+                    "running": status.success,
+                    "status": payload,
+                    "error": status.error,
+                    "error_code": status.error_code,
+                }
+            )
+    finally:
+        if original_socket is None:
+            os.environ.pop("OPENBROWSER_SOCKET", None)
+        else:
+            os.environ["OPENBROWSER_SOCKET"] = original_socket
+    from openbrowser.daemon.diagnostics import daemon_processes
+
+    print(json.dumps({"sockets": results, "processes": daemon_processes()}, indent=2))
+    return True
+
+
 def _warm_fast_path(argv: list[str]) -> bool:
     """Warm the daemon without importing the Click command tree."""
     args = argv[1:]
@@ -1078,6 +1288,10 @@ def cli() -> None:
     if _daemon_help_fast_path(sys.argv):
         return
     if _daemon_status_fast_path(sys.argv):
+        return
+    if _daemon_list_fast_path(sys.argv):
+        return
+    if _daemon_doctor_fast_path(sys.argv):
         return
     if _daemon_stop_fast_path(sys.argv):
         return

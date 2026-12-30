@@ -1,0 +1,316 @@
+"""Daemon list and doctor fast paths: heavy-path parity and import safety."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import uuid
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).parents[1]
+
+
+class OneShotServer:
+    """Serve line-delimited JSON status responses on a Unix socket."""
+
+    def __init__(self, response: object | None = None, *, raw: bytes | None = None):
+        self.response = response
+        self.raw = raw
+        self.request: dict | None = None
+        self.error: BaseException | None = None
+        self._ready = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def _run(self) -> None:
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+                server.bind(self.path)
+                server.listen(1)
+                server.settimeout(10)
+                self._ready.set()
+                connection, _ = server.accept()
+                with connection:
+                    data = b""
+                    while not data.endswith(b"\n"):
+                        chunk = connection.recv(65536)
+                        if not chunk:
+                            break
+                        data += chunk
+                    if data:
+                        self.request = json.loads(data.decode())
+                    payload = self.raw if self.raw is not None else json.dumps(self.response).encode() + b"\n"
+                    with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                        connection.sendall(payload)
+        except BaseException as error:  # surfaced by start()
+            self.error = error
+            self._ready.set()
+
+    def start(self, path: Path) -> None:
+        self.path = str(path)
+        self._thread.start()
+        if not self._ready.wait(10):
+            raise RuntimeError("server did not start")
+        if self.error is not None:
+            raise self.error
+
+    def join(self) -> None:
+        self._thread.join(10)
+        if self._thread.is_alive():
+            raise RuntimeError("server did not stop")
+        if self.error is not None:
+            raise self.error
+
+
+@pytest.fixture()
+def socket_path():
+    path = Path("/tmp") / f"obld-{uuid.uuid4().hex[:8]}.sock"
+    yield path
+    with contextlib.suppress(FileNotFoundError):
+        path.unlink()
+
+
+def _env(home: Path, socket: str) -> dict[str, str]:
+    return {
+        **os.environ,
+        "PYTHONPATH": str(ROOT / "src"),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "OPENBROWSER_SETUP_LOGGING": "false",
+        "HOME": str(home),
+        "XDG_CACHE_HOME": str(home / ".cache"),
+        "OPENBROWSER_SOCKET": socket,
+    }
+
+
+def _run(module: str, args: list[str], *, home: Path, socket: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-B", "-m", module, *args],
+        check=False,
+        cwd=str(ROOT),
+        env=_env(home, socket),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+def _pair(
+    args: list[str], *, home: Path, socket: str
+) -> tuple[subprocess.CompletedProcess, subprocess.CompletedProcess]:
+    heavy = _run("openbrowser.cli", args, home=home, socket=socket)
+    fast = _run("openbrowser.cli_entry", args, home=home, socket=socket)
+    return heavy, fast
+
+
+def test_daemon_list_prints_running_socket_json(tmp_path, socket_path):
+    server = OneShotServer({"id": 1, "success": True, "output": '{"state": "ready"}', "error": None})
+    server.start(socket_path)
+    result = _run("openbrowser.cli_entry", ["daemon", "list"], home=tmp_path, socket=str(socket_path))
+    server.join()
+
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["sockets"] == [
+        {
+            "socket": str(socket_path),
+            "running": True,
+            "status": {"state": "ready"},
+            "error": None,
+            "error_code": None,
+        }
+    ]
+    assert isinstance(payload["processes"], list)
+    assert server.request == {"id": 1, "action": "status"}
+
+
+def test_daemon_list_reports_unreachable_socket(tmp_path, socket_path):
+    result = _run("openbrowser.cli_entry", ["daemon", "list"], home=tmp_path, socket=str(socket_path))
+
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["sockets"] == [
+        {
+            "socket": str(socket_path),
+            "running": False,
+            "status": None,
+            "error": "Daemon not running",
+            "error_code": "daemon_not_running",
+        }
+    ]
+
+
+def test_daemon_list_socket_candidates_match_heavy_path(tmp_path):
+    daemon_dir = tmp_path / ".openbrowser"
+    daemon_dir.mkdir()
+    (daemon_dir / "daemon.sock").write_text("")
+    (daemon_dir / "one.sock").write_text("")
+    (daemon_dir / "one.pid").write_text("123")
+    (daemon_dir / "unrelated.sock").write_text("")
+    override = tmp_path / "override.sock"
+
+    heavy, fast = _pair(["daemon", "list"], home=tmp_path, socket=str(override))
+
+    assert (heavy.returncode, heavy.stdout, heavy.stderr) == (fast.returncode, fast.stdout, fast.stderr)
+    payload = json.loads(fast.stdout)
+    sockets = [row["socket"] for row in payload["sockets"]]
+    assert str(override) in sockets
+    assert str(daemon_dir / "daemon.sock") in sockets
+    assert str(daemon_dir / "one.sock") in sockets
+    assert str(daemon_dir / "unrelated.sock") not in sockets
+
+
+def _run_with_server(module: str, args: list[str], reply: object, tmp_path: Path, socket_path: Path):
+    server = OneShotServer(reply)
+    server.start(socket_path)
+    try:
+        return _run(module, args, home=tmp_path, socket=str(socket_path))
+    finally:
+        server.join()
+        with contextlib.suppress(FileNotFoundError):
+            socket_path.unlink()
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"id": 1, "success": True, "output": '{"state": "ready", "browser": "ok"}', "error": None},
+        {"id": 1, "success": True, "output": '{"state": "starting"}', "error": None},
+        {"id": 1, "success": False, "output": "", "error": "boom", "error_code": "daemon_busy", "hint": "retry"},
+        {"id": 1, "success": True, "output": "not-json", "error": None},
+    ],
+)
+def test_daemon_doctor_matches_heavy_path_for_live_daemon(tmp_path, socket_path, reply):
+    heavy = _run_with_server("openbrowser.cli", ["daemon", "doctor"], reply, tmp_path, socket_path)
+    fast = _run_with_server("openbrowser.cli_entry", ["daemon", "doctor"], reply, tmp_path, socket_path)
+
+    assert (heavy.returncode, heavy.stdout, heavy.stderr) == (fast.returncode, fast.stdout, fast.stderr)
+
+
+def test_daemon_doctor_matches_heavy_path_without_daemon_and_with_files(tmp_path, socket_path):
+    pid_path = socket_path.with_suffix(".pid")
+    log_path = socket_path.with_suffix(".log")
+    pid_path.write_text("4321\n")
+    log_path.write_text("\n".join(f"line {i}" for i in range(20)) + "\n")
+    try:
+        heavy, fast = _pair(["daemon", "doctor"], home=tmp_path, socket=str(socket_path))
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            pid_path.unlink()
+            log_path.unlink()
+
+    assert (heavy.returncode, heavy.stdout, heavy.stderr) == (fast.returncode, fast.stdout, fast.stderr)
+    report = json.loads(fast.stdout)
+    assert report["healthy"] is False
+    assert report["status_error"] == "Daemon not running"
+    assert report["error_code"] == "daemon_not_running"
+    assert report["pid_file"] == {"path": str(pid_path), "exists": True, "pid": 4321}
+    assert report["log"]["path"] == str(log_path)
+    assert report["log"]["tail"] == "\n".join(f"line {i}" for i in range(5, 20))
+
+
+def test_daemon_doctor_ready_daemon_ok_with_log_tail(tmp_path, socket_path):
+    log_path = socket_path.with_suffix(".log")
+    log_path.write_text("a\nb\n")
+    try:
+        result = _run_with_server(
+            "openbrowser.cli_entry",
+            ["daemon", "doctor"],
+            {"id": 1, "success": True, "output": '{"state": "ready"}', "error": None},
+            tmp_path,
+            socket_path,
+        )
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            log_path.unlink()
+
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["healthy"] is True
+    assert report["status"] == {"state": "ready"}
+    assert report["socket"]["exists"] is True
+    assert report["log"]["tail"] == "a\nb"
+
+
+def test_daemon_doctor_declines_on_windows(monkeypatch):
+    from openbrowser import cli_entry
+
+    monkeypatch.setattr(os, "name", "nt")
+    assert cli_entry._daemon_doctor_fast_path(["openbrowser-ai", "daemon", "doctor"]) is False
+
+
+def test_daemon_list_and_doctor_fast_paths_decline_other_commands():
+    from openbrowser import cli_entry
+
+    assert cli_entry._daemon_list_fast_path(["openbrowser-ai", "daemon", "doctor"]) is False
+    assert cli_entry._daemon_list_fast_path(["openbrowser-ai", "daemon", "list", "extra"]) is False
+    assert cli_entry._daemon_list_fast_path(["openbrowser-ai", "daemon", "list", "--help"]) is False
+    assert cli_entry._daemon_doctor_fast_path(["openbrowser-ai", "daemon", "list"]) is False
+    assert cli_entry._daemon_doctor_fast_path(["openbrowser-ai", "daemon", "doctor", "extra"]) is False
+    assert cli_entry._daemon_doctor_fast_path(["openbrowser-ai", "daemon", "doctor", "--help"]) is False
+
+
+HEAVY_PROBE = (
+    "import json, sys\n"
+    "args = json.loads(sys.argv[1])\n"
+    "tracked = json.loads(sys.argv[2])\n"
+    "sys.argv = ['openbrowser-ai', *args]\n"
+    "from openbrowser.cli_entry import cli\n"
+    "rc = 0\n"
+    "try:\n"
+    "    cli()\n"
+    "except SystemExit as error:\n"
+    "    rc = int(error.code or 0)\n"
+    "print('@@' + json.dumps({'rc': rc, 'heavy': sorted(name for name in tracked if name in sys.modules)}))\n"
+)
+TRACKED = [
+    "asyncio",
+    "click",
+    "dotenv",
+    "pydantic",
+    "openbrowser.cli",
+    "openbrowser.daemon",
+    "openbrowser.logging_config",
+]
+
+
+def test_daemon_doctor_fast_path_loads_no_heavy_modules(tmp_path, socket_path):
+    env = _env(tmp_path, str(socket_path))
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", HEAVY_PROBE, json.dumps(["daemon", "doctor"]), json.dumps(TRACKED)],
+        check=False,
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    line = next(line for line in result.stdout.splitlines() if line.startswith("@@"))
+    payload = json.loads(line[2:])
+    assert payload["heavy"] == []
+    assert payload["rc"] == 1
+
+
+def test_daemon_list_fast_path_skips_asyncio_and_dotenv(tmp_path, socket_path):
+    env = _env(tmp_path, str(socket_path))
+    env["PYTHONPATH"] = str(ROOT / "src")
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", HEAVY_PROBE, json.dumps(["daemon", "list"]), json.dumps(TRACKED)],
+        check=False,
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    line = next(line for line in result.stdout.splitlines() if line.startswith("@@"))
+    payload = json.loads(line[2:])
+    assert payload["rc"] == 0
+    assert "asyncio" not in payload["heavy"]
+    assert "dotenv" not in payload["heavy"]
+    assert "openbrowser.cli" not in payload["heavy"]
