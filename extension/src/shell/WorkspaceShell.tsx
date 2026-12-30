@@ -11,6 +11,7 @@ import { flushPendingTabAudits, subscribePendingTabAuditCount, tabAuditOrigin } 
 import { consumeUserBrowserRequestToken, safeActivityId } from "../lib/tab-activity";
 import { listDecoratedTabs } from "../lib/tab-aliases";
 import { formatKeybinding, keybindingMatches, resolveKeybindings } from "../lib/keybindings";
+import { isThemePreference, nextThemePreference, resolveTheme, type ResolvedTheme, type ThemePreference } from "../lib/theme";
 import { initWasmCore } from "../lib/wasm-core";
 import { clampInspectorWidth, clampThreadSidebarWidth, INSPECTOR_DEFAULT, THREAD_SIDEBAR_DEFAULT, useWorkspaceStore } from "../state/store";
 import { approvalPending, eventLabel, terminalOutputText, type Orchestrator, type Project, type Thread, type Worktree } from "../lib/workspace-types";
@@ -246,7 +247,14 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
   const closeOverlay = useCallback(() => dispatchOverlay({ type: "close" }), []);
   const [workbenchOpen, setWorkbenchOpen] = useState(false);
   const [wasmEngine, setWasmEngine] = useState<string>("loading");
-  const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const [themePreference, setThemePreference] = useState<ThemePreference>("system");
+  const [prefersLight, setPrefersLight] = useState<boolean>(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+    return window.matchMedia("(prefers-color-scheme: light)").matches;
+  });
+  const theme: ResolvedTheme = resolveTheme(themePreference, prefersLight);
+  const themeStoredRef = useRef(false);
+  const setTheme = useCallback((next: ThemePreference) => setThemePreference(next), []);
   const [windowId, setWindowId] = useState<number | undefined>(undefined);
   const [runState, setRunState] = useState<{ status: string; runId?: string; usage?: UsageBreakdown }>({ status: "idle" });
   const [stoppingRun, setStoppingRun] = useState(false);
@@ -297,6 +305,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
         ? settings.preferences as Record<string, unknown>
         : useWorkspaceStore.getState().preferences;
       if (settings?.preferences) useWorkspaceStore.getState().setPreferences(prefs);
+      if (!themeStoredRef.current && isThemePreference(prefs.theme)) setThemePreference(prefs.theme);
       const runnable = capabilities.harnesses.filter((harness) => harness.supports.agent_run);
       const current = useWorkspaceStore.getState().selection;
       const currentHarness = current ? capabilities.harnesses.find((harness) => harness.id === current.harness_id) : undefined;
@@ -728,8 +737,10 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
       try {
         const stored = await chrome.storage.local.get(["openbrowser.theme", "openbrowser.threadListOpen", "openbrowser.threadListWidth", "openbrowser.inspectorWidth", "openbrowser.starPromptDismissed"]);
         if (stored["openbrowser.starPromptDismissed"] === true) useWorkspaceStore.getState().setStarDismissed(true);
-        if (stored["openbrowser.theme"] === "light" || stored["openbrowser.theme"] === "dark") setTheme(stored["openbrowser.theme"]);
-        else if (window.matchMedia("(prefers-color-scheme: light)").matches) setTheme("light");
+        if (isThemePreference(stored["openbrowser.theme"])) {
+          themeStoredRef.current = true;
+          setThemePreference(stored["openbrowser.theme"]);
+        }
         prefsHydratedRef.current = true;
         // A narrow viewport (small window or side panel) draws the thread list as an overlay drawer,
         // so it always starts closed instead of covering the page with a wide-layout preference.
@@ -770,10 +781,29 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
   }, [broker, loadCapabilities, refreshThreads]);
 
   useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const query = window.matchMedia("(prefers-color-scheme: light)");
+    const update = () => setPrefersLight(query.matches);
+    update();
+    if (typeof query.addEventListener === "function") {
+      query.addEventListener("change", update);
+      return () => query.removeEventListener("change", update);
+    }
+    if (typeof query.addListener === "function") {
+      query.addListener(update);
+      return () => query.removeListener(update);
+    }
+    return undefined;
+  }, []);
+
+  useEffect(() => {
     document.documentElement.dataset.theme = theme;
-    if (!prefsHydratedRef.current) return;
-    void chrome.storage.local.set({ "openbrowser.theme": theme });
   }, [theme]);
+
+  useEffect(() => {
+    if (!prefsHydratedRef.current) return;
+    void chrome.storage.local.set({ "openbrowser.theme": themePreference });
+  }, [themePreference]);
 
   useEffect(() => {
     if (!prefsHydratedRef.current) return;
@@ -989,7 +1019,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
     { id: "parity-workbench", label: workbenchOpen ? "Hide parity workbench" : "Show parity workbench (Workers, Notes, Ports)", run: () => setWorkbenchOpen((v) => !v) },
     { id: "inspector", label: inspectorOpen ? "Hide inspector" : "Show inspector", run: toggleInspector },
     { id: "threads-panel", label: threadListOpen ? "Hide thread list" : "Show thread list", run: () => setThreadListOpen(!threadListOpen) },
-    { id: "theme", label: theme === "dark" ? "Switch to light theme" : "Switch to dark theme", run: () => setTheme(theme === "dark" ? "light" : "dark") },
+    { id: "theme", label: theme === "dark" ? "Switch to light theme" : "Switch to dark theme", run: () => setTheme(nextThemePreference(theme)) },
     { id: "side-panel", label: "Open side panel", run: openSidePanel },
     ...projects.slice(0, 40).map((item) => ({
       id: `project-${item.id || item.path}`,
@@ -1110,6 +1140,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
         broker={broker}
         capabilities={store.capabilities}
         theme={theme}
+        themePreference={themePreference}
         onThemeChange={setTheme}
         onPreferencesChange={(next) => useWorkspaceStore.getState().setPreferences(next)}
         onOpenProjectSource={() => openOverlay("project-source")}
@@ -1189,7 +1220,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
           <Button className="topbar-search" variant="ghost" size="icon" aria-label="Search" title="Search workspace" onClick={() => navigate("search")}>
             <Search size={15} />
           </Button>
-          <Button variant="ghost" size="icon" aria-label="Toggle theme" title="Toggle theme" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}</Button>
+          <Button variant="ghost" size="icon" aria-label="Toggle theme" title="Toggle theme" onClick={() => setTheme(nextThemePreference(theme))}>{theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}</Button>
           <Button variant="ghost" size="icon" aria-label={inspectorOpen ? "Hide inspector" : "Show inspector"} title={inspectorOpen ? "Hide inspector" : "Show inspector"} onClick={toggleInspector}><PanelRight size={15} /></Button>
           <Button data-testid="open-side-panel" className="topbar-side-panel" variant="ghost" size="icon" aria-label="Open side panel" title="Open side panel" onClick={openSidePanel}>
             <PanelRight size={15} />
@@ -1252,7 +1283,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
             {activeView === "session-vault" ? <SessionVaultView broker={broker} onOpenThread={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }} /> : null}
             {activeView === "search" ? <SearchView broker={broker} query={searchQuery} onQueryChange={updateSearchQuery} onOpenThread={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }} /> : null}
             {activeView === "notes" ? <NotesView broker={broker} onOpenSettings={() => openOverlay("settings")} /> : null}
-            {activeView === "settings" ? <SettingsView broker={broker} theme={theme} setTheme={setTheme} /> : null}
+            {activeView === "settings" ? <SettingsView broker={broker} theme={theme} themePreference={themePreference} setTheme={setTheme} /> : null}
             {workbenchOpen ? (
               <div style={{ padding: "12px 16px", borderTop: "1px solid var(--border)" }}>
                 <ParityWorkbenchPanel broker={broker} />

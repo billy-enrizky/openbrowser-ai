@@ -13,6 +13,7 @@ import {
 import { isWasmCoreReady } from "../lib/wasm-core";
 import type { ViewId } from "./ActivityRail";
 import { LoadingState } from "../components/ui";
+import { THEME_LABELS, THEME_PREFERENCES, type ResolvedTheme, type ThemePreference } from "../lib/theme";
 import { McpSettingsPane } from "./McpSettingsPane";
 import { HostsSettings } from "./HostsSettings";
 import { ProviderAccountsPane, UsageSettingsPane } from "./SettingsPanes";
@@ -86,6 +87,7 @@ export function SettingsModal({
   broker,
   capabilities,
   theme,
+  themePreference,
   onThemeChange,
   onPreferencesChange,
   onOpenProjectSource,
@@ -97,8 +99,9 @@ export function SettingsModal({
   onClose: () => void;
   broker: BrokerClient;
   capabilities?: Capabilities | null;
-  theme: "dark" | "light";
-  onThemeChange: (next: "dark" | "light") => void;
+  theme: ResolvedTheme;
+  themePreference?: ThemePreference;
+  onThemeChange: (next: ThemePreference) => void;
   onPreferencesChange?: (next: Record<string, unknown>) => void;
   onOpenProjectSource?: () => void;
   onOpenView?: (view: ViewId) => void;
@@ -125,6 +128,7 @@ export function SettingsModal({
   const [snapshotBusy, setSnapshotBusy] = useState<string | null>(null);
   const [kbSaving, setKbSaving] = useState(false);
   const [savingCount, setSavingCount] = useState(0);
+  const activeThemePreference: ThemePreference = themePreference ?? theme;
   const [kbDraft, setKbDraft] = useState<Record<string, string>>({});
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -639,11 +643,12 @@ export function SettingsModal({
               <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                 <div style={{ fontSize: 13, fontWeight: 600 }}>Color scheme</div>
                 <div style={{ display: "flex", gap: 8 }}>
-                  {(["light", "dark"] as const).map((mode) => (
+                  {THEME_PREFERENCES.map((mode) => (
                     <button
                       key={mode}
                       type="button"
                       data-testid={`settings-theme-${mode}`}
+                      aria-pressed={activeThemePreference === mode}
                       onClick={() => {
                         onThemeChange(mode);
                         void patchPreference({ theme: mode });
@@ -651,16 +656,19 @@ export function SettingsModal({
                       style={{
                         padding: "8px 14px",
                         borderRadius: 8,
-                        border: theme === mode ? "2px solid var(--accent, #22c55e)" : "1px solid var(--border)",
+                        border: activeThemePreference === mode ? "2px solid var(--accent, #22c55e)" : "1px solid var(--border)",
                         background: "transparent",
                         color: "inherit",
                         cursor: "pointer",
                       }}
                     >
-                      {mode === "light" ? "Light" : "Dark"}
+                      {THEME_LABELS[mode]}
                     </button>
                   ))}
                 </div>
+                <span style={{ fontSize: 12, opacity: 0.75 }}>
+                  System follows your operating system light or dark setting.
+                </span>
                 <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
                   <input
                     type="checkbox"

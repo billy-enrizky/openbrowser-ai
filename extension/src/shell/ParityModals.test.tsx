@@ -307,6 +307,40 @@ describe("Parity modals and workbench surfaces", () => {
     expect(container.querySelector("[data-testid=settings-saving]")).toBeNull();
   });
 
+  it("offers system, light, and dark appearance choices and patches the broker preference", async () => {
+    const onThemeChange = vi.fn();
+    const broker = makeMockBroker(async (method) => {
+      if (method === "settings.get") return { preferences: {}, usage: {} };
+      if (method === "remote.hosts.list") return { remote_opt_in: false, hosts: [], devices: [] };
+      if (method === "mcp.inspect") return { targets: [] };
+      return {};
+    });
+    await act(async () => {
+      root.render(
+        <SettingsModal open onClose={vi.fn()} broker={broker} theme="dark" themePreference="system" onThemeChange={onThemeChange} />,
+      );
+    });
+    await settle();
+    await act(async () => {
+      (container.querySelector("[data-testid=settings-section-appearance]") as HTMLButtonElement).click();
+    });
+    await settle();
+    const system = container.querySelector("[data-testid=settings-theme-system]") as HTMLButtonElement | null;
+    const light = container.querySelector("[data-testid=settings-theme-light]") as HTMLButtonElement | null;
+    const dark = container.querySelector("[data-testid=settings-theme-dark]") as HTMLButtonElement | null;
+    expect(system?.textContent?.trim()).toBe("System");
+    expect(light?.textContent?.trim()).toBe("Light");
+    expect(dark?.textContent?.trim()).toBe("Dark");
+    expect(system?.getAttribute("aria-pressed")).toBe("true");
+    expect(dark?.getAttribute("aria-pressed")).toBe("false");
+    await act(async () => {
+      dark?.click();
+    });
+    await settle();
+    expect(onThemeChange).toHaveBeenCalledWith("dark");
+    expect(broker.request).toHaveBeenCalledWith("settings.patch", { theme: "dark" });
+  });
+
   it("traps focus inside SettingsModal and restores focus to the trigger on close", async () => {
     const trigger = document.createElement("button");
     trigger.textContent = "open settings";

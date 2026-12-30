@@ -32,6 +32,7 @@ import { ExternalLink } from "../components/ExternalLink";
 import { RichText } from "../components/RichText";
 import { isRichText } from "../lib/rich-text";
 import { projectDisplayLabel } from "../lib/project-label";
+import { THEME_LABELS, THEME_PREFERENCES, type ResolvedTheme, type ThemePreference } from "../lib/theme";
 import { activeProfileForHarness, defaultSelectionForHarness, GIT_NETWORK_TIMEOUT_MS, MAX_ATTACHMENT_CONTENT_CHARS, modelsForProfile, PICK_FOLDER_TIMEOUT_MS, profilesForHarness, selectionForProfile, usageBreakdown, userErrorMessage, type BrokerClient, type Capabilities, type Selection } from "../lib/protocol";
 import { useWorkspaceStore } from "../state/store";
 import { capturePageSnapshot, type BrowserTab } from "../lib/chrome";
@@ -2862,7 +2863,7 @@ export function RuntimeConnectionCard({ broker }: { broker: BrokerClient }) {
   );
 }
 
-export function SettingsView({ broker, theme, setTheme }: { broker: BrokerClient; theme: "dark" | "light"; setTheme: (theme: "dark" | "light") => void }) {
+export function SettingsView({ broker, theme, themePreference, setTheme }: { broker: BrokerClient; theme: ResolvedTheme; themePreference?: ThemePreference; setTheme: (theme: ThemePreference) => void }) {
   const [settings, setSettings] = useState<any>(null);
   const [audit, setAudit] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -2901,7 +2902,20 @@ export function SettingsView({ broker, theme, setTheme }: { broker: BrokerClient
       <RuntimeConnectionCard broker={broker} />
       <Card>
         <CardHeader title="Appearance" />
-        <div className="button-row"><Button variant={theme === "dark" ? "primary" : "secondary"} onClick={() => setTheme("dark")}>Dark</Button><Button variant={theme === "light" ? "primary" : "secondary"} onClick={() => setTheme("light")}>Light</Button></div>
+        <div className="button-row">
+          {THEME_PREFERENCES.map((mode) => (
+            <Button
+              key={mode}
+              data-testid={`settings-page-theme-${mode}`}
+              aria-pressed={(themePreference ?? theme) === mode}
+              variant={(themePreference ?? theme) === mode ? "primary" : "secondary"}
+              onClick={() => setTheme(mode)}
+            >
+              {THEME_LABELS[mode]}
+            </Button>
+          ))}
+        </div>
+        <span className="muted" style={{ fontSize: 12 }}>System follows your operating system light or dark setting.</span>
       </Card>
       <Card>
         <CardHeader title="Runtime" action={<Button size="sm" variant="secondary" data-testid="settings-runtime-refresh" loading={loading} onClick={() => void load()}>Refresh</Button>} />

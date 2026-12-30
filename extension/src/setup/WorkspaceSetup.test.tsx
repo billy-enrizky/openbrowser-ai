@@ -623,4 +623,63 @@ describe("the example, the tour and settings", () => {
     await settle();
     expect(document.querySelector(".command-dialog")).toBeNull();
   });
+
+  it("system_appearance_follows_the_os_color_scheme_and_explicit_choices_stop_following_it", async () => {
+    useWorkspaceStore.setState({ capabilities: null, selection: null });
+    const store: Record<string, unknown> = {
+      "openbrowser.setup": { started: true, later: false, finished: true, tourSeen: true },
+      "openbrowser.theme": "system",
+    };
+    installChrome(store);
+    let prefersLight = true;
+    const mediaListeners = new Set<() => void>();
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => {
+        if (query === "(prefers-color-scheme: light)") {
+          return {
+            get matches() {
+              return prefersLight;
+            },
+            media: query,
+            addEventListener: (_: string, listener: () => void) => mediaListeners.add(listener),
+            removeEventListener: (_: string, listener: () => void) => mediaListeners.delete(listener),
+          };
+        }
+        return { matches: false, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() };
+      }),
+    });
+    const broker = makeBroker("connected");
+    installBaseHandlers(broker);
+    await mountShell(broker);
+    expect(document.documentElement.dataset.theme).toBe("light");
+
+    prefersLight = false;
+    await act(async () => {
+      for (const listener of mediaListeners) listener();
+    });
+    expect(document.documentElement.dataset.theme).toBe("dark");
+
+    await act(async () => {
+      (container.querySelector("[data-testid=topbar-settings-modal]") as HTMLButtonElement).click();
+    });
+    await settle();
+    await act(async () => {
+      (container.querySelector("[data-testid=settings-section-appearance]") as HTMLButtonElement).click();
+    });
+    await settle();
+    await act(async () => {
+      (container.querySelector("[data-testid=settings-theme-light]") as HTMLButtonElement).click();
+    });
+    await settle();
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(store["openbrowser.theme"]).toBe("light");
+
+    prefersLight = false;
+    await act(async () => {
+      for (const listener of mediaListeners) listener();
+    });
+    expect(document.documentElement.dataset.theme).toBe("light");
+    delete document.documentElement.dataset.theme;
+  });
 });
