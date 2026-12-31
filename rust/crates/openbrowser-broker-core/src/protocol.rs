@@ -110,7 +110,8 @@ pub fn broker_error_guidance(code: &str) -> ErrorGuidance {
         },
         "internal_error" => ErrorGuidance {
             message: "Something went wrong inside OpenBrowser.".into(),
-            action: "Try again. If it happens again, look in the log under Settings, Connection.".into(),
+            action: "Try again. If it happens again, look in the log under Settings, Connection."
+                .into(),
         },
         _ => ErrorGuidance {
             message: "OpenBrowser could not do this.".into(),
