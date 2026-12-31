@@ -634,6 +634,42 @@ describe("RichText rendering", () => {
     expect(svg?.querySelectorAll(".rich-diagram-quadrant-axis-label")).toHaveLength(4);
   });
 
+  it("renders a mermaid git graph with branches, commits, merge lines, and tags as a local SVG", async () => {
+    await render(
+      [
+        "```mermaid",
+        "gitGraph",
+        '  title "Release flow"',
+        '  commit id: "alpha"',
+        '  commit id: "beta" tag: "v1.0"',
+        "  branch develop",
+        '  commit id: "gamma" type: HIGHLIGHT',
+        "  checkout main",
+        '  commit id: "delta"',
+        '  merge develop id: "merge-dev" tag: "v1.1"',
+        "```",
+      ].join("\n"),
+    );
+    const figure = container.querySelector<HTMLElement>("[data-testid=rich-diagram]");
+    expect(figure).not.toBeNull();
+    expect(figure?.getAttribute("data-diagram-kind")).toBe("mermaid");
+    expect(figure?.getAttribute("data-diagram-gitgraph-commits")).toBe("5");
+    expect(figure?.getAttribute("data-diagram-gitgraph-branches")).toBe("2");
+    expect(figure?.textContent).toContain("5 commits · 2 branches");
+    const svg = figure?.querySelector("svg[role=img]");
+    expect(svg?.querySelector("title")?.textContent).toContain("Mermaid git graph");
+    expect(svg?.textContent).toContain("Release flow");
+    expect(svg?.textContent).toContain("develop");
+    expect(svg?.textContent).toContain("alpha");
+    expect(svg?.textContent).toContain("v1.0");
+    expect(svg?.querySelectorAll(".rich-diagram-gitgraph-commit")).toHaveLength(5);
+    expect(svg?.querySelectorAll(".rich-diagram-gitgraph-branch")).toHaveLength(2);
+    expect(svg?.querySelectorAll(".rich-diagram-gitgraph-edge")).toHaveLength(4);
+    expect(svg?.querySelectorAll(".rich-diagram-gitgraph-merge")).toHaveLength(1);
+    expect(svg?.querySelectorAll(".rich-diagram-gitgraph-tag")).toHaveLength(2);
+    expect(svg?.querySelectorAll(".rich-diagram-gitgraph-ring")).toHaveLength(1);
+  });
+
   it("renders drawio and excalidraw fences through the same safe diagram path", async () => {
     const drawio = `<mxGraphModel><root><mxCell id="a" value="Start" vertex="1" parent="1"><mxGeometry x="10" y="10" width="120" height="50" as="geometry"/></mxCell></root></mxGraphModel>`;
     await render(["```drawio", drawio, "```"].join("\n"));
