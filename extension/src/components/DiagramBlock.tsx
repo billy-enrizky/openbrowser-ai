@@ -5,6 +5,8 @@ import {
   type DiagramEdge,
   type DiagramKind,
   type DiagramNode,
+  type DiagramPie,
+  type DiagramPieSlice,
   type DiagramSpec,
 } from "../lib/diagrams";
 
@@ -162,6 +164,103 @@ function DiagramNodeShape({ node }: { node: DiagramNode }) {
   );
 }
 
+function piePoint(cx: number, cy: number, radius: number, angle: number): { x: number; y: number } {
+  return { x: cx + radius * Math.cos(angle), y: cy + radius * Math.sin(angle) };
+}
+
+function pieSlicePath(pie: DiagramPie, slice: DiagramPieSlice): string {
+  const span = slice.endAngle - slice.startAngle;
+  if (span >= Math.PI * 2 - 1e-6) {
+    const top = piePoint(pie.cx, pie.cy, pie.radius, -Math.PI / 2);
+    const bottom = piePoint(pie.cx, pie.cy, pie.radius, Math.PI / 2);
+    return `M ${pie.cx} ${pie.cy} L ${top.x} ${top.y} A ${pie.radius} ${pie.radius} 0 1 1 ${bottom.x} ${bottom.y} A ${pie.radius} ${pie.radius} 0 1 1 ${top.x} ${top.y} Z`;
+  }
+  const start = piePoint(pie.cx, pie.cy, pie.radius, slice.startAngle);
+  const end = piePoint(pie.cx, pie.cy, pie.radius, slice.endAngle);
+  const largeArc = span > Math.PI ? 1 : 0;
+  return `M ${pie.cx} ${pie.cy} L ${start.x} ${start.y} A ${pie.radius} ${pie.radius} 0 ${largeArc} 1 ${end.x} ${end.y} Z`;
+}
+
+function formatPieNumber(value: number): string {
+  return Number.isInteger(value) ? String(value) : String(Math.round(value * 100) / 100);
+}
+
+function DiagramPieChart({ pie }: { pie: DiagramPie }) {
+  const labelX = pie.cx + pie.radius + 44;
+  const valueX = 696;
+  const rowHeight = 28;
+  const firstRowY = Math.max(48, pie.cy - ((pie.slices.length - 1) * rowHeight) / 2);
+  return (
+    <g className="rich-diagram-pie" data-show-data={pie.showData ? "true" : "false"}>
+      {pie.title ? (
+        <text className="rich-diagram-pie-title" x={pie.cx} y={18} textAnchor="middle" aria-hidden="true">
+          {pie.title.length > 48 ? `${pie.title.slice(0, 47)}…` : pie.title}
+        </text>
+      ) : null}
+      <g className="rich-diagram-pie-slices">
+        {pie.slices.map((slice, index) => {
+          const span = slice.endAngle - slice.startAngle;
+          const mid = (slice.startAngle + slice.endAngle) / 2;
+          const labelPoint = piePoint(pie.cx, pie.cy, pie.radius * 0.62, mid);
+          const showPercent = span >= Math.PI * 2 * 0.05;
+          return (
+            <g key={`pie-slice-${index}`} data-slice-index={index}>
+              {span > 1e-6 ? (
+                <path
+                  className="rich-diagram-pie-slice"
+                  d={pieSlicePath(pie, slice)}
+                  fill={slice.color}
+                  data-slice-label={slice.label}
+                  data-slice-value={formatPieNumber(slice.value)}
+                />
+              ) : null}
+              {showPercent ? (
+                <text
+                  className="rich-diagram-pie-percent"
+                  x={labelPoint.x}
+                  y={labelPoint.y}
+                  textAnchor="middle"
+                  dominantBaseline="central"
+                  aria-hidden="true"
+                >
+                  {`${Math.round(slice.percent)}%`}
+                </text>
+              ) : null}
+            </g>
+          );
+        })}
+      </g>
+      <g className="rich-diagram-pie-legend">
+        {pie.slices.map((slice, index) => {
+          const y = firstRowY + index * rowHeight;
+          const detail = pie.showData
+            ? `${slice.percent}% · ${formatPieNumber(slice.value)}`
+            : `${slice.percent}%`;
+          return (
+            <g key={`pie-legend-${index}`} className="rich-diagram-pie-legend-row" data-slice-index={index}>
+              <rect
+                className="rich-diagram-pie-swatch"
+                x={labelX}
+                y={y - 8}
+                width={12}
+                height={12}
+                rx={3}
+                fill={slice.color}
+              />
+              <text className="rich-diagram-pie-legend-label" x={labelX + 20} y={y + 1} aria-hidden="true">
+                {slice.label.length > 28 ? `${slice.label.slice(0, 27)}…` : slice.label}
+              </text>
+              <text className="rich-diagram-pie-legend-value" x={valueX} y={y + 1} textAnchor="end" aria-hidden="true">
+                {detail}
+              </text>
+            </g>
+          );
+        })}
+      </g>
+    </g>
+  );
+}
+
 function DiagramCanvas({ spec }: { spec: DiagramSpec }) {
   const idBase = useId().replace(/[^A-Za-z0-9_-]/g, "");
   const titleId = `diagram-title-${idBase}`;
@@ -173,8 +272,12 @@ function DiagramCanvas({ spec }: { spec: DiagramSpec }) {
     diamond: `diagram-diamond-${idBase}`,
     filledDiamond: `diagram-filled-diamond-${idBase}`,
   } as const;
-  const title = `${spec.title}: ${spec.nodes.length} nodes, ${spec.edges.length} edges`;
-  const description = `Diagram rendered locally from a bounded ${spec.kind} source with no remote resources.`;
+  const title = spec.pie
+    ? `${spec.title}: ${spec.pie.slices.length} ${spec.pie.slices.length === 1 ? "slice" : "slices"}`
+    : `${spec.title}: ${spec.nodes.length} nodes, ${spec.edges.length} edges`;
+  const description = spec.pie
+    ? `Pie chart rendered locally from a bounded ${spec.kind} source with no remote resources.`
+    : `Diagram rendered locally from a bounded ${spec.kind} source with no remote resources.`;
 
   return (
     <svg
@@ -233,41 +336,47 @@ function DiagramCanvas({ spec }: { spec: DiagramSpec }) {
           <path className="rich-diagram-arrowhead" d="M 0 5 L 5 0 L 10 5 L 5 10 z" />
         </marker>
       </defs>
-      <g className="rich-diagram-edges">
-        {spec.edges.map((edge) => {
-          const label = edgeLabelPosition(edge);
-          const marker = edge.marker ?? "arrow";
-          return (
-            <g key={edge.id} className="rich-diagram-edge-group" data-edge-id={edge.id}>
-              <line
-                className="rich-diagram-edge"
-                x1={edge.x1}
-                y1={edge.y1}
-                x2={edge.x2}
-                y2={edge.y2}
-                strokeDasharray={edge.dashed ? "6 4" : undefined}
-                markerEnd={marker === "none" ? undefined : `url(#${markerIds[marker]})`}
-              />
-              {edge.label ? (
-                <text
-                  className="rich-diagram-edge-label"
-                  x={label.x}
-                  y={label.y}
-                  textAnchor={label.anchor}
-                  dominantBaseline="central"
-                >
-                  {edge.label.length > 40 ? `${edge.label.slice(0, 39)}…` : edge.label}
-                </text>
-              ) : null}
-            </g>
-          );
-        })}
-      </g>
-      <g className="rich-diagram-nodes">
-        {spec.nodes.map((node) => (
-          <DiagramNodeShape key={node.id} node={node} />
-        ))}
-      </g>
+      {spec.pie ? (
+        <DiagramPieChart pie={spec.pie} />
+      ) : (
+        <>
+          <g className="rich-diagram-edges">
+            {spec.edges.map((edge) => {
+              const label = edgeLabelPosition(edge);
+              const marker = edge.marker ?? "arrow";
+              return (
+                <g key={edge.id} className="rich-diagram-edge-group" data-edge-id={edge.id}>
+                  <line
+                    className="rich-diagram-edge"
+                    x1={edge.x1}
+                    y1={edge.y1}
+                    x2={edge.x2}
+                    y2={edge.y2}
+                    strokeDasharray={edge.dashed ? "6 4" : undefined}
+                    markerEnd={marker === "none" ? undefined : `url(#${markerIds[marker]})`}
+                  />
+                  {edge.label ? (
+                    <text
+                      className="rich-diagram-edge-label"
+                      x={label.x}
+                      y={label.y}
+                      textAnchor={label.anchor}
+                      dominantBaseline="central"
+                    >
+                      {edge.label.length > 40 ? `${edge.label.slice(0, 39)}…` : edge.label}
+                    </text>
+                  ) : null}
+                </g>
+              );
+            })}
+          </g>
+          <g className="rich-diagram-nodes">
+            {spec.nodes.map((node) => (
+              <DiagramNodeShape key={node.id} node={node} />
+            ))}
+          </g>
+        </>
+      )}
     </svg>
   );
 }
@@ -307,12 +416,16 @@ export function DiagramBlock({ kind, source }: { kind: DiagramKind; source: stri
       data-diagram-kind={kind}
       data-diagram-nodes={spec.nodes.length}
       data-diagram-edges={spec.edges.length}
+      data-diagram-slices={spec.pie ? spec.pie.slices.length : 0}
     >
       <figcaption className="rich-diagram-head">
         <span className="rich-diagram-kind">{kindLabel}</span>
         <span className="rich-diagram-meta">
-          {spec.nodes.length} {spec.nodes.length === 1 ? "node" : "nodes"} · {spec.edges.length}{" "}
-          {spec.edges.length === 1 ? "edge" : "edges"}
+          {spec.pie
+            ? `${spec.pie.slices.length} ${spec.pie.slices.length === 1 ? "slice" : "slices"}`
+            : `${spec.nodes.length} ${spec.nodes.length === 1 ? "node" : "nodes"} · ${spec.edges.length} ${
+                spec.edges.length === 1 ? "edge" : "edges"
+              }`}
         </span>
       </figcaption>
       <DiagramCanvas spec={spec} />

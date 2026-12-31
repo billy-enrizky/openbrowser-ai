@@ -438,6 +438,31 @@ describe("RichText rendering", () => {
     expect(svg?.querySelector(".rich-diagram-detail")).not.toBeNull();
   });
 
+  it("renders a mermaid pie chart with slice percentages and a legend as a local SVG", async () => {
+    await render(
+      [
+        "```mermaid",
+        "pie showData title Pets adopted",
+        '  "Dogs" : 50',
+        '  "Cats" : 30',
+        '  "Rats" : 20',
+        "```",
+      ].join("\n"),
+    );
+    const figure = container.querySelector<HTMLElement>("[data-testid=rich-diagram]");
+    expect(figure).not.toBeNull();
+    expect(figure?.getAttribute("data-diagram-kind")).toBe("mermaid");
+    expect(figure?.getAttribute("data-diagram-slices")).toBe("3");
+    const svg = figure?.querySelector("svg[role=img]");
+    expect(svg?.querySelector("title")?.textContent).toContain("Mermaid pie chart");
+    expect(svg?.textContent).toContain("Pets adopted");
+    expect(svg?.textContent).toContain("Dogs");
+    expect(svg?.textContent).toContain("50%");
+    expect(svg?.querySelectorAll(".rich-diagram-pie-slice")).toHaveLength(3);
+    expect(svg?.querySelectorAll(".rich-diagram-pie-legend-row")).toHaveLength(3);
+    expect(svg?.querySelector(".rich-diagram-pie")?.getAttribute("data-show-data")).toBe("true");
+  });
+
   it("renders drawio and excalidraw fences through the same safe diagram path", async () => {
     const drawio = `<mxGraphModel><root><mxCell id="a" value="Start" vertex="1" parent="1"><mxGeometry x="10" y="10" width="120" height="50" as="geometry"/></mxCell></root></mxGraphModel>`;
     await render(["```drawio", drawio, "```"].join("\n"));
