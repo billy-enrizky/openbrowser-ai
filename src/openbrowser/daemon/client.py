@@ -196,11 +196,9 @@ class DaemonClient:
 
     @staticmethod
     def _tail_log(path: Path, lines: int = 20) -> str:
-        try:
-            content = path.read_text(encoding='utf-8', errors='replace').splitlines()
-        except OSError:
-            return ''
-        return '\n'.join(content[-lines:])
+        from openbrowser.cli_entry import read_log_tail
+
+        return read_log_tail(str(path), lines)
 
     async def _probe(self, timeout: float = 1.0) -> bool:
         try:
