@@ -53,6 +53,17 @@ export function isValidSearchTemplate(template: string): boolean {
   }
 }
 
+/** The names a person can choose. */
+export const SEARCH_ENGINES = ["DuckDuckGo", "Google", "Bing", "Brave", "Kagi", "Ecosia"] as const;
+
+/** The name behind a saved choice, or null when it is the address of another page. */
+export function searchEngineName(preference: unknown): string | null {
+  const raw = typeof preference === "string" ? preference.trim() : "";
+  if (raw.includes("%s") && isValidSearchTemplate(raw)) return null;
+  const engine = SEARCH_ENGINE_ALIASES[raw.toLowerCase().replace(/\s+/g, " ")] ?? "duckduckgo";
+  return SEARCH_ENGINES.find((name) => name.toLowerCase() === engine) ?? SEARCH_ENGINES[0];
+}
+
 export function searchTemplateFromPreference(preference: unknown): string {
   const raw = typeof preference === "string" ? preference.trim() : "";
   if (raw) {

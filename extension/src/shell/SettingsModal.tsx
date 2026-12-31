@@ -3,15 +3,18 @@ import { toast } from "sonner";
 import { X, Search } from "lucide-react";
 import type { BrokerClient, Capabilities } from "../lib/protocol";
 import { activeProfileForHarness, modelsForProfile, profilesForHarness, userErrorMessage } from "../lib/protocol";
-import { Button, Input, LoadingState, Select } from "../components/ui";
+import { Button, LoadingState, Select } from "../components/ui";
 import { THEME_LABELS, THEME_PREFERENCES, type ResolvedTheme, type ThemePreference } from "../lib/theme";
 import { McpSettingsPane } from "./McpSettingsPane";
 import { ActivityLog } from "./ActivityLog";
+import { ConnectionCard } from "./ConnectionCard";
 import { OpenSessions } from "./OpenSessions";
 import { SkillsRow } from "./SkillsRow";
 import { ShortcutsPane } from "./ShortcutsPane";
-import { ProviderAccountsPane, UsageSettingsPane } from "./SettingsPanes";
-import { RuntimeConnectionCard } from "./Views";
+import { AgentsPane } from "./AgentsPane";
+import { SearchEngineRow } from "./SearchEngineRow";
+import { UsagePane } from "./UsagePane";
+import type { UseSetupResult } from "../setup/useSetup";
 
 const SECTIONS = [
   { id: "general", label: "General", words: "tour help links" },
@@ -46,6 +49,7 @@ export function SettingsModal({
   onClose,
   broker,
   capabilities,
+  setup,
   theme,
   themePreference,
   onThemeChange,
@@ -57,6 +61,7 @@ export function SettingsModal({
   onClose: () => void;
   broker: BrokerClient;
   capabilities?: Capabilities | null;
+  setup: UseSetupResult;
   theme: ResolvedTheme;
   themePreference?: ThemePreference;
   onThemeChange: (next: ThemePreference) => void;
@@ -275,7 +280,6 @@ export function SettingsModal({
           confirmedPreferencesRef.current = preferencesRef.current;
         }
       }
-      toast.success("Usage refreshed");
     } catch (err) {
       toast.error(userErrorMessage(err, "Could not refresh usage"));
     }
@@ -424,8 +428,8 @@ export function SettingsModal({
 
             {section === "agents" ? (
               <>
+                <AgentsPane setup={setup} connected={broker.status === "connected"} />
                 <SkillsRow broker={broker} />
-                <ProviderAccountsPane broker={broker} />
               </>
             ) : null}
 
@@ -459,18 +463,7 @@ export function SettingsModal({
               <div data-testid="settings-browser-pane">
                 {toggle("Agents can use my tabs", prefs.agent_browser_access !== false, (next) => void patchPreference({ agent_browser_access: next }), "browser-access-toggle")}
                 {toggle("Show pictures that agents take of a tab", prefs.auto_show_preview !== false, (next) => void patchPreference({ auto_show_preview: next }), "browser-preview-toggle")}
-                <label className="settings-row" htmlFor="settings-search-engine">
-                  <span>
-                    Search engine
-                    <span className="muted">DuckDuckGo, Google, Bing, Brave, Kagi, Ecosia, or an address with %s</span>
-                  </span>
-                  <Input
-                    id="settings-search-engine"
-                    data-testid="browser-search-engine-input"
-                    value={String(prefs.search_engine ?? "DuckDuckGo")}
-                    onChange={(event) => void patchPreference({ search_engine: event.target.value })}
-                  />
-                </label>
+                <SearchEngineRow saved={prefs.search_engine} onChange={(next) => void patchPreference({ search_engine: next })} />
               </div>
             ) : null}
 
@@ -484,17 +477,17 @@ export function SettingsModal({
               </div>
             ) : null}
 
-            {section === "mcp" ? <McpSettingsPane broker={broker} active /> : null}
+            {section === "mcp" ? <McpSettingsPane broker={broker} /> : null}
 
             {section === "usage" ? (
-              <UsageSettingsPane usage={settingsData?.usage as Record<string, any> | null | undefined} loading={loading} onRefresh={refreshSettings} />
+              <UsagePane usage={settingsData?.usage as Record<string, unknown> | undefined} loading={loading} onRefresh={refreshSettings} />
             ) : null}
 
             {section === "devices" ? <OpenSessions broker={broker} /> : null}
 
             {section === "connection" ? (
               <div data-testid="settings-connection-pane" className="settings-pane-stack">
-                <RuntimeConnectionCard broker={broker} />
+                <ConnectionCard broker={broker} />
                 <ActivityLog broker={broker} />
               </div>
             ) : null}

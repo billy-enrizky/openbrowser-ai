@@ -234,6 +234,25 @@ export function defaultSelectionForHarness(harness: HarnessCapability): Selectio
   return selectionForProfile(harness);
 }
 
+/** The agent, model, effort and permission a new thread starts with: the choices in Settings, or
+ * the first agent that can work when the chosen one cannot. */
+export function startSelection(capabilities: Capabilities, prefs: Record<string, unknown>): Selection | null {
+  const chosen = capabilities.harnesses.find((harness) => harness.id === prefs.default_harness);
+  const harness = chosen?.supports.agent_run
+    ? chosen
+    : capabilities.harnesses.find((item) => item.supports.agent_run) ?? chosen ?? capabilities.harnesses[0];
+  if (!harness) return null;
+  const permission = typeof prefs.default_permission_mode === "string" ? prefs.default_permission_mode : null;
+  const base = selectionForProfile(harness, typeof prefs.default_profile === "string" ? prefs.default_profile : null, permission);
+  const models = modelsForProfile(harness, base.profile_id);
+  const model = [prefs.default_model, prefs.fallback_model, base.model_id]
+    .map((id) => models.find((item) => item.id === id))
+    .find(Boolean);
+  if (!model) return base;
+  const effort = [prefs.default_effort, base.effort_id].map((id) => model.efforts.find((item) => item.id === id)).find(Boolean) ?? model.efforts[0];
+  return { ...base, model_id: model.id, effort_id: effort?.id ?? base.effort_id, provider_id: model.provider };
+}
+
 export interface BrowserRequest {
   id: string;
   method: string;

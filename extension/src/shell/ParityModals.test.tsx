@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrokerClient } from "../lib/protocol";
 import { ProjectSourceSheet } from "./ProjectSourceSheet";
 import { DiffPanel, PullRequestPanel } from "./RightInspector";
+import { makeSetup } from "../setup/test-support";
 import { SettingsModal } from "./SettingsModal";
 import { ThreadList } from "./ThreadList";
 import { ThreadsView } from "./Views";
@@ -168,7 +169,7 @@ describe("Parity modals and workbench surfaces", () => {
       if (method === "sessions.list") return { sessions: [] };
       return {};
     });
-    await act(async () => root.render(<SettingsModal open onClose={onClose} broker={broker} theme="dark" onThemeChange={vi.fn()} />));
+    await act(async () => root.render(<SettingsModal setup={makeSetup()} open onClose={onClose} broker={broker} theme="dark" onThemeChange={vi.fn()} />));
     await settle();
     const sections = () => [...container.querySelectorAll<HTMLButtonElement>("[data-testid^=settings-section-]")];
     expect(sections().map((item) => item.textContent)).toEqual([
@@ -192,7 +193,7 @@ describe("Parity modals and workbench surfaces", () => {
     const onClose = vi.fn();
     await act(async () => {
       root.render(
-        <SettingsModal open requestedSection="shortcuts" onClose={onClose} broker={broker} theme="dark" onThemeChange={vi.fn()} />,
+        <SettingsModal setup={makeSetup()} open requestedSection="shortcuts" onClose={onClose} broker={broker} theme="dark" onThemeChange={vi.fn()} />,
       );
     });
     await settle();
@@ -223,7 +224,7 @@ describe("Parity modals and workbench surfaces", () => {
     });
     await act(async () => {
       root.render(
-        <SettingsModal open onClose={vi.fn()} broker={broker} theme="dark" onThemeChange={vi.fn()} />,
+        <SettingsModal setup={makeSetup()} open onClose={vi.fn()} broker={broker} theme="dark" onThemeChange={vi.fn()} />,
       );
     });
     await settle();
@@ -254,7 +255,7 @@ describe("Parity modals and workbench surfaces", () => {
     });
     await act(async () => {
       root.render(
-        <SettingsModal open onClose={vi.fn()} broker={broker} theme="dark" themePreference="system" onThemeChange={onThemeChange} />,
+        <SettingsModal setup={makeSetup()} open onClose={vi.fn()} broker={broker} theme="dark" themePreference="system" onThemeChange={onThemeChange} />,
       );
     });
     await settle();
@@ -288,7 +289,7 @@ describe("Parity modals and workbench surfaces", () => {
     const onClose = vi.fn();
 
     await act(async () => {
-      root.render(<SettingsModal open onClose={onClose} broker={broker} theme="dark" onThemeChange={vi.fn()} />);
+      root.render(<SettingsModal setup={makeSetup()} open onClose={onClose} broker={broker} theme="dark" onThemeChange={vi.fn()} />);
     });
     const search = container.querySelector("[data-testid=settings-modal-search]") as HTMLInputElement;
     expect(document.activeElement).toBe(search);
@@ -312,7 +313,7 @@ describe("Parity modals and workbench surfaces", () => {
     expect(document.activeElement).toBe(focusables[0]);
 
     await act(async () => {
-      root.render(<SettingsModal open={false} onClose={onClose} broker={broker} theme="dark" onThemeChange={vi.fn()} />);
+      root.render(<SettingsModal setup={makeSetup()} open={false} onClose={onClose} broker={broker} theme="dark" onThemeChange={vi.fn()} />);
     });
     expect(document.activeElement).toBe(trigger);
     trigger.remove();
@@ -540,7 +541,7 @@ describe("Parity modals and workbench surfaces", () => {
 
     await act(async () => {
       root.render(
-        <SettingsModal
+        <SettingsModal setup={makeSetup()}
           open
           onClose={vi.fn()}
           broker={broker}
@@ -636,7 +637,7 @@ describe("Parity modals and workbench surfaces", () => {
     } as unknown as BrokerClient;
 
     await act(async () => {
-      root.render(<SettingsModal open onClose={vi.fn()} broker={broker} theme="dark" onThemeChange={vi.fn()} />);
+      root.render(<SettingsModal setup={makeSetup()} open onClose={vi.fn()} broker={broker} theme="dark" onThemeChange={vi.fn()} />);
     });
     await act(async () => {
       (container.querySelector("[data-testid=settings-section-threads]") as HTMLButtonElement).click();
@@ -707,7 +708,7 @@ describe("Parity modals and workbench surfaces", () => {
     });
 
     await act(async () => {
-      root.render(<SettingsModal open onClose={vi.fn()} broker={broker} theme="dark" onThemeChange={vi.fn()} />);
+      root.render(<SettingsModal setup={makeSetup()} open onClose={vi.fn()} broker={broker} theme="dark" onThemeChange={vi.fn()} />);
     });
     await act(async () => {
       (container.querySelector("[data-testid=settings-section-threads]") as HTMLButtonElement).click();

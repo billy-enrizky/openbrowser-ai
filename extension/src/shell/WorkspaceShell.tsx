@@ -4,7 +4,7 @@ import { Toaster, toast } from "sonner";
 import { CommandPalette, type CommandAction } from "../components/CommandPalette";
 import { StarPrompt } from "../components/StarPrompt";
 import { Button, LoadingState } from "../components/ui";
-import { activeProfileForHarness, BrokerClient, MAX_ATTACHMENT_CONTENT_CHARS, modelsForProfile, selectionForProfile, usageBreakdown, userErrorMessage, type Capabilities, type Selection, type UsageBreakdown } from "../lib/protocol";
+import { BrokerClient, MAX_ATTACHMENT_CONTENT_CHARS, startSelection, usageBreakdown, userErrorMessage, type Capabilities, type UsageBreakdown } from "../lib/protocol";
 import { captureTab, focusTab, listTabsAndWindows, readTab, type BrowserTab } from "../lib/chrome";
 import { createAuditedTab } from "../lib/tab-actions";
 import { flushPendingTabAudits, subscribePendingTabAuditCount, tabAuditOrigin } from "../lib/tab-audit";
@@ -126,6 +126,14 @@ const ORCHESTRATOR_REFRESH_EVENTS = new Set([
   "worker.started",
   "worker.updated",
   "worker.error",
+]);
+
+/** After these, other agents and models are there to choose. */
+const AGENT_CHANGE_EVENTS = new Set([
+  "agent.install.progress",
+  "agent.sign_in.progress",
+  "agent.account.saved",
+  "agent.account.cleared",
 ]);
 
 const THREAD_REFRESH_EVENTS = new Set([
@@ -323,28 +331,8 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
       const hadRunnable = (previousCapabilities?.harnesses ?? []).some((harness) => harness.supports.agent_run);
       const upgradeFallback = Boolean(currentHarness) && !currentHarness?.supports.agent_run && !hadRunnable && runnable.length > 0;
       if ((!current || !currentHarness || upgradeFallback) && capabilities.harnesses.length) {
-        const defaultHarness = capabilities.harnesses.find((harness) => harness.id === prefs.default_harness);
-        const preferredHarness = upgradeFallback
-          ? (defaultHarness?.supports.agent_run ? defaultHarness : runnable[0] ?? capabilities.harnesses[0])
-          : defaultHarness ?? capabilities.harnesses[0];
-        const preferredProfile = typeof prefs.default_profile === "string"
-          ? activeProfileForHarness(preferredHarness, prefs.default_profile)
-          : activeProfileForHarness(preferredHarness);
-        const base: Selection = selectionForProfile(preferredHarness, preferredProfile?.id);
-        const scopedModels = modelsForProfile(preferredHarness, base.profile_id);
-        const model = scopedModels.find((item) => item.id === prefs.default_model)
-          ?? scopedModels.find((item) => item.id === prefs.fallback_model)
-          ?? scopedModels.find((item) => item.id === base.model_id)
-          ?? scopedModels[0];
-        const effort = model?.efforts.find((item) => item.id === prefs.default_effort)?.id ?? base.effort_id;
-        const permission = preferredHarness.permission_modes.find((item) => item.id === prefs.default_permission_mode)?.id ?? base.permission_mode;
-        const selection: Selection = {
-          ...base,
-          model_id: model?.id ?? base.model_id,
-          effort_id: effort,
-          permission_mode: permission,
-          provider_id: model?.provider ?? base.provider_id,
-        };
+        const selection = startSelection(capabilities, prefs);
+        if (!selection) return;
         useWorkspaceStore.getState().setSelection(selection);
         await broker.request("selection.set", selection);
       }
@@ -679,6 +667,9 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
         }
         void refreshApprovals();
       }
+      if (AGENT_CHANGE_EVENTS.has(event.event) && (!("state" in event.payload) || event.payload.state === "done")) {
+        void loadCapabilities();
+      }
       if (THREAD_REFRESH_EVENTS.has(event.event)) {
         void refreshThreads();
       }
@@ -857,7 +848,8 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
     }
     const chosen = targetProject ?? project;
     const worktree = targetWorktree ?? null;
-    const selection = useWorkspaceStore.getState().selection;
+    const { capabilities, preferences: prefs, selection: lastUsed } = useWorkspaceStore.getState();
+    const selection = capabilities ? startSelection(capabilities, prefs) : lastUsed;
     const thread = await broker.request("thread.create", {
       title: chosen?.name
         ? `${worktree ? `${worktree.slug} · ` : ""}${chosen.name} thread`
@@ -1107,6 +1099,7 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
         onClose={closeOverlay}
         broker={broker}
         capabilities={store.capabilities}
+        setup={setup}
         theme={theme}
         themePreference={themePreference}
         onThemeChange={setTheme}

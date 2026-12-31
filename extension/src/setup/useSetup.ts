@@ -125,6 +125,9 @@ export interface UseSetupResult {
   finish: () => Promise<void>;
   refresh: () => Promise<SetupStatus | null>;
   probe: () => Promise<void>;
+  /** Loads the agents for the settings window, also after the first setup is finished. */
+  showAgents: () => Promise<SetupStatus | null>;
+  clearAccount: (agentId: string) => Promise<void>;
   markTourSeen: () => Promise<void>;
 }
 
@@ -142,6 +145,7 @@ export function useSetup(broker: BrokerClient): UseSetupResult {
   const mounted = useRef(true);
   const pendingInstalls = useRef<Set<string>>(new Set());
   const probing = useRef(false);
+  const agentsShown = useRef(false);
 
   useEffect(() => {
     mounted.current = true;
@@ -172,7 +176,7 @@ export function useSetup(broker: BrokerClient): UseSetupResult {
   }, []);
 
   const refreshStatus = useCallback(async (): Promise<SetupStatus | null> => {
-    if (memoryRef.current.finished) {
+    if (memoryRef.current.finished && !agentsShown.current) {
       setStep("done");
       return null;
     }
@@ -408,6 +412,24 @@ export function useSetup(broker: BrokerClient): UseSetupResult {
     [broker, refreshStatus],
   );
 
+  const showAgents = useCallback(() => {
+    agentsShown.current = true;
+    setError(null);
+    return refreshStatus();
+  }, [refreshStatus]);
+
+  const clearAccount = useCallback(
+    async (agentId: string) => {
+      try {
+        await broker.request("agent.account.clear", { agent_id: agentId });
+        await refreshStatus();
+      } catch (caught) {
+        setError(userErrorMessage(caught, "Could not remove the account."));
+      }
+    },
+    [broker, refreshStatus],
+  );
+
   const createProject = useCallback(
     async (name: string): Promise<Project | null> => {
       const clean = name.trim();
@@ -496,6 +518,8 @@ export function useSetup(broker: BrokerClient): UseSetupResult {
     finish,
     refresh: refreshStatus,
     probe,
+    showAgents,
+    clearAccount,
     markTourSeen,
   };
 }
