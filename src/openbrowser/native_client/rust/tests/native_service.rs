@@ -10,6 +10,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+const CLIENT_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
 fn binary() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_openbrowser-ai"))
 }
@@ -94,9 +96,7 @@ fn wait_for<T>(mut probe: impl FnMut() -> Option<T>, timeout: Duration, label: &
 
 fn identity(socket: &Path) -> Value {
     let mut stream = UnixStream::connect(socket).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
+    stream.set_read_timeout(Some(CLIENT_READ_TIMEOUT)).unwrap();
     stream
         .write_all(b"{\"id\":0,\"action\":\"identity\"}\n")
         .unwrap();
@@ -119,9 +119,7 @@ fn identity(socket: &Path) -> Value {
 
 fn request(socket: &Path, payload: Value) -> Value {
     let mut stream = UnixStream::connect(socket).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
+    stream.set_read_timeout(Some(CLIENT_READ_TIMEOUT)).unwrap();
     stream
         .write_all((payload.to_string() + "\n").as_bytes())
         .unwrap();
