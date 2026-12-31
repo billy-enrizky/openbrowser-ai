@@ -270,6 +270,8 @@ def test_explorer_component_is_wired_into_the_comparison_page():
     assert "vs best" in component
     assert "multiplier(value, best, metric.kind, metric.unit)" in component
     assert "thinRatioTicks" in component
+    assert "formatNonZero" in component
+    assert "armOrder" in component
     assert "Axis ticks thin to at most six labels so they never overlap." in component
     assert 'from "react"' not in component
     page = (ROOT / "docs" / "comparison.mdx").read_text(encoding="utf-8")
@@ -301,7 +303,7 @@ def test_explorer_chart_scale_cpu_precision_and_zero_best_without_overlapping_la
             metric["rows"][task["id"]][arm_id]
             for arm_id in ("openbrowser-full", "openbrowser-lightweight", "openbrowser-no-render")
         ]
-        assert min(openbrowser_values) < firecrawl
+        assert all(value < firecrawl for value in openbrowser_values)
 
     zero_best_tasks = [
         [0, 20, 0, 0, 0, 563, 80, 60],
@@ -315,7 +317,7 @@ def test_explorer_chart_scale_cpu_precision_and_zero_best_without_overlapping_la
     node = shutil.which("node")
     assert node is not None, "node is required to verify the docs explorer chart scale"
     helpers = component[
-        component.index("function formatValue(") : component.index("export function BenchmarkExplorer(")
+        component.index("function formatNonZero(") : component.index("export function BenchmarkExplorer(")
     ]
     arm_values = {arm["id"]: [metric["rows"][task["id"]][arm["id"]] for task in lane["tasks"]] for arm in lane["arms"]}
     tick_cases = []
@@ -388,13 +390,16 @@ process.stdout.write(JSON.stringify({{
   cpuMethod,
   ranked,
   zeroBestMultipliers,
-  formatPrecision: [0, 0.382, 0.0406, 0.00406, 0.000406].map((value) => formatValue(value, "ms")),
+  formatPrecision: [0, 0.382, 0.0406, 0.00406, 0.000406, 0.000000406, 0.000000000000406].map((value) =>
+    formatValue(value, "ms"),
+  ),
   multipliers: [
     multiplier(0, 0, "ms", "ms"),
     multiplier(20, 0, "ms", "ms"),
     multiplier(1114.961, 0, "ms", "ms"),
     multiplier(3.973, 3.973, "ms", "ms"),
     multiplier(7.946, 3.973, "ms", "ms"),
+    multiplier(0.000000812, 0.000000406, "ms", "ms"),
     multiplier(Number.NaN, 0, "ms", "ms"),
   ],
 }}));
@@ -459,7 +464,15 @@ process.stdout.write(JSON.stringify({{
             assert positions[0] == pytest.approx(4), entry
             assert positions[-1] <= 100, entry
 
-    assert result["formatPrecision"] == ["0.00", "0.382", "0.0406", "0.00406", "0.000406"]
+    assert result["formatPrecision"] == [
+        "0.00",
+        "0.382",
+        "0.0406",
+        "0.00406",
+        "0.000406",
+        "0.0000004",
+        "4.060e-13",
+    ]
     assert result["cpuMethod"] == "geometric"
     assert all(method == "geometric" for method in result["methods"].values())
     assert [arm for arm, _ in result["ranked"]] == [
@@ -475,7 +488,7 @@ process.stdout.write(JSON.stringify({{
     assert [value for _, value in result["ranked"]] == pytest.approx(
         [1.521200569, 1.662714915, 1.671255075, 16.108454039, 18.011302584, 116.186069921, 133.958303014, 688.297989347]
     )
-    assert result["multipliers"] == ["0.00 ms", "+20.0 ms", "+1115 ms", "1.0x", "2.0x", "n/a"]
+    assert result["multipliers"] == ["0.00 ms", "+20.0 ms", "+1115 ms", "1.0x", "2.0x", "2.0x", "n/a"]
     assert result["zeroBestMultipliers"][0] == [
         "0.00 ms",
         "+20.0 ms",
