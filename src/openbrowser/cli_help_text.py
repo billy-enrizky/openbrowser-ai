@@ -128,12 +128,16 @@ Usage: openbrowser-ai attach [OPTIONS]
   page.
 
 Options:
-  --cdp-url TEXT   CDP endpoint of an existing Chrome, for example
-                   http://localhost:9222  [required]
-  -c, --code TEXT  Python code to run with await support  [required]
-  --timeout FLOAT  Deadline in seconds for attach and execution  [default:
-                   110.0]
-  --help           Show this message and exit.
+  --cdp-url TEXT              CDP endpoint of an existing Chrome, for example
+                              http://localhost:9222  [required]
+  -c, --code TEXT             Python code to run with await support
+                              [required]
+  --timeout FLOAT             Deadline in seconds for attach and execution
+                              [default: 110.0]
+  --max-output INTEGER RANGE  Max stdout characters; 0 disables the cap.
+                              Defaults to OPENBROWSER_MAX_OUTPUT if set, else
+                              no cap  [x>=0]
+  --help                      Show this message and exit.
 """,
     "crawl": """\
 Usage: openbrowser-ai crawl [OPTIONS] URL

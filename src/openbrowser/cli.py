@@ -1336,7 +1336,13 @@ def run_main_interface(ctx: click.Context, debug: bool = False, **kwargs):
 	show_default=True,
 	help='Deadline in seconds for attach and execution',
 )
-def attach_command(cdp_url: str, code: str, timeout: float) -> None:
+@click.option(
+	'--max-output',
+	type=click.IntRange(min=0),
+	default=None,
+	help='Max stdout characters; 0 disables the cap. Defaults to OPENBROWSER_MAX_OUTPUT if set, else no cap',
+)
+def attach_command(cdp_url: str, code: str, timeout: float, max_output: int | None) -> None:
 	"""Run one Python code block against an existing CDP browser.
 
 	The command attaches to the first real HTTP(S) page, runs the code
@@ -1347,7 +1353,7 @@ def attach_command(cdp_url: str, code: str, timeout: float) -> None:
 
 	from openbrowser.code_use.attach import run_attach_code, write_result
 
-	result = asyncio.run(run_attach_code(cdp_url, code, deadline=timeout))
+	result = asyncio.run(run_attach_code(cdp_url, code, deadline=timeout, max_output_chars=max_output))
 	raise SystemExit(write_result(result))
 
 
