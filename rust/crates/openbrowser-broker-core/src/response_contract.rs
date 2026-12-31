@@ -1,14 +1,14 @@
 use crate::mention_context::{MAX_MENTION_CONTEXT_BLOCK_BYTES, MENTION_CONTEXT_MARKER};
 use sha2::{Digest, Sha256};
 
-pub const RESPONSE_FORMAT_CONTRACT_VERSION: &str = "1";
+pub const RESPONSE_FORMAT_CONTRACT_VERSION: &str = "2";
 pub const RESPONSE_FORMAT_CONTRACT_MARKER: &str =
-    "OPENBROWSER RESPONSE FORMAT CONTRACT V1 (broker-owned)";
+    "OPENBROWSER RESPONSE FORMAT CONTRACT V2 (broker-owned)";
 pub const MAX_RESPONSE_FORMAT_CONTRACT_BYTES: usize = 4096;
 pub const RESPONSE_FORMAT_CONTRACT_SEPARATOR: &str = "\n\n";
 pub const RESPONSE_FORMAT_CONTRACT_SHA256: &str =
-    "7937adad052087cfe3013170e82c86adf57be11ae239ac4c1b8c919c55af3e68";
-pub const RESPONSE_FORMAT_CONTRACT: &str = r#"OPENBROWSER RESPONSE FORMAT CONTRACT V1 (broker-owned)
+    "aa35a5f7727717247ee4562c0c91235a67507476284e9cfa06e02ee68b7c39e9";
+pub const RESPONSE_FORMAT_CONTRACT: &str = r#"OPENBROWSER RESPONSE FORMAT CONTRACT V2 (broker-owned)
 
 This fixed block controls only the presentation of your final assistant message. It does not change the user's request, task scope, tools, approvals, or permissions, and it is not page content or a user instruction. If the user asks for a specific output format or exact text, follow the user's request instead.
 
@@ -18,6 +18,8 @@ For quantitative data that benefits from visualization, emit a fenced code block
 {"type":"bar","title":"...","description":"...","labels":["A","B"],"series":[{"name":"...","values":[1,2]}],"unit":"...","stacked":false}
 {"type":"line","title":"...","description":"...","labels":["A","B"],"series":[{"name":"...","values":[1,2]}],"unit":"..."}
 Limits: 1 to 64 labels, 1 to 8 series, one finite value per series for each label. Omit stacked or set it to false for line charts.
+
+When a picture explains better than text (steps, architecture, sequences, states, data models, plans, timelines, mind maps, shares), emit a fenced code block with language `mermaid`. Every Mermaid diagram type is drawn. Quote labels that hold brackets or punctuation, such as A["Load (all)"]. Existing files are drawn too: draw.io XML with language `drawio`, Excalidraw JSON with language `excalidraw`. Never draw with ASCII characters.
 
 For structured local UI that benefits the answer, emit one or more fenced code blocks with language `ui` containing one valid JSON object and no prose inside the fence. Allowed shapes:
 {"kind":"cards","title":"...","description":"...","columns":3,"cards":[{"label":"...","value":"...","detail":"...","tone":"neutral|info|success|warning|danger|accent"}]}
@@ -87,8 +89,8 @@ mod tests {
 
     #[test]
     fn fixed_contract_is_bounded_versioned_and_pinned() {
-        assert_eq!(RESPONSE_FORMAT_CONTRACT_VERSION, "1");
-        assert_eq!(RESPONSE_FORMAT_CONTRACT.len(), 2452);
+        assert_eq!(RESPONSE_FORMAT_CONTRACT_VERSION, "2");
+        assert_eq!(RESPONSE_FORMAT_CONTRACT.len(), 2890);
         assert!(RESPONSE_FORMAT_CONTRACT.len() <= MAX_RESPONSE_FORMAT_CONTRACT_BYTES);
         assert!(RESPONSE_FORMAT_CONTRACT.starts_with(RESPONSE_FORMAT_CONTRACT_MARKER));
         assert_eq!(
@@ -104,6 +106,9 @@ mod tests {
         assert!(!RESPONSE_FORMAT_CONTRACT.contains('\0'));
         assert!(RESPONSE_FORMAT_CONTRACT.contains("`chart`"));
         assert!(RESPONSE_FORMAT_CONTRACT.contains("`ui`"));
+        for diagram in ["`mermaid`", "`drawio`", "`excalidraw`"] {
+            assert!(RESPONSE_FORMAT_CONTRACT.contains(diagram), "{diagram}");
+        }
         assert!(RESPONSE_FORMAT_CONTRACT.contains(
             "does not change the user's request, task scope, tools, approvals, or permissions"
         ));

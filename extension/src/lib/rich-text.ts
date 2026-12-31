@@ -1,4 +1,6 @@
-import { diagramKindForLang, type DiagramKind } from "./diagrams";
+export type DiagramKind = "mermaid" | "drawio" | "excalidraw";
+
+const DIAGRAM_LANGUAGES: Record<string, DiagramKind> = { mermaid: "mermaid", drawio: "drawio", "draw.io": "drawio", mxgraph: "drawio", excalidraw: "excalidraw" };
 
 export type RichInline =
   | { type: "text"; text: string }
@@ -741,7 +743,7 @@ export function parseRichText(text: string): RichBlock[] {
           continue;
         }
       }
-      const diagramKind = diagramKindForLang(lang);
+      const diagramKind = DIAGRAM_LANGUAGES[lang.toLowerCase()];
       if (diagramKind && raw.trim()) {
         blocks.push({ type: "diagram", kind: diagramKind, source: raw });
         continue;

@@ -9227,8 +9227,20 @@ body {
 
 /* Diagrams (Mermaid, draw.io, Excalidraw) */
 .rich-diagram {
+  /* Labels on lines and numbers in filled circles are painted with this color, so it must be the real background. */
+  --pele-bg: var(--surface);
+  --pele-fg: var(--text);
+  --pele-muted: var(--muted);
+  --pele-line: var(--muted);
+  --pele-surface: var(--raised);
+  --pele-surface-alt: var(--bubble);
+  --pele-border: var(--border-strong);
+  --pele-accent: var(--accent);
+  --pele-critical: var(--danger);
+  --pele-radius: 6px;
+  --pele-font: "Geist", ui-sans-serif, system-ui, sans-serif;
+  --pele-font-mono: var(--font-mono);
   margin: 12px 0;
-  padding: 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius-panel);
   background: var(--surface);
@@ -9237,535 +9249,134 @@ body {
 .rich-diagram-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-  color: var(--muted);
-  font-size: 11px;
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
-}
-.rich-diagram-kind {
-  font-weight: 600;
-  color: var(--text);
-}
-.rich-diagram-meta {
-  font-variant-numeric: tabular-nums;
-}
-.rich-diagram-svg {
-  display: block;
-  width: 100%;
-  height: auto;
-  max-height: 620px;
-  overflow: visible;
-  background: transparent;
-  touch-action: pan-y;
-}
-.rich-diagram-shape {
-  fill: var(--raised);
-  stroke: var(--border-strong);
-  stroke-width: 1.2;
-}
-.rich-diagram-label {
-  fill: var(--text);
-  font-size: 12px;
-  font-weight: 500;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-label-free {
-  font-size: 13px;
-  font-weight: 400;
-}
-.rich-diagram-edge {
-  stroke: var(--muted);
-  stroke-width: 1.4;
-  opacity: 0.85;
-}
-.rich-diagram-arrowhead {
-  fill: var(--muted);
-}
-.rich-diagram-arrowhead-hollow {
-  fill: none;
-  stroke: var(--muted);
-  stroke-width: 1.4;
-}
-.rich-diagram-label-header {
-  font-weight: 600;
-}
-.rich-diagram-divider {
-  stroke: var(--border);
-  stroke-width: 1;
-}
-.rich-diagram-detail {
-  fill: var(--muted);
-  font-size: 10.5px;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-pie-slice {
-  stroke: var(--surface);
-  stroke-width: 1.5;
-}
-.rich-diagram-pie-slice:hover {
-  opacity: 0.9;
-}
-.rich-diagram-pie-title {
-  fill: var(--text);
-  font-size: 13px;
-  font-weight: 600;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-pie-percent {
-  fill: var(--text);
-  font-size: 11px;
-  font-weight: 600;
-  paint-order: stroke;
-  stroke: var(--surface);
-  stroke-width: 2.5px;
-  stroke-linejoin: round;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-pie-swatch {
-  stroke: var(--border);
-  stroke-width: 1;
-}
-.rich-diagram-pie-legend-label {
-  fill: var(--text);
-  font-size: 12px;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-pie-legend-value {
-  fill: var(--muted);
-  font-size: 11.5px;
-  font-variant-numeric: tabular-nums;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-xy-title {
-  fill: var(--text);
-  font-size: 13px;
-  font-weight: 600;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-xy-gridline {
-  stroke: var(--border);
-  stroke-width: 1;
-  opacity: 0.7;
-}
-.rich-diagram-xy-tick {
-  fill: var(--muted);
-  font-size: 10.5px;
-  font-variant-numeric: tabular-nums;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-xy-label {
-  fill: var(--muted);
-  font-size: 11px;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-xy-axis-label {
-  fill: var(--muted);
-  font-size: 11px;
-  font-weight: 500;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-xy-bar {
-  stroke: var(--surface);
-  stroke-width: 1;
-}
-.rich-diagram-xy-bar:hover {
-  opacity: 0.86;
-}
-.rich-diagram-xy-line {
-  stroke-width: 2.2;
-  stroke-linejoin: round;
-  stroke-linecap: round;
-  pointer-events: none;
-}
-.rich-diagram-xy-point {
-  stroke: var(--surface);
-  stroke-width: 1.5;
-}
-.rich-diagram-xy-swatch {
-  stroke: var(--border);
-  stroke-width: 1;
-}
-.rich-diagram-xy-legend-label {
-  fill: var(--text);
-  font-size: 11px;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-gantt-title {
-  fill: var(--text);
-  font-size: 13px;
-  font-weight: 600;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-gantt-section {
-  fill: var(--text);
-  font-size: 11px;
-  font-weight: 600;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-gantt-label {
-  fill: var(--text);
-  font-size: 11.5px;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-gantt-gridline {
-  stroke: var(--border);
-  stroke-width: 1;
-  opacity: 0.7;
-}
-.rich-diagram-gantt-tick {
-  fill: var(--muted);
-  font-size: 10.5px;
-  font-variant-numeric: tabular-nums;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-gantt-separator {
-  stroke: var(--border);
-  stroke-width: 1;
-  opacity: 0.7;
-}
-.rich-diagram-gantt-axis {
-  stroke: var(--border);
-  stroke-width: 1;
-}
-.rich-diagram-gantt-bar {
-  stroke: var(--surface);
-  stroke-width: 1;
-}
-.rich-diagram-gantt-bar:hover {
-  opacity: 0.86;
-}
-.rich-diagram-gantt-milestone {
-  stroke: var(--surface);
-  stroke-width: 1;
-}
-.rich-diagram-gantt-row[data-status="done"] .rich-diagram-gantt-bar,
-.rich-diagram-gantt-row[data-status="done"] .rich-diagram-gantt-milestone {
-  opacity: 0.55;
-}
-.rich-diagram-gantt-row[data-status="active"] .rich-diagram-gantt-bar {
-  stroke: var(--text);
-  stroke-width: 1.4;
-}
-.rich-diagram-gantt-row[data-status="crit"] .rich-diagram-gantt-bar {
-  opacity: 0.92;
-}
-.rich-diagram-timeline-title {
-  fill: var(--text);
-  font-size: 13px;
-  font-weight: 600;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-timeline-section {
-  fill: var(--text);
-  font-size: 11px;
-  font-weight: 600;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-timeline-axis {
-  stroke: var(--border);
-  stroke-width: 2;
-}
-.rich-diagram-timeline-marker {
-  stroke: var(--surface);
-  stroke-width: 1.5;
-}
-.rich-diagram-timeline-label {
-  font-size: 11.5px;
-  font-weight: 600;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-timeline-connector {
-  stroke-width: 1.5;
-  opacity: 0.6;
-}
-.rich-diagram-timeline-dot {
-  pointer-events: none;
-}
-.rich-diagram-timeline-event {
-  fill: var(--text);
-  font-size: 11.5px;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-journey-title {
-  fill: var(--text);
-  font-size: 13px;
-  font-weight: 600;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-journey-section-band {
-  fill: var(--border);
-}
-.rich-diagram-journey-section {
-  fill: var(--text);
-  font-size: 11px;
-  font-weight: 600;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-journey-grid {
-  stroke: var(--border);
-  stroke-width: 1;
-  opacity: 0.7;
-}
-.rich-diagram-journey-score {
-  fill: var(--muted);
-  font-size: 10.5px;
-  font-variant-numeric: tabular-nums;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-journey-line {
-  fill: none;
-  stroke: var(--muted);
-  stroke-width: 1.6;
-  stroke-linejoin: round;
-  stroke-linecap: round;
-  opacity: 0.75;
-  pointer-events: none;
-}
-.rich-diagram-journey-label {
-  fill: var(--text);
-  font-size: 11.5px;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-journey-stem {
-  stroke-width: 1.4;
-  opacity: 0.5;
-}
-.rich-diagram-journey-dot {
-  stroke: var(--surface);
-  stroke-width: 1.5;
-}
-.rich-diagram-journey-actor {
-  fill: var(--muted);
-  font-size: 11px;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-quadrant-title {
-  fill: var(--text);
-  font-size: 13px;
-  font-weight: 600;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-quadrant-cell {
-  fill-opacity: 0.12;
-}
-.rich-diagram-quadrant-axis {
-  stroke: var(--border);
-  stroke-width: 1.5;
-}
-.rich-diagram-quadrant-grid {
-  stroke: var(--border);
-  stroke-width: 1;
-  stroke-dasharray: 4 4;
-  opacity: 0.8;
-}
-.rich-diagram-quadrant-label {
-  fill: var(--muted);
-  font-size: 11px;
-  font-weight: 600;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-quadrant-axis-label {
-  fill: var(--muted);
-  font-size: 11px;
-  font-weight: 500;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-quadrant-point {
-  stroke: var(--surface);
-  stroke-width: 1.5;
-  transition: stroke 140ms var(--ease-out), stroke-width 140ms var(--ease-out);
-}
-.rich-diagram-quadrant-point:hover {
-  stroke: var(--text);
-  stroke-width: 2.2;
-}
-.rich-diagram-quadrant-point-label {
-  fill: var(--text);
-  font-size: 11px;
-  paint-order: stroke;
-  stroke: var(--surface);
-  stroke-width: 3px;
-  stroke-linejoin: round;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-gitgraph-title {
-  fill: var(--text);
-  font-size: 13px;
-  font-weight: 600;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-gitgraph-lane {
-  stroke-width: 2;
-  stroke-opacity: 0.22;
-  stroke-linecap: round;
-}
-.rich-diagram-gitgraph-branch {
-  fill: var(--text);
-  font-size: 11px;
-  font-weight: 600;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-gitgraph-edge,
-.rich-diagram-gitgraph-merge {
-  stroke-width: 2;
-  stroke-linecap: round;
-}
-.rich-diagram-gitgraph-merge {
-  stroke-dasharray: 5 3;
-  stroke-opacity: 0.85;
-}
-.rich-diagram-gitgraph-commit {
-  stroke-width: 1.5;
-  transition: stroke-width 140ms var(--ease-out);
-}
-.rich-diagram-gitgraph-commit:hover {
-  stroke-width: 2.6;
-}
-.rich-diagram-gitgraph-ring {
-  fill: none;
-  stroke-width: 1.5;
-  opacity: 0.9;
-}
-.rich-diagram-gitgraph-label {
-  fill: var(--text);
-  font-size: 10.5px;
-  paint-order: stroke;
-  stroke: var(--surface);
-  stroke-width: 3px;
-  stroke-linejoin: round;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-gitgraph-tag {
-  fill: var(--muted);
-  font-size: 10px;
-  font-weight: 600;
-  paint-order: stroke;
-  stroke: var(--surface);
-  stroke-width: 3px;
-  stroke-linejoin: round;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-mindmap-edge {
-  fill: none;
-  stroke-width: 1.8;
-  stroke-opacity: 0.75;
-  stroke-linecap: round;
-}
-.rich-diagram-mindmap-node {
-  stroke-width: 1.6;
-  transition: stroke-width 140ms var(--ease-out);
-}
-.rich-diagram-mindmap-node:hover {
-  stroke-width: 2.6;
-}
-.rich-diagram-mindmap-label {
-  fill: var(--text);
-  font-size: 11px;
-  font-weight: 500;
-  paint-order: stroke;
-  stroke: var(--surface);
-  stroke-width: 3px;
-  stroke-linejoin: round;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-mindmap-root .rich-diagram-mindmap-label {
-  fill: #ffffff;
-  stroke: none;
-  font-weight: 600;
-}
-.rich-diagram-edge-label {
-  fill: var(--muted);
-  font-size: 10.5px;
-  paint-order: stroke;
-  stroke: var(--surface);
-  stroke-width: 3px;
-  stroke-linejoin: round;
-  pointer-events: none;
-  user-select: none;
-}
-.rich-diagram-source {
-  margin-top: 10px;
-  border-top: 1px solid var(--border);
-  padding-top: 8px;
-}
-.rich-diagram-source summary {
-  cursor: pointer;
+  gap: 4px;
+  padding: 6px 6px 6px 12px;
+  border-bottom: 1px solid var(--border);
   color: var(--muted);
   font-size: 12px;
-  border-radius: var(--radius-control);
 }
-.rich-diagram-source summary:hover {
-  color: var(--text);
+.rich-diagram-name {
+  flex: 1;
+  min-width: 0;
 }
-.rich-diagram-source summary:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
+.rich-diagram-head .rich-code-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  min-height: 28px;
 }
-.rich-diagram-source-pre {
-  margin: 8px 0 0;
-  padding: 10px;
-  max-height: 260px;
+.rich-diagram-drawing {
+  display: grid;
+  justify-items: center;
+  max-height: 560px;
+  padding: 16px;
   overflow: auto;
-  border: 1px solid var(--border);
+}
+.rich-diagram-drawing svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+.rich-diagram-drawing a:hover {
+  text-decoration: underline;
+}
+.rich-diagram-pages {
+  display: flex;
+  gap: 2px;
+  padding: 6px 8px 0;
+  overflow-x: auto;
+}
+.rich-diagram-pages button {
+  flex: none;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 0;
   border-radius: var(--radius-control);
-  background: var(--canvas);
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+}
+.rich-diagram-pages button[aria-selected="true"] {
+  background: var(--raised);
+  color: var(--text);
+}
+.rich-diagram-mistake,
+.rich-diagram-wait {
+  margin: 0;
+  padding: 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.rich-diagram-mistake strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.rich-diagram-wait {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.rich-diagram-code {
+  margin: 0;
+  padding: 12px;
+  max-height: 360px;
+  overflow: auto;
   color: var(--code);
   font-family: var(--font-mono);
-  font-size: 11.5px;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-.rich-diagram-fallback {
-  border-color: var(--warning);
-}
-.rich-diagram-fallback-head {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-  color: var(--warning);
   font-size: 12px;
+  line-height: 1.5;
+  white-space: pre;
 }
-.rich-diagram-note {
-  display: block;
-  margin-top: 6px;
-  color: var(--muted);
-  font-size: 11px;
+.rich-diagram-mistake + .rich-diagram-code {
+  border-top: 1px solid var(--border);
+}
+.rich-diagram-dialog {
+  width: min(1200px, calc(100vw - 48px));
+  height: min(860px, calc(100vh - 48px));
+  padding: 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  color: var(--text);
+}
+.rich-diagram-dialog[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.rich-diagram-dialog::backdrop {
+  background: rgb(0 0 0 / 0.5);
+}
+.rich-diagram-dialog > .button {
+  justify-self: end;
+}
+.rich-diagram-dialog .rich-diagram-drawing {
+  max-height: none;
+  align-content: center;
+}
+.rich-diagram-dialog .rich-diagram-drawing svg {
+  width: 100%;
+  max-height: calc(min(860px, 100vh - 48px) - 90px);
+}
+.drawing-shape {
+  fill: var(--raised);
+  stroke: var(--border-strong);
+  stroke-width: 1.4;
+}
+.drawing-line {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.drawing-label {
+  fill: var(--text);
+}
+.drawing-line-label {
+  paint-order: stroke;
+  stroke: var(--surface);
+  stroke-width: 5px;
+  stroke-linejoin: round;
 }

@@ -40,7 +40,7 @@ The extension is a client. The broker owns terminal PTYs, worktrees, harness ada
 
 Key capabilities:
 
-- Threads, projects, worktrees, search, command palette, searchable Settings sheet (including redacted MCP config diff preview/apply), Add Project source sheet, collapsed-sidebar environment popover, icon-based right inspector with Workers, Files view/create/edit/delete with explicit approval, Mermaid and draw.io and Excalidraw diagram rendering, and keyboard navigation.
+- Threads, projects, worktrees, search, command palette, searchable Settings sheet (including redacted MCP config diff preview/apply), Add Project source sheet, collapsed-sidebar environment popover, icon-based right inspector with Workers, Files view/create/edit/delete with explicit approval, drawings for every Mermaid diagram type and for draw.io and Excalidraw files, and keyboard navigation.
 - Locally bundled Rust WebAssembly policy core (`assets/openbrowser_core.wasm`) compiled from the Rust workspace and verified under MV3 CSP (`'wasm-unsafe-eval'`), with no `'unsafe-eval'` and no remote executable code.
 - Capability-driven harness, model, effort, and permission-mode pickers. Switching harness replaces the model catalog and resets the selected model, effort, and permission mode together.
 - Broker-owned local Codex, Claude Code, OpenCode, and Cursor runs with streamed assistant output, tool activity, usage when reported, stop, and process-group proof.

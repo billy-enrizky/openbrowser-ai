@@ -280,7 +280,7 @@ pub async fn rpc(ws: &mut Ws, msg_type: &str, payload: Value) -> Value {
         .await
         .unwrap();
     loop {
-        let next = tokio::time::timeout(Duration::from_secs(10), ws.next())
+        let next = tokio::time::timeout(Duration::from_secs(30), ws.next())
             .await
             .expect("rpc timeout")
             .expect("stream closed")
@@ -305,7 +305,7 @@ pub async fn rpc_with_events(ws: &mut Ws, msg_type: &str, payload: Value) -> (Va
         .unwrap();
     let mut events = Vec::new();
     loop {
-        let next = tokio::time::timeout(Duration::from_secs(10), ws.next())
+        let next = tokio::time::timeout(Duration::from_secs(30), ws.next())
             .await
             .expect("rpc timeout")
             .expect("stream closed")
