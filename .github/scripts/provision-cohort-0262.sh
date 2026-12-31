@@ -96,7 +96,7 @@ python_stage() {
     "$ROOT/uv/uv" venv --python 3.12 "$ROOT/browser-use-venv" >/tmp/cohort-venv.log 2>&1
     "$ROOT/uv/uv" pip install --python "$ROOT/browser-use-venv/bin/python" browser-use==1.0.12 >>/tmp/cohort-venv.log 2>&1
   fi
-  local candidate_src="${GITHUB_WORKSPACE:-$PWD}"
+  local candidate_src="${CANDIDATE_SOURCE_DIR:-${GITHUB_WORKSPACE:-$PWD}}"
   local candidate_sha
   candidate_sha="$(git -C "$candidate_src" rev-parse HEAD 2>/dev/null || echo unknown)"
   if [ ! -x "$ROOT/candidate-venv/bin/openbrowser-ai" ]; then
