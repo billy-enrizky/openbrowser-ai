@@ -4,7 +4,7 @@ use openbrowser_native_client::actions::{process_start_time, MARKER_SCHEMA};
 use openbrowser_native_client::canonical::canonical_sha256;
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -104,6 +104,97 @@ fn read_request_retries_interrupted_reads() {
     assert_eq!(request["action"], "execute");
 }
 
+#[test]
+fn accepted_connection_waits_for_request_bytes() {
+    let temp = TempDir::new("slow-request");
+    let socket = temp.path().join("daemon.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut client = UnixStream::connect(&socket).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let (accepted, _) = listener.accept().unwrap();
+    let responder = FakeResponder {
+        count: Arc::new(AtomicUsize::new(0)),
+        nonce: "slow-request".to_string(),
+        delay: Duration::ZERO,
+        identity_delay: Duration::ZERO,
+        pid: std::process::id(),
+        binary_sha: binary_sha(),
+        spec_sha: "a".repeat(64),
+    };
+    let server = thread::spawn(move || handle_connection(accepted, &responder));
+    thread::sleep(Duration::from_millis(50));
+    write_line(&mut client, &json!({"id": 0, "action": "identity"}));
+    let mut line = String::new();
+    BufReader::new(&mut client).read_line(&mut line).unwrap();
+    server.join().unwrap();
+    let response: Value = serde_json::from_str(line.trim()).expect("identity response");
+    assert_eq!(response["success"], true);
+    let output: Value =
+        serde_json::from_str(response["output"].as_str().unwrap()).expect("identity output");
+    assert_eq!(output["pid"], std::process::id());
+    assert_eq!(output["nonce"], "slow-request");
+}
+
+fn handle_connection(mut stream: UnixStream, responder: &FakeResponder) {
+    if stream.set_nonblocking(false).is_err() {
+        return;
+    }
+    let Some(request) = read_request(&mut stream) else {
+        return;
+    };
+    let action = request
+        .get("action")
+        .and_then(|item| item.as_str())
+        .unwrap_or("");
+    match action {
+        "identity" => {
+            if !responder.identity_delay.is_zero() {
+                thread::sleep(responder.identity_delay);
+            }
+            let output = json!({
+                "pid": responder.pid,
+                "nonce": responder.nonce,
+                "binary_sha256": responder.binary_sha,
+                "spec_sha256": responder.spec_sha,
+            });
+            write_line(
+                &mut stream,
+                &json!({"id": 0, "success": true, "output": output.to_string()}),
+            );
+        }
+        "execute" => {
+            responder.count.fetch_add(1, Ordering::SeqCst);
+            if !responder.delay.is_zero() {
+                thread::sleep(responder.delay);
+            }
+            let output = json!({"ok": true, "download": {"phase": "completed"}});
+            write_line(
+                &mut stream,
+                &json!({"id": 1, "success": true, "output": output.to_string()}),
+            );
+        }
+        _ => {
+            write_line(
+                &mut stream,
+                &json!({"id": 1, "success": false, "output": ""}),
+            );
+        }
+    }
+}
+
+struct FakeResponder {
+    count: Arc<AtomicUsize>,
+    nonce: String,
+    delay: Duration,
+    identity_delay: Duration,
+    pid: u32,
+    binary_sha: String,
+    spec_sha: String,
+}
+
 struct FakeService {
     socket: PathBuf,
     marker: PathBuf,
@@ -152,59 +243,23 @@ impl FakeService {
             )
             .unwrap();
         }
-        let counter = count.clone();
+        let responder = FakeResponder {
+            count: count.clone(),
+            nonce,
+            delay,
+            identity_delay,
+            pid,
+            binary_sha: binary_sha.to_string(),
+            spec_sha: spec_sha.to_string(),
+        };
         let stopping = stop.clone();
         let socket_path = socket.clone();
-        let binary_sha = binary_sha.to_string();
-        let spec_sha = spec_sha.to_string();
         let handle = thread::spawn(move || {
             listener.set_nonblocking(true).unwrap();
             ready_flag.store(true, Ordering::SeqCst);
             while !stopping.load(Ordering::SeqCst) {
                 match listener.accept() {
-                    Ok((mut stream, _)) => {
-                        if let Some(request) = read_request(&mut stream) {
-                            let action = request
-                                .get("action")
-                                .and_then(|item| item.as_str())
-                                .unwrap_or("");
-                            match action {
-                                "identity" => {
-                                    if !identity_delay.is_zero() {
-                                        thread::sleep(identity_delay);
-                                    }
-                                    let output = json!({
-                                        "pid": pid,
-                                        "nonce": nonce,
-                                        "binary_sha256": binary_sha,
-                                        "spec_sha256": spec_sha,
-                                    });
-                                    write_line(
-                                        &mut stream,
-                                        &json!({"id": 0, "success": true, "output": output.to_string()}),
-                                    );
-                                }
-                                "execute" => {
-                                    counter.fetch_add(1, Ordering::SeqCst);
-                                    if !delay.is_zero() {
-                                        thread::sleep(delay);
-                                    }
-                                    let output =
-                                        json!({"ok": true, "download": {"phase": "completed"}});
-                                    write_line(
-                                        &mut stream,
-                                        &json!({"id": 1, "success": true, "output": output.to_string()}),
-                                    );
-                                }
-                                _ => {
-                                    write_line(
-                                        &mut stream,
-                                        &json!({"id": 1, "success": false, "output": ""}),
-                                    );
-                                }
-                            }
-                        }
-                    }
+                    Ok((stream, _)) => handle_connection(stream, &responder),
                     Err(ref error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(5));
                     }
