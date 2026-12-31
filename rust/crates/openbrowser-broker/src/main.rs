@@ -1,5 +1,4 @@
 mod accounts;
-mod auth;
 mod automations;
 mod harnesses;
 mod history;

@@ -167,11 +167,6 @@ pub fn spawn_broker_child_with_args(
         .env_remove("OPENBROWSER_CLI_BIN")
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    // A test that needs its own sign-in or key addresses puts this file into the home.
-    let providers = home.join("providers.json");
-    if providers.is_file() {
-        command.arg("--provider-config").arg(providers);
-    }
     if let (Some(cert), Some(key)) = (tls_cert, tls_key) {
         command
             .arg("--tls-cert")

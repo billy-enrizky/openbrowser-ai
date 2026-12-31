@@ -28,10 +28,13 @@ fn assert_absent_outside_secret_store(data_dir: &Path, value: &str) {
 }
 
 #[tokio::test]
-async fn keys_of_removed_connectors_are_deleted_at_startup() {
+async fn keys_of_removed_features_are_deleted_at_startup() {
     let home = TempDir::new().unwrap();
     let mut broker = start_broker(home.path()).await;
+    drop(pair(&broker).await);
     broker.stop();
+    // The folder of an earlier version does not have this file.
+    fs::remove_file(broker.data_dir().join("provider-keys.deleted")).unwrap();
     let secrets = broker.data_dir().join("secrets");
     let saved = |account: &str, value: &str| {
         let name = format!("{}.json", account.replace(':', "_"));
@@ -43,6 +46,8 @@ async fn keys_of_removed_connectors_are_deleted_at_startup() {
     };
     saved("connector:linear:credential", LINEAR_KEY);
     saved("api-key:openai", "sk-demo-not-a-real-key-12345");
+    saved("oauth:google:tokens", "{}");
+    saved("agent-account:codex", "{}");
     let file = broker.data_dir().join("connectors.json");
     let connectors = json!({"schema_version": 1, "data": {
         "linear": {"verified": false, "updated_at_ms": 1},
@@ -53,8 +58,11 @@ async fn keys_of_removed_connectors_are_deleted_at_startup() {
 
     assert!(!file.exists());
     assert!(broker.data_dir().join("connectors.json.unused").is_file());
-    assert!(!secrets.join("connector_linear_credential.json").exists());
-    assert!(secrets.join("api-key_openai.json").is_file());
+    let left: Vec<_> = fs::read_dir(&secrets)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(left, ["agent-account_codex.json"]);
     assert_absent_outside_secret_store(&broker.data_dir(), HOOK_SECRET);
 }
 
@@ -111,6 +119,13 @@ async fn removed_methods_answer_like_unknown_ones() {
         "agent_sessions.retention.get",
         "agent_sessions.retention.set",
         "agent_sessions.prune",
+        "auth.status",
+        "auth.api_key.validate",
+        "auth.api_key.clear",
+        "auth.oauth.start",
+        "auth.oauth.complete",
+        "auth.oauth.refresh",
+        "auth.oauth.revoke",
     ] {
         let reply = rpc(&mut ws, method, json!({})).await;
         assert_eq!(reply["type"], format!("{method}.error"), "{reply}");
@@ -1089,14 +1104,13 @@ async fn skills_are_linked_only_into_the_home_of_the_agents() {
 #[tokio::test]
 async fn the_broker_answers_while_a_key_is_checked() {
     let silent = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}/models", silent.local_addr().unwrap());
+    let address = format!("http://{}", silent.local_addr().unwrap());
     let home = TempDir::new().unwrap();
-    let providers = json!({"openai": {"validation_url": address}});
-    fs::write(home.path().join("providers.json"), providers.to_string()).unwrap();
     let broker = start_broker(home.path()).await;
     let mut checking = pair(&broker).await;
-    let frame = json!({"v": 1, "type": "auth.api_key.validate", "id": "check",
-        "payload": {"provider": "openai", "api_key": "any text"}});
+    let account = json!({"agent_ids": ["codex"], "kind": "litellm",
+        "fields": {"address": address, "key": "any text"}});
+    let frame = json!({"v": 1, "type": "agent.account.save", "id": "check", "payload": account});
     checking
         .send(Message::Text(frame.to_string().into()))
         .await
@@ -1146,15 +1160,10 @@ async fn the_shell_file_of_the_user_is_read_and_its_key_is_never_shown() {
         "{environment}"
     );
 
-    let status =
-        ask(&mut ws, "auth.status", json!({"provider": "openai"})).await["api_key"].clone();
+    let shown = ask(&mut ws, "env.get", json!({})).await;
     assert_eq!(
-        (&status["authenticated"], &status["method"]),
-        (&json!(true), &json!("env"))
-    );
-    assert_eq!(
-        (&status["env_var"], &status["source"]),
-        (&json!("OPENAI_API_KEY"), &json!("~/.zshrc"))
+        shown["provider_keys_detected"]["openai"],
+        json!({"detected": true, "env_var": "OPENAI_API_KEY", "source": "~/.zshrc"})
     );
 
     let note = |shown: &Value| {

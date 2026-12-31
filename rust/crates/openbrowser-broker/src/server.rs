@@ -1,11 +1,12 @@
 use crate::accounts::{self, Account};
-use crate::auth::{self, AuthManager};
 use crate::harnesses::HarnessRegistry;
 use crate::imports::HarnessImportManager;
 use crate::platform;
 use crate::projects::{ProjectManager, FOLDER_MISSING};
 use crate::remote_transport::{open_remote_client, RemoteAuth, RemoteClient, RemoteRequestFailure};
-use crate::secrets::{default_secret_store, forget_connector_keys, SecretStore};
+use crate::secrets::{
+    default_secret_store, forget_connector_keys, forget_provider_keys, SecretStore,
+};
 use crate::skills::{pinned_digest, SkillInstaller};
 use crate::state_stores::{
     forget_old_runs, run_record_active, ContinuedSession, ParityDomainStore, SettingsAndMcpStore,
@@ -159,7 +160,6 @@ pub struct BrokerState {
     pub is_real_home: bool,
     pub auto_prepare: bool,
     pub registry: HarnessRegistry,
-    pub auth: AuthManager,
     pub tab_audits: TabActionAuditLedger,
     pub threads: ThreadAndQueueStore,
     pub projects: ProjectManager,
@@ -250,27 +250,10 @@ impl BrokerState {
                 }
             }
         }
-        for provider in ["google", "openai", "anthropic"] {
-            for acc in [
-                format!("api-key:{provider}"),
-                format!("oauth:{provider}:tokens"),
-            ] {
-                if let Ok(Some(val)) = secrets.get(&acc) {
-                    redactor.add_secret(&val);
-                    if let Ok(parsed) = serde_json::from_str::<Value>(&val) {
-                        if let Some(at) = parsed.get("access_token").and_then(Value::as_str) {
-                            redactor.add_secret(at);
-                        }
-                        if let Some(rt) = parsed.get("refresh_token").and_then(Value::as_str) {
-                            redactor.add_secret(rt);
-                        }
-                    }
-                }
+        for forget in [forget_connector_keys, forget_provider_keys] {
+            if let Err(reason) = forget(&config.data_dir, secrets.as_ref()) {
+                eprintln!("old keys were not removed: {reason}");
             }
-        }
-
-        if let Err(reason) = forget_connector_keys(&config.data_dir, secrets.as_ref()) {
-            eprintln!("old connector keys were not removed: {reason}");
         }
 
         let mut terminals = TerminalManager::open(config.data_dir.join("terminals.json"))?;
@@ -420,7 +403,6 @@ impl BrokerState {
             is_real_home,
             auto_prepare,
             registry,
-            auth: AuthManager::new(),
             tab_audits,
             threads,
             projects,
@@ -546,14 +528,6 @@ impl BrokerState {
         let event = self.emit_event("effect.started", entry).map_err(map_err)?;
         self.outbox.apply(&event["payload"]);
         Ok(None)
-    }
-
-    fn provider_settings(&self, provider: &str) -> Result<Value, (String, String)> {
-        let settings = self.capabilities_payload()["providers"][provider].take();
-        match settings.is_null() {
-            true => Err(("invalid_request".into(), "unknown provider".into())),
-            false => Ok(settings),
-        }
     }
 
     /// Records how an effect ended and passes its result on.
@@ -5356,7 +5330,6 @@ const WORKS_WITHOUT_JOURNAL: &[&str] = &[
     "env.get",
     "env.refresh",
     "selection.resolve",
-    "auth.status",
     "approval.list",
     "terminal.list",
     "events.since",
@@ -5994,112 +5967,6 @@ async fn dispatch_rpc(
                 "stale_fields_cleared": switched.stale_fields_cleared,
                 "provider": switched.provider,
             }))
-        }
-
-        // --- Auth (EX03 / EX04) ---
-        "auth.status" => {
-            let s = state.lock().await;
-            let provider = payload["provider"].as_str().unwrap_or("");
-            let secrets = s.secrets.as_ref();
-            Ok(json!({
-                "oauth": auth::oauth_status(provider, secrets),
-                "api_key": auth::api_key_status(provider, secrets, Some(&s.shell_env)),
-            }))
-        }
-        "auth.api_key.validate" => {
-            let provider = payload["provider"].as_str().unwrap_or("");
-            let key = payload["api_key"].as_str().unwrap_or("").trim();
-            let settings = {
-                let mut s = state.lock().await;
-                let settings = s.provider_settings(provider)?;
-                if key.is_empty() {
-                    return Err(("invalid_request".into(), "API key is required".into()));
-                }
-                s.redactor.add_secret(key);
-                let asked = json!({"provider": provider});
-                let _ = s.emit_event("auth.api_key.validation_requested", asked);
-                settings
-            };
-            let mut answer = auth::check_api_key(provider, key, &settings)
-                .await
-                .map_err(map_err)?;
-            let mut s = state.lock().await;
-            let valid = answer["valid"] == true;
-            if valid {
-                auth::save_api_key(provider, key, s.secrets.as_ref()).map_err(map_err)?;
-                answer["stored"] = json!(true);
-            }
-            let result = json!({"provider": provider, "valid": valid, "stored": valid});
-            let _ = s.emit_event("auth.api_key.validated", result);
-            Ok(answer)
-        }
-        "auth.api_key.clear" => {
-            let mut s = state.lock().await;
-            let provider = payload["provider"].as_str().unwrap_or("");
-            let _ = s.emit_event(
-                "auth.api_key.clear_requested",
-                json!({"provider": provider}),
-            );
-            auth::clear_api_key(provider, s.secrets.as_ref()).map_err(map_err)
-        }
-        "auth.oauth.start" => {
-            let mut s = state.lock().await;
-            let provider = payload["provider"].as_str().unwrap_or("");
-            let settings = s.provider_settings(provider)?;
-            s.auth.oauth_start(provider, &settings).map_err(map_err)
-        }
-        "auth.oauth.complete" => {
-            let provider = payload["provider"].as_str().unwrap_or("");
-            let callback_url = payload["callback_url"].as_str().unwrap_or("");
-            let exchange = {
-                let mut s = state.lock().await;
-                let settings = s.provider_settings(provider)?;
-                let asked = json!({"provider": provider});
-                let _ = s.emit_event("auth.oauth.complete_requested", asked);
-                s.auth
-                    .take_exchange(provider, callback_url, &settings)
-                    .map_err(map_err)?
-            };
-            let tokens = exchange.run().await.map_err(map_err)?;
-            let s = &mut *state.lock().await;
-            auth::save_tokens(provider, tokens, s.secrets.as_ref(), &mut s.redactor)
-                .map_err(map_err)
-        }
-        "auth.oauth.refresh" => {
-            let provider = payload["provider"].as_str().unwrap_or("");
-            let (settings, renewal) = {
-                let mut s = state.lock().await;
-                let settings = s.provider_settings(provider)?;
-                let asked = json!({"provider": provider});
-                let _ = s.emit_event("auth.oauth.refresh_requested", asked);
-                (settings, s.auth.renewal(provider))
-            };
-            let _one_at_a_time = renewal.lock().await;
-            let saved = {
-                let s = state.lock().await;
-                auth::saved_tokens(provider, s.secrets.as_ref()).map_err(map_err)?
-            };
-            let tokens = auth::renew_tokens(&settings, saved)
-                .await
-                .map_err(map_err)?;
-            let s = &mut *state.lock().await;
-            auth::save_tokens(provider, tokens, s.secrets.as_ref(), &mut s.redactor)
-                .map_err(map_err)
-        }
-        "auth.oauth.revoke" => {
-            let provider = payload["provider"].as_str().unwrap_or("");
-            let (settings, saved) = {
-                let mut s = state.lock().await;
-                let settings = s.provider_settings(provider)?;
-                let asked = json!({"provider": provider});
-                let _ = s.emit_event("auth.oauth.revoke_requested", asked);
-                (settings, auth::saved_tokens(provider, s.secrets.as_ref()))
-            };
-            if let Ok(saved) = saved {
-                auth::revoke_tokens(&settings, &saved).await;
-            }
-            let s = state.lock().await;
-            auth::clear_tokens(provider, s.secrets.as_ref()).map_err(map_err)
         }
 
         // --- Terminal & Approvals (EX09 / EX10 / EX18) ---

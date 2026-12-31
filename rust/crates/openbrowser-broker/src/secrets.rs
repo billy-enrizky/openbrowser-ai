@@ -267,6 +267,31 @@ pub fn forget_connector_keys(data_dir: &Path, secrets: &dyn SecretStore) -> Resu
     fs::rename(&path, data_dir.join("connectors.json.unused")).map_err(|e| e.to_string())
 }
 
+/// Keys and sign-ins of the model providers were removed: no agent ever used them, because
+/// agents have their own accounts. Deletes what an earlier version saved, once per data folder.
+///
+/// No file says which of them were saved. Only a paired page could save one, so a folder
+/// without `sessions.json` has none and the secret store is not called.
+pub fn forget_provider_keys(data_dir: &Path, secrets: &dyn SecretStore) -> Result<(), String> {
+    let done = data_dir.join("provider-keys.deleted");
+    if done.exists() {
+        return Ok(());
+    }
+    if data_dir.join("sessions.json").exists() {
+        for provider in ["google", "openai", "anthropic"] {
+            for account in [
+                format!("api-key:{provider}"),
+                format!("oauth:{provider}:tokens"),
+            ] {
+                if let Err(reason) = secrets.delete(&account) {
+                    eprintln!("the old entry {account} was not deleted: {reason}");
+                }
+            }
+        }
+    }
+    write_atomic_0600(&done, "")
+}
+
 /// `file` selects plain owner-only files. Anything else selects the store of this system.
 fn secret_store_for(backend: &str, data_dir: &Path) -> Result<Box<dyn SecretStore>, String> {
     let root = data_dir.join("secrets");
@@ -382,6 +407,49 @@ mod tests {
         assert_eq!(store.touched(), named);
         let unused = fs::read_to_string(dir.path().join("connectors.json.unused")).unwrap();
         assert!(unused.contains("127.0.0.1:9") && !unused.contains(KEY));
+    }
+
+    #[test]
+    fn saved_provider_keys_are_deleted_once_and_agent_accounts_stay() {
+        let dir = TempDir::new().unwrap();
+        let store = WatchedStore::new(&dir);
+        for account in [
+            "api-key:openai",
+            "oauth:google:tokens",
+            "agent-account:codex",
+        ] {
+            store.files.set(account, KEY).unwrap();
+        }
+        // A folder in the place of a key makes its deletion fail.
+        fs::create_dir(dir.path().join("secrets/api-key_google.json")).unwrap();
+        fs::write(dir.path().join("sessions.json"), "{}").unwrap();
+
+        forget_provider_keys(dir.path(), &store).unwrap();
+        let named = [
+            "api-key:google",
+            "oauth:google:tokens",
+            "api-key:openai",
+            "oauth:openai:tokens",
+            "api-key:anthropic",
+            "oauth:anthropic:tokens",
+        ];
+        assert_eq!(store.touched(), named);
+        assert!(!store.files.has("api-key:openai"));
+        assert!(!store.files.has("oauth:google:tokens"));
+        assert!(store.files.has("agent-account:codex"));
+
+        forget_provider_keys(dir.path(), &store).unwrap();
+        assert_eq!(store.touched(), named, "the next start touches nothing");
+    }
+
+    #[test]
+    fn a_new_data_folder_has_no_provider_keys_to_look_for() {
+        let dir = TempDir::new().unwrap();
+        let store = WatchedStore::new(&dir);
+        forget_provider_keys(dir.path(), &store).unwrap();
+        fs::write(dir.path().join("sessions.json"), "{}").unwrap();
+        forget_provider_keys(dir.path(), &store).unwrap();
+        assert!(store.touched().is_empty(), "{:?}", store.touched());
     }
 
     #[test]
