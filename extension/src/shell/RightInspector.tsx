@@ -654,7 +654,7 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
         {store.debuggerTabId !== null ? <Badge tone="warning">Debugger attached to tab {store.debuggerTabId}</Badge> : null}
       </div>
       {error ? <p className="error-text" role="alert">{error}</p> : null}
-      <p className="muted" data-testid="browser-profile-label">Chrome profile: {profileLabel}. Every tab and window in this profile is listed. Page content and screenshots still require an explicit scope grant.</p>
+      <p className="muted" data-testid="browser-profile-label">Chrome profile: {profileLabel}. Every tab and window in this profile is listed. Mentioned tabs are read for that message; screenshots and agent browser actions still require an explicit scope grant.</p>
       {!browserAccess ? <p className="muted" data-testid="browser-access-disabled">Agent browser access is disabled in Settings. Direct tab management and metadata stay available.</p> : null}
       {store.tabs.length > 0 ? (
         <p className="muted browser-summary" data-testid="browser-tab-summary">
@@ -905,13 +905,13 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
       {readResult ? <div className="read-result" data-testid="inspector-read-result"><p>{readResult.title}</p><p className="tab-url">{readResult.url}</p></div> : null}
       {screenshot && previewVisible ? <img className="inspector-screenshot" src={screenshot} data-sha256={screenshotHash ?? ""} alt="Authorized tab capture" /> : null}
       {screenshot && !previewVisible ? <Button data-testid="browser-show-preview" size="sm" variant="secondary" onClick={() => setPreviewVisible(true)}>Show preview</Button> : null}
-      <p className="data-flow">Page text stays in this browser unless you share an included tab and mention it with @tab:. Then a bounded snapshot of the tab title, origin, and visible text crosses the authenticated loopback broker to the selected local harness for that run only, is redacted for known secret patterns, and is not saved in broker run records. Mentions never grant access. Screenshots are captured locally, cross the authenticated loopback broker only for this workspace, and are not persisted in broker records or sent to models. Attachments are thread notes and are not sent to local harness runs.</p>
+      <p className="data-flow">Page text stays in this browser until you send a message that mentions a tab with @tab:. Then, while agent browser access is on, a bounded snapshot of the mentioned tab's title, origin, and visible text crosses the authenticated loopback broker to the selected local harness for that run only, is redacted for known secret patterns, and is not saved in broker run records. Mention reads cover only that message; workspace scope, screenshots, and agent browser actions still require an explicit grant. Screenshots are captured locally, cross the authenticated loopback broker only for this workspace, and are not persisted in broker records or sent to models. Attachments are thread notes and are not sent to local harness runs.</p>
     </div>
   );
 }
 
 const DATA_FLOW_NOTICE =
-  "Page text stays in this browser unless you share an included tab and mention it with @tab:. Then a bounded snapshot of the tab title, origin, and visible text crosses the authenticated loopback broker to the selected local harness for that run only, is redacted for known secret patterns, and is not saved in broker run records. Mentions never grant access. Screenshots are captured locally, cross the authenticated loopback broker only for this workspace, and are not persisted in broker records or sent to models. Attachments are thread notes and are not sent to local harness runs.";
+  "Page text stays in this browser until you send a message that mentions a tab with @tab:. Then, while agent browser access is on, a bounded snapshot of the mentioned tab's title, origin, and visible text crosses the authenticated loopback broker to the selected local harness for that run only, is redacted for known secret patterns, and is not saved in broker run records. Mention reads cover only that message; workspace scope, screenshots, and agent browser actions still require an explicit grant. Screenshots are captured locally, cross the authenticated loopback broker only for this workspace, and are not persisted in broker records or sent to models. Attachments are thread notes and are not sent to local harness runs.";
 
 async function sha256Hex(value: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));

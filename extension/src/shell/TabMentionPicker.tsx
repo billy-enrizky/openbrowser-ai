@@ -58,12 +58,12 @@ export function TabMentionPicker({
             </span>
             <span className="tab-mention-meta">
               {tab.alias ? <span className="tab-mention-badge">Renamed</span> : null}
-              <span className="tab-mention-badge">{tab.in_scope ? "In scope" : "Not scoped"}</span>
+              <span className="tab-mention-badge">{tab.in_scope ? "Shared" : "Reads on send"}</span>
             </span>
           </button>
         ))}
       </div>
-      <p className="tab-mention-hint">Up and Down to move, Enter to mention, Esc to close. Shared tabs attach a bounded snapshot of title, origin, and visible text when you send. Unshared tabs attach their id and scope only.</p>
+      <p className="tab-mention-hint">Up and Down to move, Enter to mention, Esc to close. Sending reads every mentioned tab: a bounded snapshot of title, origin, and visible text attaches to the message, and the debugger detaches after the read.</p>
     </div>
   );
 }
