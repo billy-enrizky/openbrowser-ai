@@ -162,15 +162,6 @@ export interface Automation {
   next_run_at_ms: number;
 }
 
-export interface Connector {
-  id: string;
-  name: string;
-  auth: string;
-  configured: boolean;
-  verified: boolean;
-  config: Record<string, unknown>;
-}
-
 export interface SkillInventory {
   source: string;
   version: string;
@@ -370,6 +361,9 @@ export interface ImportedSession {
   project: string;
   /// Null when the file is too large to count its messages.
   messages: number | null;
+  /// The agent can go on with it in a thread.
+  can_continue?: boolean;
+  updated_at_ms?: number;
 }
 
 export type SetupAccountKind = "api_key" | "bedrock" | "vertex" | "azure" | "litellm";

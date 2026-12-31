@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 import { Menu } from "@base-ui/react/menu";
 import { toast } from "sonner";
-import { ArrowLeft, ArrowRight, ArrowUp, Check, ChevronLeft, ChevronRight, CircleAlert, Copy, Ellipsis, FilePlus2, FileText, Focus, Folder, GitBranch, GitCompareArrows, GitPullRequest, Globe, Link2, ListTree, LoaderCircle, type LucideIcon, MessageSquareText, MonitorSmartphone, Navigation, PanelTop, Pencil, Pin, PinOff, Plus, RefreshCw, RotateCw, ScrollText, Search, ShieldCheck, Sparkles, SquareTerminal, Trash2, Users, Volume2, VolumeX, Wrench, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUp, Check, ChevronLeft, ChevronRight, CircleAlert, Copy, Ellipsis, FilePlus2, FileText, Focus, Folder, GitBranch, GitCompareArrows, Globe, Link2, ListTree, LoaderCircle, type LucideIcon, MessageSquareText, Navigation, PanelTop, Pencil, Pin, PinOff, Plus, RefreshCw, RotateCw, Search, Sparkles, SquareTerminal, Trash2, Users, Volume2, VolumeX, Wrench, X } from "lucide-react";
 import { Badge, Button, Card, CardHeader, EmptyState, Field, InlineMeta, Input, LoadingState, Select, ShowMore, Skeleton } from "../components/ui";
 import { RichText } from "../components/RichText";
 import { isRichText } from "../lib/rich-text";
@@ -31,33 +31,22 @@ import { BrokerError, GIT_NETWORK_TIMEOUT_MS, GITHUB_CLI_TIMEOUT_MS, userErrorMe
 import { clampInspectorWidth, INSPECTOR_MAX, INSPECTOR_MIN, useWorkspaceStore, type LocalReceipt, type RunSnapshot, type StopReceipt, type TerminalRequest } from "../state/store";
 import { shellArgv } from "../lib/shell-command";
 import { activeSubagents, isActiveSubagent, mergeSubagent, mergeSubagentList, subagentActionLabel, subagentDuration, subagentStatusLabel, subagentStepLabel, subagentStepStatusVisible } from "../lib/subagents";
-import { approvalOutcome, approvalPending, eventLabel, type ApprovalRequest, type HostSession, type Project, type RunSubagent, type Thread, type ThreadMessage, type Worktree } from "../lib/workspace-types";
-import { HostsSettings } from "./HostsSettings";
+import { type Project, type RunSubagent, type Thread, type ThreadMessage, type Worktree } from "../lib/workspace-types";
+import { INSPECTOR_TABS, inspectorSlug, type InspectorTab } from "./inspector-tabs";
 import { OrchestratorPanel } from "./OrchestratorPanel";
+import { PendingApprovals } from "./PendingApprovals";
 
-export type InspectorTab = "Browser" | "Terminal" | "Files" | "Diff" | "Pull Request" | "Subagents" | "Approvals" | "Logs" | "Devices and Hosts" | "Side Chat";
-
-export const INSPECTOR_TABS: InspectorTab[] = ["Browser", "Terminal", "Files", "Diff", "Pull Request", "Subagents", "Approvals", "Logs", "Devices and Hosts", "Side Chat"];
-
-export const INSPECTOR_TAB_ICONS: Record<InspectorTab, LucideIcon> = {
+const TAB_ICONS: Record<InspectorTab, LucideIcon> = {
   Browser: Globe,
-  Terminal: SquareTerminal,
   Files: FileText,
-  Diff: GitCompareArrows,
-  "Pull Request": GitPullRequest,
-  Subagents: Users,
-  Approvals: ShieldCheck,
-  Logs: ScrollText,
-  "Devices and Hosts": MonitorSmartphone,
-  "Side Chat": MessageSquareText,
+  Changes: GitCompareArrows,
+  Terminal: SquareTerminal,
+  Workers: Users,
+  "Side chat": MessageSquareText,
 };
 
 function inspectorTabId(tab: InspectorTab): string {
-  return `inspector-tab-${tab.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
-}
-
-export function inspectorTabLabel(tab: InspectorTab): string {
-  return tab === "Subagents" ? "Workers" : tab;
+  return `inspector-tab-${inspectorSlug(tab)}`;
 }
 
 export function RightInspector({
@@ -69,6 +58,9 @@ export function RightInspector({
   worktreeId,
   thread,
   focusRequestId,
+  waitingCommands = 0,
+  changesPart = "changes",
+  onChangesPart,
   width,
   onWidthChange,
   onOpenThread,
@@ -83,6 +75,10 @@ export function RightInspector({
   worktreeId?: string;
   thread: Thread | null;
   focusRequestId?: string | null;
+  /** Commands that wait for the person. The terminal icon shows a mark. */
+  waitingCommands?: number;
+  changesPart?: ChangesPart;
+  onChangesPart?: (part: ChangesPart) => void;
   width: number;
   onWidthChange: (width: number) => void;
   onOpenThread: (threadId: string) => void;
@@ -163,8 +159,10 @@ export function RightInspector({
       <div className={`inspector-tabbar ${labelsExpanded ? "labelled" : "icon-only"}`} data-labels={labelsExpanded ? "expanded" : "collapsed"}>
         <div className="inspector-tabs" role="tablist" aria-label="Inspector tabs" onKeyDown={moveTab}>
           {INSPECTOR_TABS.map((item) => {
-            const Icon = INSPECTOR_TAB_ICONS[item];
+            const Icon = TAB_ICONS[item];
             const active = tab === item;
+            const waiting = item === "Terminal" && waitingCommands > 0;
+            const name = waiting ? `Terminal, ${waitingCommands === 1 ? "a command waits" : `${waitingCommands} commands wait`} for you` : item;
             return (
               <button
                 key={item}
@@ -175,16 +173,17 @@ export function RightInspector({
                 id={inspectorTabId(item)}
                 role="tab"
                 aria-selected={active}
-                aria-label={inspectorTabLabel(item)}
+                aria-label={name}
                 aria-controls="inspector-panel"
-                title={inspectorTabLabel(item)}
+                title={name}
                 data-inspector-tab={item}
                 className={active ? "active" : ""}
                 tabIndex={active ? 0 : -1}
                 onClick={() => onTabChange(item)}
               >
                 <Icon size={14} strokeWidth={1.9} aria-hidden="true" />
-                <span className="inspector-tab-label">{inspectorTabLabel(item)}</span>
+                <span className="inspector-tab-label">{item}</span>
+                {waiting ? <span className="inspector-tab-mark" aria-hidden="true" /> : null}
               </button>
             );
           })}
@@ -204,15 +203,11 @@ export function RightInspector({
       </div>
       <div className="inspector-body" id="inspector-panel" role="tabpanel" aria-labelledby={inspectorTabId(tab)}>
         {tab === "Browser" ? <BrowserPanel broker={broker} /> : null}
-        {tab === "Terminal" ? <TerminalPanel broker={broker} thread={thread} /> : null}
         {tab === "Files" ? <FilesPanel broker={broker} project={project} worktreeId={worktreeId} /> : null}
-        {tab === "Diff" ? <DiffPanel broker={broker} project={project} initialWorktreeId={worktreeId} onProjectChanged={onProjectChanged} /> : null}
-        {tab === "Pull Request" ? <PullRequestPanel broker={broker} project={project} initialWorktreeId={worktreeId} /> : null}
-        {tab === "Subagents" ? <SubagentsPanel broker={broker} thread={thread} onOpenThread={onOpenThread} /> : null}
-        {tab === "Approvals" ? <ApprovalsPanel broker={broker} focusRequestId={focusRequestId ?? null} /> : null}
-        {tab === "Logs" ? <LogsPanel broker={broker} /> : null}
-        {tab === "Devices and Hosts" ? <DevicesPanel broker={broker} /> : null}
-        {tab === "Side Chat" ? <SideChatPanel broker={broker} thread={thread} /> : null}
+        {tab === "Changes" ? <ChangesPanel broker={broker} project={project} worktreeId={worktreeId} part={changesPart} onPart={onChangesPart} onProjectChanged={onProjectChanged} /> : null}
+        {tab === "Terminal" ? <TerminalPanel broker={broker} thread={thread} focusRequestId={focusRequestId} /> : null}
+        {tab === "Workers" ? <SubagentsPanel broker={broker} thread={thread} onOpenThread={onOpenThread} /> : null}
+        {tab === "Side chat" ? <SideChatPanel broker={broker} thread={thread} /> : null}
       </div>
     </aside>
   );
@@ -222,9 +217,6 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
   const store = useWorkspaceStore();
   const browserAccess = store.preferences.agent_browser_access !== false;
   const autoShowPreview = store.preferences.auto_show_preview !== false;
-  const profileLabel = typeof store.preferences.browser_profile === "string" && store.preferences.browser_profile.trim()
-    ? store.preferences.browser_profile.trim()
-    : "Default";
   const [screenshot, setScreenshot] = useState<string | null>(null);
   const [previewVisible, setPreviewVisible] = useState(true);
   const [screenshotHash, setScreenshotHash] = useState<string | null>(null);
@@ -670,7 +662,6 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
         {store.debuggerTabId !== null ? <Badge tone="warning">Debugger attached to tab {store.debuggerTabId}</Badge> : null}
       </div>
       {error ? <p className="error-text" role="alert">{error}</p> : null}
-      <p className="muted" data-testid="browser-profile-label">Chrome profile: {profileLabel}. Every tab and window in this profile is listed. Mentioned tabs are read for that message; screenshots and agent browser actions still require an explicit scope grant.</p>
       {!browserAccess ? <p className="muted" data-testid="browser-access-disabled">Agent browser access is disabled in Settings. Direct tab management and metadata stay available.</p> : null}
       {store.tabs.length > 0 ? (
         <p className="muted browser-summary" data-testid="browser-tab-summary">
@@ -946,7 +937,7 @@ function clampTerminalPaneRatio(value: number): number {
   return Math.min(TERMINAL_PANE_MAX, Math.max(TERMINAL_PANE_MIN, Math.round(value * 100) / 100));
 }
 
-export function TerminalPanel({ broker, thread }: { broker: BrokerClient; thread: Thread | null }) {
+export function TerminalPanel({ broker, thread, focusRequestId }: { broker: BrokerClient; thread: Thread | null; focusRequestId?: string | null }) {
   const store = useWorkspaceStore();
   const [terminals, setTerminals] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -1313,6 +1304,7 @@ export function TerminalPanel({ broker, thread }: { broker: BrokerClient; thread
 
   return (
     <div className="inspector-stack">
+      <PendingApprovals broker={broker} focusRequestId={focusRequestId} skipRequestId={store.terminalRequest?.request_id} />
       <div className="inspector-actions">
         <Button size="sm" variant="secondary" loading={loading} onClick={load} data-testid="terminal-refresh">Refresh</Button>
         {split ? (
@@ -2443,6 +2435,32 @@ export function DiffPanel({ broker, project, initialWorktreeId, onProjectChanged
   );
 }
 
+export type ChangesPart = "changes" | "pull-request";
+
+const CHANGES_PARTS: Record<ChangesPart, string> = { changes: "Your changes", "pull-request": "Pull request" };
+
+function ChangesPanel({ broker, project, worktreeId, part, onPart, onProjectChanged }: {
+  broker: BrokerClient;
+  project: Project | null;
+  worktreeId?: string;
+  part: ChangesPart;
+  onPart?: (part: ChangesPart) => void;
+  onProjectChanged?: () => void;
+}) {
+  return (
+    <>
+      <div className="changes-parts" role="group" aria-label="Show">
+        {(Object.keys(CHANGES_PARTS) as ChangesPart[]).map((item) => (
+          <button key={item} type="button" aria-pressed={part === item} data-testid={`changes-part-${item}`} onClick={() => onPart?.(item)}>{CHANGES_PARTS[item]}</button>
+        ))}
+      </div>
+      {part === "changes"
+        ? <DiffPanel broker={broker} project={project} initialWorktreeId={worktreeId} onProjectChanged={onProjectChanged} />
+        : <PullRequestPanel broker={broker} project={project} initialWorktreeId={worktreeId} />}
+    </>
+  );
+}
+
 type PrMeta = { state?: string; stale?: boolean; error?: string | null };
 
 function rollupChecks(pullRequest: any): Array<{ name: string; status: string; conclusion: string; url: string }> {
@@ -3012,265 +3030,6 @@ function SubagentWorkDialog({
           </Button>
         </div>
       </div>
-    </div>
-  );
-}
-
-function approvalOutcomeLabel(outcome: string): string {
-  if (outcome === "approved") return "Approved";
-  if (outcome === "declined") return "Declined";
-  if (outcome === "cancelled") return "Cancelled";
-  if (outcome === "consumed") return "Consumed";
-  return "Pending";
-}
-
-function ApprovalsPanel({ broker, focusRequestId }: { broker: BrokerClient; focusRequestId: string | null }) {
-  const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const requestRefs = useRef(new Map<string, HTMLDivElement>());
-  const load = async () => {
-    setLoading(true);
-    try {
-      const result = await broker.request("approval.list");
-      setApprovals(Array.isArray(result.approvals) ? result.approvals : []);
-      setError(null);
-    } catch (caught) {
-      setError(userErrorMessage(caught, "Could not load approvals."));
-    } finally {
-      setLoading(false);
-    }
-  };
-  useEffect(() => {
-    if (broker.status !== "connected") {
-      setLoading(false);
-      return;
-    }
-    void load();
-    const unsubscribe = broker.onEvent((event) => {
-      if (event.event.startsWith("approval.") || event.event === "automation.fired") void load();
-    });
-    return unsubscribe;
-  }, [broker.status]);
-  useEffect(() => {
-    if (!focusRequestId) return;
-    const element = requestRefs.current.get(focusRequestId);
-    if (!element) return;
-    element.scrollIntoView({ block: "nearest" });
-    element.focus({ preventScroll: true });
-  }, [focusRequestId, approvals]);
-  const decide = async (request: ApprovalRequest, decision: "approved" | "declined") => {
-    setBusyId(request.request_id);
-    try {
-      await broker.request("approval.decide", { request_id: request.request_id, command_hash: request.command_hash, decision });
-      if (decision === "approved") {
-        await broker.request("terminal.start", { request_id: request.request_id, command_hash: request.command_hash });
-      }
-      setError(null);
-      await load();
-    } catch (caught) {
-      setError(userErrorMessage(caught, "Could not decide the approval."));
-    } finally {
-      setBusyId(null);
-    }
-  };
-  const pending = approvals.filter((item) => approvalPending(item));
-  const history = approvals.filter((item) => !approvalPending(item));
-  return (
-    <div className="inspector-stack">
-      <div className="inspector-actions"><Button size="sm" variant="secondary" loading={loading} onClick={load} data-testid="approvals-refresh">Refresh</Button></div>
-      {error ? (
-        <div className="resource-state resource-state-error" role="alert" data-testid="approval-error">
-          <span>{error}</span>
-          <Button variant="secondary" size="sm" data-testid="approval-error-retry" loading={loading} onClick={() => void load()}>Retry</Button>
-        </div>
-      ) : null}
-      {loading && approvals.length === 0 ? <Skeleton rows={3} label="Loading approvals" /> : null}
-      {!loading && !error && pending.length === 0 ? <EmptyState title="No pending approvals" /> : null}
-      {pending.map((request) => (
-        <div
-          key={request.request_id}
-          ref={(node) => {
-            if (node) requestRefs.current.set(request.request_id, node);
-            else requestRefs.current.delete(request.request_id);
-          }}
-          tabIndex={-1}
-          data-approval-request={request.request_id}
-          data-testid={`approval-pending-${request.request_id}`}
-        >
-          <Card>
-            <CardHeader title={<code>{request.argv.join(" ")}</code>} />
-            <InlineMeta>
-              <span>Working directory {request.cwd}</span>
-              <span>Environment {request.env_keys.join(", ") || "none"}</span>
-              <span>Mode {request.permission_mode}</span>
-              <span>Provenance {JSON.stringify(request.provenance)}</span>
-            </InlineMeta>
-            <p className="machine-text">Hash {request.command_hash}</p>
-            <div className="button-row">
-              <Button size="sm" variant="primary" onClick={() => void decide(request, "approved")} loading={busyId === request.request_id} data-testid={`approval-approve-${request.request_id}`}>Approve</Button>
-              <Button size="sm" variant="danger" onClick={() => void decide(request, "declined")} loading={busyId === request.request_id} data-testid={`approval-decline-${request.request_id}`}>Decline</Button>
-            </div>
-          </Card>
-        </div>
-      ))}
-      {history.length > 0 ? (
-        <section className="approval-history" data-testid="approval-history" aria-label="Approval history">
-          <h3 className="approval-history-heading">History</h3>
-          {history.map((request) => {
-            const outcome = approvalOutcome(request);
-            return (
-              <div key={request.request_id} className="approval-history-row" data-testid={`approval-history-${request.request_id}`}>
-                <code>{request.argv.join(" ")}</code>
-                <span className="approval-history-meta">
-                  <Badge tone={outcome === "declined" || outcome === "cancelled" ? "danger" : "success"}>{approvalOutcomeLabel(outcome)}</Badge>
-                  <span className="machine-text">{request.cwd}</span>
-                </span>
-              </div>
-            );
-          })}
-        </section>
-      ) : null}
-    </div>
-  );
-}
-
-function LogsPanel({ broker }: { broker: BrokerClient }) {
-  const store = useWorkspaceStore();
-  const [events, setEvents] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [limit, setLimit] = useState(50);
-  const load = async () => {
-    setLoading(true);
-    try {
-      const result = await broker.request("audit.list", { limit: 200 });
-      setEvents(Array.isArray(result.events) ? result.events : []);
-      setError(null);
-    } catch (caught) {
-      setError(userErrorMessage(caught, "Could not load logs."));
-    } finally {
-      setLoading(false);
-    }
-  };
-  useEffect(() => {
-    if (broker.status !== "connected") {
-      setLoading(false);
-      return;
-    }
-    void load();
-    return broker.onEvent((event) => {
-      if (event.event.startsWith("browser.tab.")) void load();
-    });
-  }, [broker.status]);
-  const rows = [
-    ...store.log.map((line, index) => ({ key: `local-${index}`, text: line })),
-    ...events.map((event) => ({ key: `event-${event.seq}`, text: `#${event.seq} ${eventLabel(event.event)}` })),
-  ];
-  const visibleRows = rows.slice(-limit);
-  const emptyMessage = broker.status === "connected"
-    ? "No activity yet. Local actions and runtime audit events appear here as you work."
-    : "Connect the runtime to load logs.";
-  return (
-    <div className="inspector-stack">
-      <div className="inspector-actions"><Button size="sm" variant="secondary" loading={loading} onClick={load} data-testid="logs-refresh">Refresh</Button></div>
-      {error ? (
-        <div className="resource-state resource-state-error" role="alert" data-testid="logs-error">
-          <span>{error}</span>
-          <Button variant="secondary" size="sm" data-testid="logs-retry" loading={loading} onClick={() => void load()}>Retry</Button>
-        </div>
-      ) : null}
-      {loading && rows.length === 0 ? <Skeleton rows={6} label="Loading logs" /> : null}
-      {!loading && !error && rows.length === 0 ? <div className="resource-empty" role="status" data-testid="logs-empty">{emptyMessage}</div> : null}
-      <div className="log" data-testid="logs-list">{visibleRows.map((row) => <p key={row.key}>{row.text}</p>)}</div>
-      {limit < rows.length ? <ShowMore onClick={() => setLimit((value) => value + 50)} /> : null}
-    </div>
-  );
-}
-
-function DevicesPanel({ broker }: { broker: BrokerClient }) {
-  const store = useWorkspaceStore();
-  const [sessions, setSessions] = useState<HostSession[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<{ scope: "list" | "action"; message: string } | null>(null);
-  const [revokingId, setRevokingId] = useState<string | null>(null);
-  const loadSequence = useRef(0);
-  const load = useCallback(async () => {
-    const sequence = ++loadSequence.current;
-    setLoading(true);
-    try {
-      const result = await broker.request("sessions.list");
-      if (sequence !== loadSequence.current) return;
-      setSessions(Array.isArray(result?.sessions) ? result.sessions : []);
-      setError((current) => (current?.scope === "list" ? null : current));
-    } catch (caught) {
-      if (sequence !== loadSequence.current) return;
-      setError({ scope: "list", message: userErrorMessage(caught, "Could not load sessions.") });
-    } finally {
-      if (sequence === loadSequence.current) setLoading(false);
-    }
-  }, [broker]);
-  useEffect(() => {
-    if (broker.status !== "connected") {
-      setLoading(false);
-      return;
-    }
-    void load();
-    return () => {
-      loadSequence.current += 1;
-    };
-  }, [broker.status, load]);
-  const revoke = async (session: HostSession) => {
-    setRevokingId(session.client_id);
-    try {
-      await broker.request("sessions.revoke", { client_id: session.client_id });
-      setError(null);
-      await load();
-      toast.success("Session revoked");
-    } catch (caught) {
-      const message = userErrorMessage(caught, "Could not revoke the session.");
-      setError({ scope: "action", message });
-      toast.error(message);
-    } finally {
-      setRevokingId(null);
-    }
-  };
-  return (
-    <div className="inspector-stack">
-      <Card>
-        <CardHeader title={store.host?.name ?? "Unknown host"} />
-        <InlineMeta>
-          <span>{store.host?.platform ?? "Unknown platform"}</span>
-          <span className="machine-text">{store.host?.id ?? ""}</span>
-        </InlineMeta>
-      </Card>
-      <div className="inspector-actions"><Button size="sm" variant="secondary" data-testid="sessions-refresh" loading={loading} onClick={() => void load()}>Refresh sessions</Button></div>
-      {error ? (
-        <div className="resource-state resource-state-error" role="alert" data-testid="sessions-error">
-          <span>{error.message}</span>
-          {error.scope === "list" ? (
-            <Button variant="secondary" size="sm" data-testid="sessions-retry" loading={loading} onClick={() => void load()}>Retry</Button>
-          ) : (
-            <Button variant="secondary" size="sm" data-testid="sessions-error-dismiss" onClick={() => setError(null)}>Dismiss</Button>
-          )}
-        </div>
-      ) : null}
-      {loading && sessions.length === 0 ? <Skeleton rows={3} label="Loading sessions" /> : null}
-      {!loading && !error && sessions.length === 0 ? <EmptyState title={broker.status === "connected" ? "No sessions" : "Connect the runtime to load sessions"} /> : null}
-      {sessions.map((session) => (
-        <Card key={session.client_id}>
-          <CardHeader title={session.client_id} />
-          <InlineMeta>
-            {session.connected ? <span className="status-text status-success">Connected</span> : <Badge tone="warning">Offline</Badge>}
-          </InlineMeta>
-          <Button size="sm" variant="danger" onClick={() => void revoke(session)} loading={revokingId === session.client_id}>Revoke</Button>
-        </Card>
-      ))}
-      <section aria-label="Remote hosts" data-testid="inspector-remote-hosts">
-        <CardHeader title="Remote hosts" />
-        <HostsSettings broker={broker} compact />
-      </section>
     </div>
   );
 }

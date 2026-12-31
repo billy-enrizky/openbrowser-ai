@@ -2,7 +2,7 @@
  * Thin Chrome MV3 WebAssembly bridge to the compiled Rust `openbrowser_core.wasm` binary.
  *
  * All extension-side policy validation, atomic harness-to-model switching,
- * tab scope & audit validation/sanitization, board layout move reduction,
+ * tab scope & audit validation/sanitization,
  * MCP diff preview, secret redaction, and remote route validation execute inside
  * `openbrowser_core.wasm` (compiled from `rust/crates/openbrowser-broker-core`).
  */
@@ -36,34 +36,6 @@ export interface AtomicSwitchResult {
   harness: HarnessCapability;
   provider: ProviderCapability;
   stale_fields_cleared: string[];
-}
-
-export interface BoardCard {
-  card_id: string;
-  title: string;
-  kind: "task" | "worktree";
-  project_id?: string | null;
-  worktree_id?: string | null;
-  worktree?: string | null;
-  branch?: string | null;
-  thread_id?: string | null;
-}
-
-export interface BoardState {
-  workspace_id: string;
-  columns: Record<string, string[]>;
-  cards: Record<string, BoardCard>;
-  group_by: string;
-  version: number;
-}
-
-export interface BoardMoveCommand {
-  workspace_id: string;
-  card_id: string;
-  from_column: string;
-  to_column: string;
-  to_index: number;
-  input_source: "pointer" | "keyboard";
 }
 
 const encoder = new TextEncoder();
@@ -212,10 +184,6 @@ export function wasmValidateBrokerUrl(url: string, allowRemoteWss = false): Prom
 
 export function wasmSanitizeOrigin(url: string | null | undefined): Promise<string | null> {
   return wasmCall<string | null>("tab.sanitize_origin", { url: url ?? null });
-}
-
-export function wasmApplyBoardMove(state: BoardState, command: BoardMoveCommand): Promise<BoardState> {
-  return wasmCall<BoardState>("board.apply_move", { state, command });
 }
 
 export function wasmMcpDiffPreview(params: {

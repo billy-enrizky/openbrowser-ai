@@ -224,8 +224,8 @@ describe("WorkspaceShell setup flow", () => {
     expect(setupPage()?.getAttribute("data-step")).toBe("agents");
     await finishSetupLater();
     expect(setupPage()).toBeNull();
-    await openWorkspaceView("search");
-    expect(container.querySelector(".view-header h1")?.textContent).toBe("Search");
+    await openWorkspaceView("history");
+    expect(container.querySelector(".view-header h1")?.textContent).toBe("History");
 
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "O", ctrlKey: true, shiftKey: true, bubbles: true }));
@@ -363,7 +363,7 @@ describe("WorkspaceShell setup flow", () => {
     const broker = makeBroker("reconnecting");
     installBaseHandlers(broker);
     await mountShell(broker);
-    const reconnect = buttonWithText("Reconnect");
+    const reconnect = buttonWithText("Connect again");
     expect(reconnect).toBeDefined();
     expect(reconnect?.disabled).toBe(true);
     expect(reconnect?.querySelector(".spinner")).not.toBeNull();
@@ -749,7 +749,7 @@ describe("the example, the tour and settings", () => {
   it("keeps a theme picked with the button in the top bar when the settings load again", async () => {
     const { broker } = await connectedShell("agents", { later: true });
     broker.handlers.set("settings.get", () => ({ preferences: { theme: "dark" } }));
-    const toggle = () => container.querySelector<HTMLButtonElement>("[aria-label='Toggle theme']")!;
+    const toggle = () => container.querySelector<HTMLButtonElement>("[data-testid=topbar-theme]")!;
     await act(async () => broker.setStatus("connected"));
     await settle();
     const before = document.documentElement.dataset.theme;

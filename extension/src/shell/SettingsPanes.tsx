@@ -3,7 +3,6 @@ import { toast } from "sonner";
 import type { BrokerClient, ProviderCapability } from "../lib/protocol";
 import { userErrorMessage } from "../lib/protocol";
 import { Badge, Button, Input, LoadingState } from "../components/ui";
-import type { ViewId } from "./view-types";
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
@@ -113,10 +112,8 @@ export function UsageSettingsPane({
 
 export function ProviderAccountsPane({
   broker,
-  onOpenView,
 }: {
   broker: BrokerClient;
-  onOpenView?: (view: ViewId) => void;
 }) {
   const [providers, setProviders] = useState<Record<string, ProviderCapability> | null>(null);
   const [statuses, setStatuses] = useState<Record<string, any>>({});
@@ -279,7 +276,6 @@ export function ProviderAccountsPane({
         const refreshKey = `refresh:${id}`;
         const revokeKey = `revoke:${id}`;
         const clearKey = `clear:${id}`;
-        const confirming = confirm === `oauth:${id}` || confirm === `apikey:${id}`;
         return (
           <div key={id} className="hosts-card provider-card" data-testid={`provider-row-${id}`}>
             <div className="hosts-card-header">
@@ -453,11 +449,6 @@ export function ProviderAccountsPane({
                     Clear stored API key
                   </Button>
                 )
-              ) : null}
-              {!confirming && onOpenView ? (
-                <Button variant="secondary" size="sm" data-testid="providers-open-signin" onClick={() => onOpenView("settings")}>
-                  Runtime settings
-                </Button>
               ) : null}
             </div>
           </div>

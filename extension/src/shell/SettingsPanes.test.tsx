@@ -141,7 +141,7 @@ describe("Settings panes", () => {
     });
 
     await act(async () => {
-      root.render(<ProviderAccountsPane broker={broker} onOpenView={vi.fn()} />);
+      root.render(<ProviderAccountsPane broker={broker} />);
     });
     await settle();
 
@@ -223,7 +223,7 @@ describe("Settings panes", () => {
     (globalThis as { chrome?: unknown }).chrome = chromeMock;
     try {
       await act(async () => {
-        root.render(<ProviderAccountsPane broker={broker} onOpenView={vi.fn()} />);
+        root.render(<ProviderAccountsPane broker={broker} />);
       });
       await settle();
 

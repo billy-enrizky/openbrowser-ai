@@ -409,6 +409,11 @@ export class BrokerClient {
   lastAutoConnectError: string | null = null;
 
   /** URL of the active or last broker connection. Never includes credentials. */
+  /** This page's own session with the local program. */
+  get ownClientId(): string | null {
+    return this.clientId;
+  }
+
   get connectedUrl(): string | null {
     return this.currentUrl;
   }

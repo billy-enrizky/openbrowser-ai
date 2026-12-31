@@ -2,7 +2,6 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrokerClient } from "../lib/protocol";
-import { EnvironmentPopover } from "./EnvironmentPopover";
 import { ProjectSourceSheet } from "./ProjectSourceSheet";
 import { DiffPanel, PullRequestPanel } from "./RightInspector";
 import { SettingsModal } from "./SettingsModal";
@@ -161,72 +160,30 @@ describe("Parity modals and workbench surfaces", () => {
     vi.unstubAllGlobals();
   });
 
-  it("renders SettingsModal searchable rail, honest Voice/People NA, and the MCP pane with Escape close", async () => {
+  it("has eleven settings sections that all open, and finds them by other words", async () => {
     const onClose = vi.fn();
     const broker = makeMockBroker(async (method) => {
-      if (method === "settings.get") {
-        return {
-          preferences: {
-            appearance_theme: "dark",
-            diff_layout: "split",
-            remote_opt_in: false,
-            max_parallel_workers: 4,
-          },
-          usage: { measured_runs: 2, billing_api_status: "unavailable_no_provider_billing_api" },
-        };
-      }
-      if (method === "remote.hosts.list") return { remote_opt_in: false, hosts: [], devices: [] };
+      if (method === "settings.get") return { preferences: {}, usage: { measured_runs: 0 } };
       if (method === "mcp.inspect") return { targets: [] };
+      if (method === "sessions.list") return { sessions: [] };
       return {};
     });
-
-    await act(async () => {
-      root.render(
-        <SettingsModal
-          open
-          onClose={onClose}
-          broker={broker}
-          theme="dark"
-          onThemeChange={vi.fn()}
-        />,
-      );
-    });
-
-    expect(container.querySelector("[data-testid=settings-modal]")).not.toBeNull();
-
-    const voiceBtn = container.querySelector("[data-testid=settings-section-voice]") as HTMLButtonElement;
-    await act(async () => {
-      voiceBtn.click();
-    });
-    expect(container.querySelector("[data-testid=settings-voice-na]")?.textContent).toContain("no microphone permission");
-
-    const peopleBtn = container.querySelector("[data-testid=settings-section-people]") as HTMLButtonElement;
-    await act(async () => {
-      peopleBtn.click();
-    });
-    expect(container.querySelector("[data-testid=settings-people-na]")?.textContent).toContain("single-user local broker");
-
-    const mcpBtn = container.querySelector("[data-testid=settings-section-mcp]") as HTMLButtonElement;
-    await act(async () => {
-      mcpBtn.click();
-    });
+    await act(async () => root.render(<SettingsModal open onClose={onClose} broker={broker} theme="dark" onThemeChange={vi.fn()} />));
     await settle();
-    expect(container.querySelector("[data-testid=settings-mcp-pane]")?.textContent).toContain("No MCP configuration targets");
-
-    const chatBtn = container.querySelector("[data-testid=settings-section-chat]") as HTMLButtonElement;
-    await act(async () => {
-      chatBtn.click();
-    });
-    expect(container.querySelector("[data-testid=settings-chat-pane]")).not.toBeNull();
-    expect(container.querySelector("[data-testid=settings-followup-mode]")).toBeNull();
-    expect(
-      Array.from(container.querySelectorAll("option")).some((option) => /steer/i.test(option.textContent ?? "")),
-    ).toBe(false);
-    expect(container.querySelector("[data-testid=settings-chat-pane]")?.textContent?.toLowerCase()).not.toContain("steer");
-
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
-    });
+    const sections = () => [...container.querySelectorAll<HTMLButtonElement>("[data-testid^=settings-section-]")];
+    expect(sections().map((item) => item.textContent)).toEqual([
+      "General", "Appearance", "Shortcuts", "Agents", "Threads", "Browser", "Changes", "MCP servers", "Usage", "Devices", "Connection and logs",
+    ]);
+    for (const item of sections()) {
+      await act(async () => item.click());
+      await settle();
+      expect(container.querySelector(".settings-content h2")?.textContent).toBe(item.textContent);
+      expect(container.querySelector(".settings-pane")?.childElementCount, item.textContent ?? "").toBeGreaterThan(0);
+    }
+    const search = container.querySelector<HTMLInputElement>("[data-testid=settings-modal-search]")!;
+    await act(async () => setNativeValue(search, "sign out"));
+    expect(sections().map((item) => item.textContent)).toEqual(["Devices"]);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
@@ -359,133 +316,6 @@ describe("Parity modals and workbench surfaces", () => {
     });
     expect(document.activeElement).toBe(trigger);
     trigger.remove();
-  });
-
-  it("loads EnvironmentPopover metadata and closes on Escape", async () => {
-    const broker = makeMockBroker(async (method) => {
-      if (method === "project.environment") {
-        return {
-          project_id: "p1",
-          name: "openbrowser",
-          path: "/tmp/openbrowser",
-          branch: "feat/extension-agent-workspace",
-          host: "mac-local",
-          worktree_count: 2,
-          editors_available: ["code"],
-          can_add_project_script: true,
-        };
-      }
-      return {};
-    });
-
-    await act(async () => {
-      root.render(<EnvironmentPopover broker={broker} />);
-    });
-
-    const trigger = container.querySelector("[data-testid=collapsed-environment-trigger]") as HTMLButtonElement;
-    await act(async () => {
-      trigger.click();
-    });
-    const popover = container.querySelector("[data-testid=collapsed-environment-popover]");
-    expect(popover?.textContent).toContain("2 worktrees");
-    expect(popover?.textContent).toContain("Host: mac-local");
-
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
-    });
-    expect(container.querySelector("[data-testid=collapsed-environment-popover]")).toBeNull();
-  });
-
-  it("invokes the allowlisted open-editor RPC from EnvironmentPopover", async () => {
-    const broker = makeMockBroker(async (method, params) => {
-      if (method === "project.environment") {
-        return {
-          project_id: "p1",
-          name: "openbrowser",
-          path: "/tmp/openbrowser",
-          branch: "main",
-          host: "mac-local",
-          worktree_count: 1,
-          editors_available: ["code"],
-          can_add_project_script: true,
-        };
-      }
-      if (method === "project.open_editor") return { spawned: true, editor: params?.editor, pid: 42 };
-      return {};
-    });
-
-    await act(async () => {
-      root.render(<EnvironmentPopover broker={broker} />);
-    });
-    await act(async () => {
-      (container.querySelector("[data-testid=collapsed-environment-trigger]") as HTMLButtonElement).click();
-    });
-    const openBtn = container.querySelector("[data-testid=env-open-editor-code]") as HTMLButtonElement;
-    expect(openBtn).not.toBeNull();
-    await act(async () => {
-      openBtn.click();
-    });
-    expect(broker.request).toHaveBeenCalledWith("project.open_editor", { project_id: "p1", editor: "code" });
-  });
-
-  it("refreshes EnvironmentPopover reactively when broker connects while open and exposes Auto-connect when disconnected", async () => {
-    const statusListeners = new Set<(status: string) => void>();
-    const broker = {
-      status: "disconnected",
-      lastAutoConnectError: "Specified native messaging host not found.",
-      onStatus: vi.fn((listener: (status: string) => void) => {
-        statusListeners.add(listener);
-        return () => statusListeners.delete(listener);
-      }),
-      autoConnect: vi.fn(async () => {
-        broker.status = "connected";
-        broker.lastAutoConnectError = null;
-        for (const fn of statusListeners) fn("connected");
-        return { connected: true, method: "native", started: true };
-      }),
-      request: vi.fn(async (method: string) => {
-        if (method === "project.environment") {
-          return {
-            project_id: "p1",
-            name: "openbrowser",
-            path: "/tmp/openbrowser",
-            branch: "main",
-            host: "mac-local",
-            worktree_count: 1,
-            editors_available: ["code"],
-            can_add_project_script: true,
-          };
-        }
-        if (method === "env.get") {
-          return {
-            platform: "darwin",
-            shell: "/bin/zsh",
-            sources_loaded: ["~/.zshrc"],
-            variable_count: 24,
-            path_entries_count: 8,
-            provider_keys: ["openai"],
-          };
-        }
-        return {};
-      }),
-    } as unknown as BrokerClient;
-
-    await act(async () => {
-      root.render(<EnvironmentPopover broker={broker} />);
-    });
-    await act(async () => {
-      (container.querySelector("[data-testid=collapsed-environment-trigger]") as HTMLButtonElement).click();
-    });
-    expect(container.querySelector("[data-testid=env-autoconnect-reason]")?.textContent).toContain("native messaging host");
-    const autoBtn = container.querySelector("[data-testid=env-auto-connect]") as HTMLButtonElement;
-    expect(autoBtn).not.toBeNull();
-
-    await act(async () => {
-      autoBtn.click();
-    });
-    const popover = container.querySelector("[data-testid=collapsed-environment-popover]");
-    expect(popover?.textContent).toContain("Host: mac-local");
-    expect(popover?.textContent).toContain("~/.zshrc");
   });
 
   it("renders ProjectSourceSheet four sources, auto-validates without Validate source button, supports folder picker, and Escape back navigation", async () => {

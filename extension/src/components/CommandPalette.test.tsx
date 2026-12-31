@@ -76,6 +76,38 @@ describe("CommandPalette", () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
+  it("finds threads by their messages in the local program, and shows only the newest answer", async () => {
+    const answers = new Map<string, (found: CommandAction[]) => void>();
+    const search = vi.fn((query: string) => new Promise<CommandAction[]>((resolve) => answers.set(query, resolve)));
+    act(() => root.render(<CommandPalette open onOpenChange={onOpenChange} actions={actions} search={search} />));
+    await settle();
+    const input = document.querySelector<HTMLInputElement>(".command-dialog [cmdk-input]")!;
+    act(() => setNativeValue(input, "k"));
+    act(() => setNativeValue(input, "kyoto"));
+    await settle(300);
+    expect(search.mock.calls).toEqual([["kyoto"]]);
+    expect(document.querySelector(".command-dialog [role=status]")?.textContent).toContain("Searching");
+    act(() => setNativeValue(input, "kyoto trip"));
+    await settle(300);
+    await act(async () => answers.get("kyoto trip")!([{ id: "found-1", label: "Plan the trip", hint: "Thread", run: runThread }]));
+    await act(async () => answers.get("kyoto")!([{ id: "found-2", label: "Old answer", run: runThread }]));
+    await settle();
+    const text = document.querySelector(".command-dialog")!.textContent ?? "";
+    expect(text).toContain("Plan the trip");
+    expect(text).not.toContain("Old answer");
+    expect(text).not.toContain("Nothing found");
+    act(() => document.querySelector<HTMLElement>("[cmdk-item][data-value^=found-1]")!.click());
+    expect(runThread).toHaveBeenCalledTimes(1);
+  });
+
+  it("says when nothing is found", async () => {
+    act(() => root.render(<CommandPalette open onOpenChange={onOpenChange} actions={actions} search={async () => []} />));
+    await settle();
+    act(() => setNativeValue(document.querySelector<HTMLInputElement>(".command-dialog [cmdk-input]")!, "zzzz"));
+    await settle(300);
+    expect(document.querySelector(".command-dialog")?.textContent).toContain("Nothing found");
+  });
+
   it("returns focus to the opener when the palette closes", async () => {
     const trigger = document.createElement("button");
     trigger.type = "button";
