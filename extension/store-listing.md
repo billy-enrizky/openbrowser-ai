@@ -40,12 +40,12 @@ The extension is a client. The broker owns terminal PTYs, worktrees, harness ada
 
 Key capabilities:
 
-- Threads, projects, worktrees, search, command palette, searchable Settings sheet (including redacted MCP config diff preview/apply), Add Project source sheet, collapsed-sidebar environment popover, icon-based right inspector with Workers, Files view/create/edit/delete with explicit approval, drawings for every Mermaid diagram type and for draw.io and Excalidraw files, and keyboard navigation.
+- Threads, projects, worktrees, automations, History, search, command palette, a Settings sheet with eleven sections (including redacted MCP config diff preview/apply), Add Project source sheet, collapsed-sidebar environment popover, icon-based right inspector with Workers, Files view/create/edit/delete with explicit approval, drawings for every Mermaid diagram type and for draw.io and Excalidraw files, and keyboard navigation.
 - Locally bundled Rust WebAssembly policy core (`assets/openbrowser_core.wasm`) compiled from the Rust workspace and verified under MV3 CSP (`'wasm-unsafe-eval'`), with no `'unsafe-eval'` and no remote executable code.
 - Capability-driven harness, model, effort, and permission-mode pickers. Switching harness replaces the model catalog and resets the selected model, effort, and permission mode together.
 - Broker-owned local Codex, Claude Code, OpenCode, and Cursor runs with streamed assistant output, tool activity, usage when reported, stop, and process-group proof.
 - Codex is fixture-run verified. Claude Code, OpenCode, and Cursor are experimental: their CLI help and stream parser are verified, an authenticated end-to-end run is not yet verified, and the workspace shows that disclosure before you start a run.
-- OAuth Authorization Code with PKCE or API-key sign-in. No client secret and no token in a WebSocket URL.
+- Sign-in through the agent's own command, or an API key or company account that OpenBrowser passes to the agent only when it starts one. No token in a WebSocket URL.
 - Full tab and window management for the current browser profile: list, focus, read metadata, rename a local workspace label, navigate, pin, mute, reload, discard, duplicate, move, create, close, and confirmed bulk close of other tabs. Page snapshots, screenshots, debugger attachment, and agent browser RPC require an explicit per-tab scope grant.
 - `@tab:<id>` mention picker in the composer with keyboard navigation, removable chips, and per-message reads of every mentioned existing tab while agent browser access is on. Provenance is limited to tab id, sanitized origin, and read scope state; mentions never change workspace tab scope.
 - Collapsible right inspector with ten tabs; inactive tabs show icons only and the active tab expands to icon plus label.
