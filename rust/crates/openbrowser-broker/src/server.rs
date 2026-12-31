@@ -3,7 +3,7 @@ use crate::auth::{self, AuthManager};
 use crate::harnesses::HarnessRegistry;
 use crate::imports::HarnessImportManager;
 use crate::platform;
-use crate::projects::{ProjectManager, FOLDER_MISSING, MAX_SNAPSHOTS_PER_PROJECT};
+use crate::projects::{ProjectManager, FOLDER_MISSING};
 use crate::remote_transport::{open_remote_client, RemoteAuth, RemoteClient, RemoteRequestFailure};
 use crate::secrets::{default_secret_store, forget_connector_keys, SecretStore};
 use crate::skills::{pinned_digest, SkillInstaller};
@@ -5435,8 +5435,6 @@ const WORKS_WITHOUT_JOURNAL: &[&str] = &[
     "issues.list",
     "workflow_runs.list",
     "checks.list",
-    "notes.list",
-    "snapshots.list",
     "artifacts.list",
     "artifacts.inspect",
     "artifacts.read",
@@ -6998,7 +6996,7 @@ async fn dispatch_rpc(
             ))
         }
 
-        // --- Projects, Environment, Source Sheet, Worktrees, Git Writes, Checks, Ports, Editor, Notes, Snapshots ---
+        // --- Projects, Environment, Source Sheet, Worktrees, Git Writes, Checks, Editor ---
         "project.list" => {
             let (default_root, items) = {
                 let s = state.lock().await;
@@ -7496,181 +7494,6 @@ async fn dispatch_rpc(
                 Err(err) => s.projects.cache_failure("checks", err),
             })
         }
-        "notes.list" => {
-            let s = state.lock().await;
-            let notes = s
-                .projects
-                .list_notes(project_ref(&payload))
-                .map_err(map_err)?;
-            Ok(json!({"notes": notes}))
-        }
-        "notes.save" => {
-            let mut s = state.lock().await;
-            let rec = s
-                .projects
-                .save_note(
-                    payload
-                        .get("note_id")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    project_ref(&payload).map(str::to_string),
-                    payload["title"].as_str().unwrap_or("").to_string(),
-                    payload["body"].as_str().unwrap_or("").to_string(),
-                )
-                .map_err(map_err)?;
-            let _ = s.emit_event(
-                "notes.saved",
-                json!({
-                    "note_id": rec.note_id,
-                    "project_id": rec.project_id,
-                    "sha256": rec.sha256,
-                }),
-            );
-            Ok(json!({"note": rec}))
-        }
-        "notes.delete" => {
-            let mut s = state.lock().await;
-            let res = s
-                .projects
-                .delete_note(
-                    payload["note_id"].as_str().unwrap_or(""),
-                    project_ref(&payload),
-                    payload
-                        .get("approved")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                )
-                .map_err(map_err)?;
-            let _ = s.emit_event("notes.deleted", res.clone());
-            Ok(res)
-        }
-        "snapshots.create" => {
-            let mut s = state.lock().await;
-            let enabled = s.settings.preferences.snapshots_enabled;
-            let (snap, pruned) = s
-                .projects
-                .create_snapshot(
-                    project_ref(&payload),
-                    payload["label"].as_str().unwrap_or("Snapshot"),
-                    enabled,
-                )
-                .map_err(map_err)?;
-            let file_count = snap.files.len();
-            let snapshot_summary = json!({
-                "snapshot_id": snap.snapshot_id,
-                "project_id": snap.project_id,
-                "label": snap.label,
-                "file_count": file_count,
-                "digest_sha256": snap.digest_sha256,
-                "created_at_ms": snap.created_at_ms,
-            });
-            let event = json!({
-                "snapshot_id": snap.snapshot_id,
-                "project_id": snap.project_id,
-                "label": snap.label,
-                "file_count": file_count,
-                "digest_sha256": snap.digest_sha256,
-                "pruned_count": pruned.len(),
-            });
-            if !pruned.is_empty() {
-                let _ = s.emit_event(
-                    "snapshot.retention_pruned",
-                    json!({
-                        "project_id": snap.project_id,
-                        "pruned_snapshot_ids": pruned,
-                        "limit": MAX_SNAPSHOTS_PER_PROJECT,
-                    }),
-                );
-            }
-            let _ = s.emit_event("snapshot.created", event);
-            Ok(json!({
-                "snapshot": snapshot_summary,
-                "pruned_snapshot_ids": pruned,
-                "retention_limit": MAX_SNAPSHOTS_PER_PROJECT,
-            }))
-        }
-        "snapshots.list" => {
-            let s = state.lock().await;
-            let snapshots = s
-                .projects
-                .list_snapshots(project_ref(&payload))
-                .map_err(map_err)?;
-            Ok(json!({
-                "snapshots": snapshots,
-                "retention_limit": MAX_SNAPSHOTS_PER_PROJECT,
-            }))
-        }
-        "snapshots.delete" => {
-            let mut s = state.lock().await;
-            let res = s
-                .projects
-                .delete_snapshot(
-                    payload["snapshot_id"].as_str().unwrap_or(""),
-                    project_ref(&payload),
-                    payload
-                        .get("approved")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                )
-                .map_err(map_err)?;
-            let _ = s.emit_event("snapshot.deleted", res.clone());
-            Ok(res)
-        }
-        "snapshots.restore" => {
-            let mut s = state.lock().await;
-            let snapshot_id = payload["snapshot_id"].as_str().unwrap_or("");
-            let approved = payload
-                .get("approved")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let snapshots_enabled = s.settings.preferences.snapshots_enabled;
-            if !snapshots_enabled {
-                return Err(map_err(
-                    "snapshots_disabled: enable snapshots in Settings before restoring one".into(),
-                ));
-            }
-            if !approved {
-                return Err(map_err(
-                    "save_without_approval: restoring a snapshot requires write approval".into(),
-                ));
-            }
-            let requested_project = match project_ref(&payload) {
-                Some(raw) => Some(
-                    s.projects
-                        .resolve_project(Some(raw))
-                        .map_err(map_err)?
-                        .id
-                        .clone(),
-                ),
-                None => None,
-            };
-            if let Some(snap) = s.projects.snapshots.get(snapshot_id).cloned() {
-                if requested_project.as_deref() == Some(snap.project_id.as_str()) {
-                    s.emit_event(
-                        "snapshot.restore_requested",
-                        json!({
-                            "snapshot_id": snap.snapshot_id,
-                            "project_id": snap.project_id,
-                            "file_count": snap.files.len(),
-                            "digest_sha256": snap.digest_sha256,
-                        }),
-                    )
-                    .map_err(map_err)?;
-                }
-            }
-            let res = s
-                .projects
-                .restore_snapshot(
-                    snapshot_id,
-                    project_ref(&payload),
-                    approved,
-                    snapshots_enabled,
-                )
-                .map_err(map_err)?;
-            let _ = s.emit_event("snapshot.restored", res.clone());
-            Ok(res)
-        }
-
         // --- Artifacts (EX34), Plugins (EX35), Boards (EX36), Session Vault ---
         "artifacts.list" => {
             let s = state.lock().await;

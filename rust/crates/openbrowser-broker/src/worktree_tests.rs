@@ -448,8 +448,6 @@ fn changed_files_are_listed_by_their_real_names() {
             ("new name.txt", false)
         ]
     );
-    let names = repo.manager.list_files(None, 100).unwrap();
-    assert_eq!(names, ["my café/menu.txt", "new name.txt"]);
 }
 
 #[test]

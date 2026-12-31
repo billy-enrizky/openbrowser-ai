@@ -43,8 +43,6 @@ pub struct BrokerPreferences {
     #[serde(default = "default_max_workers")]
     pub max_parallel_workers: u32,
     #[serde(default)]
-    pub snapshots_enabled: bool,
-    #[serde(default)]
     pub remote_opt_in: bool,
     #[serde(default = "default_remote_permission_ceiling")]
     pub remote_permission_ceiling: String,
@@ -126,7 +124,6 @@ impl Default for BrokerPreferences {
             search_engine: default_search_engine(),
             open_links_behavior: default_open_links_behavior(),
             max_parallel_workers: default_max_workers(),
-            snapshots_enabled: false,
             remote_opt_in: false,
             remote_permission_ceiling: default_remote_permission_ceiling(),
             keybindings: BTreeMap::new(),
@@ -234,9 +231,6 @@ impl BrokerPreferences {
                 return Err("max_parallel_workers must be between 1 and 16".into());
             }
             self.max_parallel_workers = v as u32;
-        }
-        if let Some(v) = obj.get("snapshots_enabled").and_then(Value::as_bool) {
-            self.snapshots_enabled = v;
         }
         if let Some(v) = obj.get("remote_opt_in").and_then(Value::as_bool) {
             self.remote_opt_in = v;

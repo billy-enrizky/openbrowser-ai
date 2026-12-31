@@ -3655,31 +3655,22 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":12,"output_tokens":8}
 }
 
 #[tokio::test]
-async fn rust_broker_notes_snapshots_and_editor_contracts() {
+async fn rust_broker_editor_contracts() {
     let fake_home = TempDir::new().unwrap();
     let repo_a = TempDir::new().unwrap();
-    let repo_b = TempDir::new().unwrap();
-    for repo in [&repo_a, &repo_b] {
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.email", "runtime@openbrowser.test"],
+        &["config", "user.name", "OpenBrowser Runtime"],
+    ] {
         assert!(Command::new("git")
-            .args(["init", "-q", "-b", "main"])
-            .current_dir(repo.path())
-            .status()
-            .unwrap()
-            .success());
-        assert!(Command::new("git")
-            .args(["config", "user.email", "runtime@openbrowser.test"])
-            .current_dir(repo.path())
-            .status()
-            .unwrap()
-            .success());
-        assert!(Command::new("git")
-            .args(["config", "user.name", "OpenBrowser Runtime"])
-            .current_dir(repo.path())
+            .args(args)
+            .current_dir(repo_a.path())
             .status()
             .unwrap()
             .success());
     }
-    fs::write(repo_a.path().join("README.md"), "snapshot v1\n").unwrap();
+    fs::write(repo_a.path().join("README.md"), "first version\n").unwrap();
     assert!(Command::new("git")
         .args(["add", "README.md"])
         .current_dir(repo_a.path())
@@ -3720,188 +3711,6 @@ async fn rust_broker_notes_snapshots_and_editor_contracts() {
         .as_str()
         .unwrap()
         .to_string();
-    let added_b = rpc(
-        &mut ws,
-        "project.add_source.commit",
-        json!({
-            "source_kind": "local_folder",
-            "target": repo_b.path().to_string_lossy(),
-            "name": "workspace-b",
-            "confirmed": true
-        }),
-    )
-    .await;
-    assert_eq!(added_b["type"], "project.add_source.commit.ok", "{added_b}");
-    let project_b = added_b["payload"]["project"]["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-
-    // Notes: project scoping, explicit delete confirmation, and workspace binding.
-    let saved_note = rpc(
-        &mut ws,
-        "notes.save",
-        json!({"project_id": project_a, "title": "Runtime note", "body": "workspace a body"}),
-    )
-    .await;
-    assert_eq!(saved_note["type"], "notes.save.ok", "{saved_note}");
-    let note_id = saved_note["payload"]["note"]["note_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert_eq!(saved_note["payload"]["note"]["project_id"], project_a);
-    let filtered_a = rpc(&mut ws, "notes.list", json!({"project_id": project_a})).await;
-    assert_eq!(filtered_a["payload"]["notes"].as_array().unwrap().len(), 1);
-    let filtered_b = rpc(&mut ws, "notes.list", json!({"project_id": project_b})).await;
-    assert!(filtered_b["payload"]["notes"]
-        .as_array()
-        .unwrap()
-        .is_empty());
-    let cross_update = rpc(
-        &mut ws,
-        "notes.save",
-        json!({"note_id": note_id, "project_id": project_b, "title": "Moved", "body": "bad"}),
-    )
-    .await;
-    assert_eq!(cross_update["type"], "notes.save.error", "{cross_update}");
-    assert!(cross_update["error"]
-        .as_str()
-        .unwrap()
-        .contains("workspace_mismatch"));
-    let delete_unapproved = rpc(
-        &mut ws,
-        "notes.delete",
-        json!({"note_id": note_id, "project_id": project_a}),
-    )
-    .await;
-    assert_eq!(delete_unapproved["type"], "notes.delete.error");
-    assert!(delete_unapproved["error"]
-        .as_str()
-        .unwrap()
-        .contains("save_without_approval"));
-    let delete_cross = rpc(
-        &mut ws,
-        "notes.delete",
-        json!({"note_id": note_id, "project_id": project_b, "approved": true}),
-    )
-    .await;
-    assert_eq!(delete_cross["type"], "notes.delete.error");
-    assert!(delete_cross["error"]
-        .as_str()
-        .unwrap()
-        .contains("workspace_mismatch"));
-    let deleted_note = rpc(
-        &mut ws,
-        "notes.delete",
-        json!({"note_id": note_id, "project_id": project_a, "approved": true}),
-    )
-    .await;
-    assert_eq!(deleted_note["type"], "notes.delete.ok", "{deleted_note}");
-    assert_eq!(deleted_note["payload"]["deleted"], true);
-
-    // Snapshots: opt-in, explicit restore/delete, workspace binding.
-    let disabled_create = rpc(
-        &mut ws,
-        "snapshots.create",
-        json!({"project_id": project_a, "label": "Blocked"}),
-    )
-    .await;
-    assert_eq!(disabled_create["type"], "snapshots.create.error");
-    assert!(disabled_create["error"]
-        .as_str()
-        .unwrap()
-        .contains("snapshots_disabled"));
-    let enabled = rpc(
-        &mut ws,
-        "settings.patch",
-        json!({"snapshots_enabled": true}),
-    )
-    .await;
-    assert_eq!(enabled["type"], "settings.patch.ok", "{enabled}");
-    assert_eq!(enabled["payload"]["preferences"]["snapshots_enabled"], true);
-    let created = rpc(
-        &mut ws,
-        "snapshots.create",
-        json!({"project_id": project_a, "label": "Before edit"}),
-    )
-    .await;
-    assert_eq!(created["type"], "snapshots.create.ok", "{created}");
-    let snapshot_id = created["payload"]["snapshot"]["snapshot_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert_eq!(created["payload"]["snapshot"]["file_count"], 1);
-    assert_eq!(created["payload"]["retention_limit"], 20);
-    assert!(created["payload"]["pruned_snapshot_ids"]
-        .as_array()
-        .unwrap()
-        .is_empty());
-    let listed = rpc(&mut ws, "snapshots.list", json!({"project_id": project_a})).await;
-    assert_eq!(listed["payload"]["snapshots"].as_array().unwrap().len(), 1);
-    assert_eq!(listed["payload"]["retention_limit"], 20);
-
-    fs::write(repo_a.path().join("README.md"), "mutated after snapshot\n").unwrap();
-    let restore_unapproved = rpc(
-        &mut ws,
-        "snapshots.restore",
-        json!({"snapshot_id": snapshot_id, "project_id": project_a}),
-    )
-    .await;
-    assert_eq!(restore_unapproved["type"], "snapshots.restore.error");
-    let restore_cross = rpc(
-        &mut ws,
-        "snapshots.restore",
-        json!({"snapshot_id": snapshot_id, "project_id": project_b, "approved": true}),
-    )
-    .await;
-    assert_eq!(restore_cross["type"], "snapshots.restore.error");
-    assert!(restore_cross["error"]
-        .as_str()
-        .unwrap()
-        .contains("workspace_mismatch"));
-    let restored = rpc(
-        &mut ws,
-        "snapshots.restore",
-        json!({"snapshot_id": snapshot_id, "project_id": project_a, "approved": true}),
-    )
-    .await;
-    assert_eq!(restored["type"], "snapshots.restore.ok", "{restored}");
-    assert_eq!(restored["payload"]["restored_files"], 1);
-    assert_eq!(
-        fs::read_to_string(repo_a.path().join("README.md")).unwrap(),
-        "snapshot v1\n"
-    );
-    let delete_unapproved = rpc(
-        &mut ws,
-        "snapshots.delete",
-        json!({"snapshot_id": snapshot_id, "project_id": project_a}),
-    )
-    .await;
-    assert_eq!(delete_unapproved["type"], "snapshots.delete.error");
-    let delete_cross = rpc(
-        &mut ws,
-        "snapshots.delete",
-        json!({"snapshot_id": snapshot_id, "project_id": project_b, "approved": true}),
-    )
-    .await;
-    assert_eq!(delete_cross["type"], "snapshots.delete.error");
-    let deleted_snapshot = rpc(
-        &mut ws,
-        "snapshots.delete",
-        json!({"snapshot_id": snapshot_id, "project_id": project_a, "approved": true}),
-    )
-    .await;
-    assert_eq!(
-        deleted_snapshot["type"], "snapshots.delete.ok",
-        "{deleted_snapshot}"
-    );
-    assert_eq!(deleted_snapshot["payload"]["deleted"], true);
-    let after_delete = rpc(&mut ws, "snapshots.list", json!({"project_id": project_a})).await;
-    assert!(after_delete["payload"]["snapshots"]
-        .as_array()
-        .unwrap()
-        .is_empty());
-
     // Editor save: approval, base hash conflict, containment, secret refusal.
     let read = rpc(
         &mut ws,
@@ -4076,11 +3885,6 @@ async fn rust_broker_notes_snapshots_and_editor_contracts() {
         .filter_map(|event| event["event"].as_str())
         .collect();
     for expected in [
-        "notes.saved",
-        "notes.deleted",
-        "snapshot.created",
-        "snapshot.restored",
-        "snapshot.deleted",
         "editor.file_saved",
         "editor.file_created",
         "editor.file_deleted",
