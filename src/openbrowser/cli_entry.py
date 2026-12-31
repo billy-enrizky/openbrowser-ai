@@ -1015,6 +1015,102 @@ def _execute_code_fast_path(argv: list[str]) -> bool:
     raise SystemExit(1)
 
 
+_ATTACH_VALUE_OPTIONS = {
+    "--cdp-url": "cdp_url",
+    "--code": "code",
+    "--timeout": "timeout",
+    "--max-output": "max_output",
+}
+
+
+def _parse_attach_args(args: list[str]) -> dict | None:
+    """Parse a complete `attach` invocation, or return None for Click.
+
+    The fast path accepts only canonical value options in any order. Unknown
+    options, positional arguments, help, missing required options, duplicate
+    options, and invalid values return None so Click owns validation and its
+    exact error text.
+    """
+    values: dict[str, str] = {}
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "-c":
+            key = "code"
+            if index + 1 >= len(args):
+                return None
+            value = args[index + 1]
+            index += 2
+        elif arg.startswith("-c") and not arg.startswith("--"):
+            # Click's short option consumes the rest of the token, keeping a
+            # leading '=' as part of the value (`-c=x` means code `=x`).
+            key = "code"
+            value = arg[2:]
+            index += 1
+        elif arg.startswith("--"):
+            name, separator, inline_value = arg.partition("=")
+            key = _ATTACH_VALUE_OPTIONS.get(name)
+            if key is None:
+                return None
+            if separator:
+                value = inline_value
+                index += 1
+            else:
+                if index + 1 >= len(args):
+                    return None
+                value = args[index + 1]
+                index += 2
+        else:
+            return None
+        if key in values:
+            return None
+        values[key] = value
+    if "cdp_url" not in values or "code" not in values:
+        return None
+    try:
+        timeout = float(values.get("timeout", "110.0"))
+    except ValueError:
+        return None
+    max_output: int | None = None
+    if "max_output" in values:
+        try:
+            max_output = int(values["max_output"])
+        except ValueError:
+            return None
+        if max_output < 0:
+            return None
+    return {
+        "cdp_url": values["cdp_url"],
+        "code": values["code"],
+        "timeout": timeout,
+        "max_output": max_output,
+    }
+
+
+def _attach_fast_path(argv: list[str]) -> bool:
+    """Run `attach` against an external CDP browser without importing Click."""
+    args = argv[1:]
+    if not args or args[0] != "attach":
+        return False
+    parsed = _parse_attach_args(args[1:])
+    if parsed is None:
+        return False
+    _load_dotenv_if_present()
+    import asyncio
+
+    from openbrowser.code_use.attach import run_attach_code, write_result
+
+    result = asyncio.run(
+        run_attach_code(
+            parsed["cdp_url"],
+            parsed["code"],
+            deadline=parsed["timeout"],
+            max_output_chars=parsed["max_output"],
+        )
+    )
+    raise SystemExit(write_result(result))
+
+
 def _parse_http_scrape_args(args: list[str]) -> dict | None:
     """Parse the documented HTTP scrape flags, or return None to use Click.
 
@@ -1509,6 +1605,8 @@ def cli() -> None:
     if _warm_fast_path(sys.argv):
         return
     if _execute_code_fast_path(sys.argv):
+        return
+    if _attach_fast_path(sys.argv):
         return
     if _execute_scrape_fast_path(sys.argv[1:]):
         return
