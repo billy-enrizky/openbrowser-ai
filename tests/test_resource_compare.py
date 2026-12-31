@@ -105,11 +105,14 @@ def test_resource_group_falls_back_to_child_maxrss_without_service_roots():
     assert group["primary_cpu_ms_p50"] == 7.0
 
 
-def test_cpu_map_skips_children_that_exit_during_the_read():
+def test_cpu_map_skips_children_that_exit_during_the_read(monkeypatch):
     from types import SimpleNamespace
 
     import psutil
 
+    from benchmarks.scraping import resource_compare
+
+    monkeypatch.setattr(resource_compare, "_linux_schedstat_cpu_seconds", lambda _pid: None)
     sampler = ResourceSampler(interval=0.01)
 
     def gone():
