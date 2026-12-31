@@ -85,6 +85,19 @@ export interface DiagramGantt {
   tasks: DiagramGanttTask[];
 }
 
+export interface DiagramTimelinePeriod {
+  label: string;
+  section: string;
+  events: string[];
+  color: string;
+}
+
+export interface DiagramTimeline {
+  title: string;
+  sections: string[];
+  periods: DiagramTimelinePeriod[];
+}
+
 export interface DiagramSpec {
   kind: DiagramKind;
   title: string;
@@ -95,6 +108,7 @@ export interface DiagramSpec {
   pie?: DiagramPie;
   xyChart?: DiagramXYChart;
   gantt?: DiagramGantt;
+  timeline?: DiagramTimeline;
 }
 
 export const GANTT_METRICS = {
@@ -106,6 +120,18 @@ export const GANTT_METRICS = {
   sectionHeight: 22,
   axisHeight: 28,
   barHeight: 12,
+} as const;
+
+export const TIMELINE_METRICS = {
+  width: 760,
+  top: 44,
+  bottom: 16,
+  axisX: 116,
+  labelGap: 12,
+  eventIndent: 18,
+  eventLineHeight: 20,
+  periodGap: 10,
+  sectionHeight: 26,
 } as const;
 
 export const DIAGRAM_LIMITS = {
@@ -120,6 +146,9 @@ export const DIAGRAM_LIMITS = {
   ganttTasks: 60,
   ganttSections: 20,
   ganttSpanDays: 3660,
+  timelinePeriods: 30,
+  timelineSections: 12,
+  timelineEventsPerPeriod: 4,
   labelChars: 120,
   canvas: 3200,
 } as const;
@@ -1575,6 +1604,83 @@ function parseMermaidGantt(lines: string[]): DiagramSpec | null {
   });
 }
 
+function parseMermaidTimeline(lines: string[]): DiagramSpec | null {
+  let title = "";
+  let currentSection = "";
+  const sectionOrder: string[] = [];
+  const drafts: Array<{ label: string; section: string; events: string[] }> = [];
+
+  for (const raw of lines.slice(1)) {
+    const line = raw.trim().replace(/;+\s*$/, "");
+    if (!line || line.startsWith("%%")) continue;
+    if (/^title\b/i.test(line) && !line.includes(":")) {
+      const value = unquoteXYLabel(line.replace(/^title\b/i, "").trim());
+      if (value) title = cleanLabel(value);
+      continue;
+    }
+    if (/^section\b/i.test(line)) {
+      const name = cleanLabel(line.replace(/^section\b/i, "").trim(), `Section ${sectionOrder.length + 1}`);
+      currentSection = name;
+      if (!sectionOrder.includes(name)) {
+        if (sectionOrder.length >= DIAGRAM_LIMITS.timelineSections) return null;
+        sectionOrder.push(name);
+      }
+      continue;
+    }
+    const colon = line.indexOf(":");
+    if (colon < 0) return null;
+    const label = cleanLabel(unquoteXYLabel(line.slice(0, colon)), "");
+    if (!label) return null;
+    const events = line
+      .slice(colon + 1)
+      .split(":")
+      .map((part) => cleanLabel(part, ""))
+      .filter(Boolean);
+    if (!events.length) return null;
+    if (events.length > DIAGRAM_LIMITS.timelineEventsPerPeriod) return null;
+    if (drafts.length >= DIAGRAM_LIMITS.timelinePeriods) return null;
+    drafts.push({ label, section: currentSection, events });
+  }
+  if (!drafts.length) return null;
+
+  let sections: string[] = [];
+  if (sectionOrder.length > 0) {
+    for (const draft of drafts) if (!draft.section) draft.section = "Other";
+    if (drafts.some((draft) => draft.section === "Other") && !sectionOrder.includes("Other")) {
+      if (sectionOrder.length >= DIAGRAM_LIMITS.timelineSections) return null;
+      sectionOrder.push("Other");
+    }
+    sections = sectionOrder.filter((name) => drafts.some((draft) => draft.section === name));
+  }
+
+  const periods: DiagramTimelinePeriod[] = drafts.map((draft, index) => ({
+    label: draft.label,
+    section: draft.section,
+    events: draft.events,
+    color: DIAGRAM_PALETTE[index % DIAGRAM_PALETTE.length],
+  }));
+
+  const height =
+    TIMELINE_METRICS.top +
+    sections.length * TIMELINE_METRICS.sectionHeight +
+    periods.reduce(
+      (sum, period) =>
+        sum + Math.max(1, period.events.length) * TIMELINE_METRICS.eventLineHeight + TIMELINE_METRICS.periodGap,
+      0,
+    ) +
+    TIMELINE_METRICS.bottom;
+
+  return fitCanvas({
+    kind: "mermaid",
+    title: "Mermaid timeline",
+    width: TIMELINE_METRICS.width,
+    height,
+    nodes: [],
+    edges: [],
+    timeline: { title, sections, periods },
+  });
+}
+
 function parseMermaid(source: string): DiagramSpec | null {
   const lines = source
     .split(/\r?\n/)
@@ -1589,6 +1695,7 @@ function parseMermaid(source: string): DiagramSpec | null {
   if (/^pie\b/i.test(lines[0])) return parseMermaidPie(lines);
   if (/^xychart\b/i.test(lines[0])) return parseMermaidXYChart(lines);
   if (/^gantt\b/i.test(lines[0])) return parseMermaidGantt(lines);
+  if (/^timeline\b/i.test(lines[0])) return parseMermaidTimeline(lines);
   return null;
 }
 

@@ -528,6 +528,38 @@ describe("RichText rendering", () => {
     expect(svg?.querySelectorAll(".rich-diagram-gantt-tick").length).toBeGreaterThanOrEqual(2);
   });
 
+  it("renders a mermaid timeline with sections, periods, and events as a local SVG", async () => {
+    await render(
+      [
+        "```mermaid",
+        "timeline",
+        '  title "Release history"',
+        "  section 2025",
+        "    Q1 : Kickoff : Draft plan",
+        "    Q2 : Beta",
+        "  section 2026",
+        "    Q1 : Launch",
+        "```",
+      ].join("\n"),
+    );
+    const figure = container.querySelector<HTMLElement>("[data-testid=rich-diagram]");
+    expect(figure).not.toBeNull();
+    expect(figure?.getAttribute("data-diagram-kind")).toBe("mermaid");
+    expect(figure?.getAttribute("data-diagram-timeline-periods")).toBe("3");
+    expect(figure?.getAttribute("data-diagram-timeline-events")).toBe("4");
+    expect(figure?.getAttribute("data-diagram-timeline-sections")).toBe("2");
+    expect(figure?.textContent).toContain("3 periods · 4 events · 2 sections");
+    const svg = figure?.querySelector("svg[role=img]");
+    expect(svg?.querySelector("title")?.textContent).toContain("Mermaid timeline");
+    expect(svg?.textContent).toContain("Release history");
+    expect(svg?.textContent).toContain("Kickoff");
+    expect(svg?.textContent).toContain("Launch");
+    expect(svg?.querySelectorAll(".rich-diagram-timeline-row")).toHaveLength(3);
+    expect(svg?.querySelectorAll(".rich-diagram-timeline-marker")).toHaveLength(3);
+    expect(svg?.querySelectorAll(".rich-diagram-timeline-event")).toHaveLength(4);
+    expect(svg?.querySelectorAll(".rich-diagram-timeline-section")).toHaveLength(2);
+  });
+
   it("renders drawio and excalidraw fences through the same safe diagram path", async () => {
     const drawio = `<mxGraphModel><root><mxCell id="a" value="Start" vertex="1" parent="1"><mxGeometry x="10" y="10" width="120" height="50" as="geometry"/></mxCell></root></mxGraphModel>`;
     await render(["```drawio", drawio, "```"].join("\n"));
