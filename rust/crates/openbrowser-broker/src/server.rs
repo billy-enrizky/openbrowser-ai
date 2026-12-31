@@ -133,8 +133,6 @@ struct RemotePeerConnection {
 
 type SharedState = Arc<Mutex<BrokerState>>;
 const MAX_LISTED_TOOLS_BYTES: usize = 512 * 1024;
-/// Leaves room for the response envelope and for replaced secrets.
-const AGENT_SESSIONS_PAYLOAD_BYTES: usize = MAX_MESSAGE_BYTES - 65_536;
 /// How much output of one command is sent while it runs.
 const MAX_LIVE_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 
@@ -1898,49 +1896,6 @@ fn list_runs(
     json!({"runs": page, "next_offset": next, "has_more": next < found.len()})
 }
 
-/// Keeps the sessions of one page while the whole reply fits in one Chrome message. When some
-/// sessions do not fit, the page ends at the last one that does and `has_more` asks for the rest.
-fn trim_agent_sessions_reply(
-    reply: &mut Value,
-    offset: usize,
-    store_has_more: bool,
-    store_next_offset: usize,
-) {
-    let sessions = reply["imported_sessions"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    let requested = sessions.len();
-    let mut has_more = store_has_more;
-    let mut next_offset = store_next_offset;
-    if json_bytes(reply) > AGENT_SESSIONS_PAYLOAD_BYTES && requested > 0 {
-        reply["imported_sessions"] = json!([]);
-        let base = json_bytes(reply);
-        let room = AGENT_SESSIONS_PAYLOAD_BYTES.saturating_sub(base);
-        let mut used = 0usize;
-        let mut kept: Vec<Value> = Vec::new();
-        for session in &sessions {
-            let add = json_bytes(session) + usize::from(!kept.is_empty());
-            if used + add > room {
-                break;
-            }
-            used += add;
-            kept.push(session.clone());
-        }
-        if kept.len() < requested {
-            has_more = true;
-            next_offset = offset + kept.len();
-        }
-        reply["imported_sessions"] = json!(kept);
-    }
-    reply["has_more"] = json!(has_more);
-    reply["next_offset"] = json!(next_offset);
-    if let Some(vault) = reply.get_mut("vault").and_then(Value::as_object_mut) {
-        vault.insert("has_more".into(), json!(has_more));
-        vault.insert("next_offset".into(), json!(next_offset));
-    }
-}
-
 /// Marks runs that were active when the broker stopped, and frees their threads.
 fn fail_interrupted_runs(
     domain: &mut ParityDomainStore,
@@ -2005,12 +1960,6 @@ async fn run_after_stop(state: &Arc<Mutex<BrokerState>>, run_id: &str) -> Option
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     None
-}
-
-fn thread_has_active_run(runs: &BTreeMap<String, Value>, thread_id: &str) -> bool {
-    runs.values().any(|run| {
-        run.get("thread_id").and_then(Value::as_str) == Some(thread_id) && run_record_active(run)
-    })
 }
 
 fn thread_has_active_side_run(runs: &BTreeMap<String, Value>, thread_id: &str) -> bool {
@@ -5434,10 +5383,8 @@ const WORKS_WITHOUT_JOURNAL: &[&str] = &[
     "issues.list",
     "workflow_runs.list",
     "checks.list",
-    "agent_sessions.list",
     "agent_sessions.open",
     "agent_sessions.get",
-    "agent_sessions.retention.get",
     "settings.get",
     "mcp.inspect",
     "mcp.diff",
@@ -7487,45 +7434,6 @@ async fn dispatch_rpc(
             })
         }
         // --- Saved conversations ---
-        "agent_sessions.list" => {
-            let s = state.lock().await;
-            let query = payload.get("query").and_then(Value::as_str).unwrap_or("");
-            let source = payload.get("source").and_then(Value::as_str);
-            let limit = payload
-                .get("limit")
-                .and_then(Value::as_u64)
-                .unwrap_or(100)
-                .clamp(1, 500) as usize;
-            let offset = payload.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
-            let mut vault = s.imports.list_sessions(query, source, limit, offset);
-            let store_has_more = vault["has_more"].as_bool().unwrap_or(false);
-            let store_next_offset = vault["next_offset"].as_u64().unwrap_or(0) as usize;
-            let sessions = vault
-                .as_object_mut()
-                .and_then(|fields| fields.remove("sessions"))
-                .unwrap_or_else(|| json!([]));
-            let mut runs = list_runs(&s.domain.runs, None, 0, 200)["runs"].take();
-            for run in runs.as_array_mut().into_iter().flatten() {
-                if let Some(fields) = run.as_object_mut() {
-                    fields.remove("tools");
-                    fields.remove("assistant_text");
-                    fields.remove("raw_output");
-                }
-            }
-            let mut reply = json!({
-                "threads": s.threads.list("", 500, 0)["threads"],
-                "imported_sessions": sessions,
-                "runs": runs,
-                "vault": vault,
-                "retention": s.imports.vault_retention(),
-                "tombstone_count": s.imports.state.session_tombstones.len(),
-                "source_files_changed": false,
-                "has_more": store_has_more,
-                "next_offset": store_next_offset,
-            });
-            trim_agent_sessions_reply(&mut reply, offset, store_has_more, store_next_offset);
-            Ok(reply)
-        }
         "agent_sessions.open" | "agent_sessions.get" => {
             let source = payload.get("source").and_then(Value::as_str).unwrap_or("");
             let session_id = payload
@@ -7563,148 +7471,22 @@ async fn dispatch_rpc(
                 .get("approved")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let kind = payload
-                .get("kind")
-                .and_then(Value::as_str)
-                .unwrap_or("session");
-            match kind {
-                "session" => {
-                    let source = payload
-                        .get("source")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let session_id = payload
-                        .get("session_id")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    if active_run_references_session(&s.domain.runs, &session_id) {
-                        return Err((
-                            "session_has_active_run".into(),
-                            "stop the active run before removing this session from the vault"
-                                .into(),
-                        ));
-                    }
-                    let receipt = s
-                        .imports
-                        .delete_session(&source, &session_id, approved)
-                        .map_err(map_err)?;
-                    let _ = s.emit_event("agent_session.removed", receipt.clone());
-                    Ok(receipt)
-                }
-                "run" => {
-                    let run_id = payload
-                        .get("run_id")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let Some(existing) = s.domain.runs.get(&run_id).cloned() else {
-                        return Err(("unknown_run".into(), "unknown run_id".into()));
-                    };
-                    if run_record_active(&existing) {
-                        return Err((
-                            "run_active".into(),
-                            "stop the active run before removing it from the vault".into(),
-                        ));
-                    }
-                    if !approved {
-                        return Err((
-                            "run_delete_requires_approval".into(),
-                            "run removal requires explicit approval".into(),
-                        ));
-                    }
-                    s.domain.runs.remove(&run_id);
-                    s.domain.save_run(&run_id).map_err(map_err)?;
-                    let receipt = json!({
-                        "receipt_id": new_id(),
-                        "issuer": "openbrowser-broker",
-                        "action": "agent_run.removed",
-                        "run_id": run_id,
-                        "removed_at_ms": now_ms(),
-                        "source_files_changed": false,
-                        "run": existing,
-                    });
-                    let _ = s.emit_event("agent_run.removed", receipt.clone());
-                    Ok(receipt)
-                }
-                "thread" => Err((
-                    "thread_delete_refused".into(),
-                    "threads are archived instead of deleted from the vault".into(),
-                )),
-                _ => Err((
-                    "invalid_request".into(),
-                    "kind must be session, run, or thread".into(),
-                )),
+            let text = |field: &str| payload[field].as_str().unwrap_or("");
+            if payload["kind"].as_str().unwrap_or("session") != "session" {
+                return Err(("invalid_request".into(), "kind must be session".into()));
             }
-        }
-        "agent_sessions.retention.get" => {
-            let s = state.lock().await;
-            Ok(json!({
-                "retention": s.imports.vault_retention(),
-                "tombstone_count": s.imports.state.session_tombstones.len(),
-            }))
-        }
-        "agent_sessions.retention.set" => {
-            let mut s = state.lock().await;
-            let max_age_days = payload
-                .get("max_age_days")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let max_count = payload
-                .get("max_count")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            if max_age_days > u64::from(u32::MAX) || max_count > u64::from(u32::MAX) {
+            let (source, session_id) = (text("source"), text("session_id"));
+            if active_run_references_session(&s.domain.runs, session_id) {
                 return Err((
-                    "invalid_request".into(),
-                    "retention limits are out of range".into(),
+                    "session_has_active_run".into(),
+                    "stop the active run before removing this session".into(),
                 ));
             }
-            let retention = s
-                .imports
-                .set_vault_retention(max_age_days as u32, max_count as u32)
-                .map_err(map_err)?;
-            let _ = s.emit_event("agent_sessions.retention.updated", retention.clone());
-            Ok(json!({"retention": retention}))
-        }
-        "agent_sessions.prune" => {
-            let mut s = state.lock().await;
-            let approved = payload
-                .get("approved")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let protected: BTreeSet<(String, String)> = s
-                .imports
-                .state
-                .sessions
-                .iter()
-                .filter_map(|record| {
-                    let source = record
-                        .get("source")
-                        .and_then(Value::as_str)
-                        .or_else(|| record.get("harness_id").and_then(Value::as_str))
-                        .unwrap_or("")
-                        .to_string();
-                    let session_id = record
-                        .get("session_id")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let linked_active = record
-                        .get("thread_id")
-                        .and_then(Value::as_str)
-                        .map(|thread_id| thread_has_active_run(&s.domain.runs, thread_id))
-                        .unwrap_or(false);
-                    (linked_active || active_run_references_session(&s.domain.runs, &session_id))
-                        .then_some((source, session_id))
-                })
-                .collect();
             let receipt = s
                 .imports
-                .prune_sessions(approved, &protected)
+                .delete_session(source, session_id, approved)
                 .map_err(map_err)?;
-            let _ = s.emit_event("agent_session.pruned", receipt.clone());
+            let _ = s.emit_event("agent_session.removed", receipt.clone());
             Ok(receipt)
         }
 
@@ -8768,36 +8550,6 @@ async fn dispatch_rpc(
 #[cfg(test)]
 mod reply_tests {
     use super::*;
-
-    #[test]
-    fn a_full_session_vault_cut_sends_whole_sessions_and_a_next_offset() {
-        let sessions: Vec<Value> = (0..500)
-            .map(|number| {
-                json!({
-                    "source": "codex",
-                    "session_id": format!("s-{number}"),
-                    "first_prompt": "x".repeat(3000),
-                })
-            })
-            .collect();
-        let mut reply = json!({
-            "imported_sessions": sessions,
-            "vault": {"total": 500, "has_more": false, "next_offset": 500},
-            "has_more": false,
-            "next_offset": 500,
-        });
-        trim_agent_sessions_reply(&mut reply, 100, false, 600);
-        let kept = reply["imported_sessions"].as_array().unwrap();
-        assert!(!kept.is_empty() && kept.len() < 500, "{}", kept.len());
-        assert!(kept
-            .iter()
-            .all(|session| { session["first_prompt"].as_str().unwrap().len() == 3000 }));
-        assert_eq!(reply["has_more"], true);
-        assert_eq!(reply["next_offset"], json!(100 + kept.len()));
-        assert_eq!(reply["vault"]["has_more"], true);
-        assert_eq!(reply["vault"]["next_offset"], json!(100 + kept.len()));
-        assert!(json_bytes(&reply) <= AGENT_SESSIONS_PAYLOAD_BYTES);
-    }
 
     #[test]
     fn a_reply_too_large_for_chrome_becomes_a_reason() {

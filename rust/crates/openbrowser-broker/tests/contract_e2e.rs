@@ -107,6 +107,10 @@ async fn removed_methods_answer_like_unknown_ones() {
         "plugins.remove",
         "boards.get",
         "boards.layout.set",
+        "agent_sessions.list",
+        "agent_sessions.retention.get",
+        "agent_sessions.retention.set",
+        "agent_sessions.prune",
     ] {
         let reply = rpc(&mut ws, method, json!({})).await;
         assert_eq!(reply["type"], format!("{method}.error"), "{reply}");
@@ -998,7 +1002,7 @@ async fn import_replies_have_the_fields_the_imports_page_reads() {
 }
 
 #[tokio::test]
-async fn session_vault_list_fits_chrome_with_many_sessions() {
+async fn session_list_fits_chrome_with_many_sessions() {
     let home = TempDir::new().unwrap();
     for number in 0..500 {
         let question = format!("{number:03} {}", "q".repeat(296));
@@ -1009,23 +1013,13 @@ async fn session_vault_list_fits_chrome_with_many_sessions() {
     let ran = rpc(&mut ws, "imports.run", json!({"harnesses": ["codex"]})).await;
     assert_eq!(ran["payload"]["newly_imported"], 500, "{ran}");
 
-    let listed = rpc(&mut ws, "agent_sessions.list", json!({"limit": 500})).await;
-    assert_eq!(listed["type"], "agent_sessions.list.ok", "{listed}");
+    let listed = rpc(&mut ws, "imports.sessions", json!({"limit": 500})).await;
+    assert_eq!(listed["type"], "imports.sessions.ok", "{listed}");
     let bytes = serde_json::to_vec(&listed).unwrap().len();
-    assert!(bytes < 1_048_576, "vault reply is {bytes} bytes");
+    assert!(bytes < 1_048_576, "the reply is {bytes} bytes");
     let payload = &listed["payload"];
-    let sessions = payload["imported_sessions"].as_array().unwrap();
-    assert!(!sessions.is_empty(), "{payload}");
-    assert!(
-        payload["vault"].get("sessions").is_none(),
-        "sessions were sent twice"
-    );
-    if sessions.len() < 500 {
-        assert_eq!(payload["has_more"], true, "{payload}");
-        assert_eq!(payload["next_offset"], json!(sessions.len()), "{payload}");
-    } else {
-        assert_eq!(payload["has_more"], false, "{payload}");
-    }
+    assert_eq!(payload["sessions"].as_array().unwrap().len(), 500);
+    assert_eq!(payload["has_more"], false);
 }
 
 #[tokio::test]

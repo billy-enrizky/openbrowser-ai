@@ -3761,7 +3761,7 @@ async fn rust_broker_editor_contracts() {
 }
 
 #[tokio::test]
-async fn rust_broker_session_vault_retention() {
+async fn rust_broker_saved_session_removal() {
     let fake_home = TempDir::new().unwrap();
 
     // Fake Codex harness that announces a known session id and waits on a gate.
@@ -3838,14 +3838,13 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
     let pair = rpc(&mut ws, "pair", json!({"secret": broker.secret})).await;
     assert_eq!(pair["type"], "pair.ok");
 
-    // --- EX40 Session Vault ---
     let imp = rpc(&mut ws, "imports.run", json!({"harnesses": ["codex"]})).await;
     assert_eq!(imp["type"], "imports.run.ok", "{imp}");
     assert_eq!(imp["payload"]["newly_imported"], 3);
 
-    let list = rpc(&mut ws, "agent_sessions.list", json!({"limit": 10})).await;
-    assert_eq!(list["type"], "agent_sessions.list.ok", "{list}");
-    let sessions = list["payload"]["imported_sessions"].as_array().unwrap();
+    let list = rpc(&mut ws, "imports.sessions", json!({"limit": 10})).await;
+    assert_eq!(list["type"], "imports.sessions.ok", "{list}");
+    let sessions = list["payload"]["sessions"].as_array().unwrap();
     assert_eq!(sessions.len(), 3);
     let listed = sessions
         .iter()
@@ -3912,21 +3911,17 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
         "{unapproved}"
     );
 
-    // Threads are archived instead of deleted.
-    let thread_delete = rpc(
-        &mut ws,
-        "agent_sessions.delete",
-        json!({"kind": "thread", "thread_id": "any-thread", "approved": true}),
-    )
-    .await;
-    assert_eq!(
-        thread_delete["type"], "agent_sessions.delete.error",
-        "{thread_delete}"
-    );
-    assert_eq!(
-        thread_delete["code"], "thread_delete_refused",
-        "{thread_delete}"
-    );
+    // Only a session can be removed.
+    for kind in ["thread", "run"] {
+        let refused = rpc(
+            &mut ws,
+            "agent_sessions.delete",
+            json!({"kind": kind, "source": "codex", "session_id": "vault-session", "approved": true}),
+        )
+        .await;
+        assert_eq!(refused["type"], "agent_sessions.delete.error", "{refused}");
+        assert_eq!(refused["code"], "invalid_request", "{refused}");
+    }
 
     // Start a gated run whose harness session id matches the imported vault-session.
     let caps = rpc(&mut ws, "capabilities.get", json!({})).await;
@@ -3988,7 +3983,7 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
         "active run must carry the harness session id before vault refusal"
     );
 
-    // Active-run refusal for the linked session, the run record, and a settled run record later.
+    // A session cannot be removed while a run uses it.
     let active_session = rpc(
         &mut ws,
         "agent_sessions.delete",
@@ -4002,77 +3997,6 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
     assert_eq!(
         active_session["code"], "session_has_active_run",
         "{active_session}"
-    );
-
-    let active_run = rpc(
-        &mut ws,
-        "agent_sessions.delete",
-        json!({"kind": "run", "run_id": run_id, "approved": true}),
-    )
-    .await;
-    assert_eq!(
-        active_run["type"], "agent_sessions.delete.error",
-        "{active_run}"
-    );
-    assert_eq!(active_run["code"], "run_active", "{active_run}");
-
-    // Retention pruning skips a session linked to an active run and reports it.
-    let active_retention = rpc(
-        &mut ws,
-        "agent_sessions.retention.set",
-        json!({"max_age_days": 0, "max_count": 1}),
-    )
-    .await;
-    assert_eq!(
-        active_retention["type"], "agent_sessions.retention.set.ok",
-        "{active_retention}"
-    );
-    let active_prune = rpc(&mut ws, "agent_sessions.prune", json!({"approved": true})).await;
-    assert_eq!(
-        active_prune["type"], "agent_sessions.prune.ok",
-        "{active_prune}"
-    );
-    assert_eq!(
-        active_prune["payload"]["removed_count"], 1,
-        "{active_prune}"
-    );
-    assert_eq!(
-        active_prune["payload"]["skipped_active_count"], 1,
-        "{active_prune}"
-    );
-    assert_eq!(active_prune["payload"]["remaining"], 2, "{active_prune}");
-    let skipped_active = active_prune["payload"]["skipped_active"]
-        .as_array()
-        .unwrap();
-    assert_eq!(skipped_active.len(), 1);
-    assert_eq!(skipped_active[0]["session_id"], "vault-session");
-    assert!(!active_prune.to_string().contains("source_path"));
-    assert!(!active_prune.to_string().contains("/Users/private"));
-    let after_active_prune = rpc(&mut ws, "agent_sessions.list", json!({"limit": 10})).await;
-    let ids_after_active_prune: Vec<&str> = after_active_prune["payload"]["imported_sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|session| session["session_id"].as_str().unwrap())
-        .collect();
-    assert_eq!(ids_after_active_prune, vec!["vault-third", "vault-session"]);
-    assert_eq!(
-        fs::read_to_string(&session_one_path).unwrap(),
-        session_one_body
-    );
-    assert_eq!(
-        fs::read_to_string(&session_two_path).unwrap(),
-        session_two_body
-    );
-    let reset_retention = rpc(
-        &mut ws,
-        "agent_sessions.retention.set",
-        json!({"max_age_days": 0, "max_count": 0}),
-    )
-    .await;
-    assert_eq!(
-        reset_retention["type"], "agent_sessions.retention.set.ok",
-        "{reset_retention}"
     );
 
     // Release the run and confirm it completes.
@@ -4100,14 +4024,14 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
     let reimport = rpc(&mut ws, "imports.run", json!({"harnesses": ["codex"]})).await;
     assert_eq!(reimport["type"], "imports.run.ok", "{reimport}");
     assert_eq!(reimport["payload"]["newly_imported"], 0);
-    let list_after = rpc(&mut ws, "agent_sessions.list", json!({"limit": 10})).await;
-    let ids_after: Vec<&str> = list_after["payload"]["imported_sessions"]
+    let list_after = rpc(&mut ws, "imports.sessions", json!({"limit": 10})).await;
+    let ids_after: Vec<&str> = list_after["payload"]["sessions"]
         .as_array()
         .unwrap()
         .iter()
         .map(|session| session["session_id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids_after, vec!["vault-third"]);
+    assert_eq!(ids_after, vec!["vault-third", "vault-second"]);
     assert_eq!(
         fs::read_to_string(&session_one_path).unwrap(),
         session_one_body
@@ -4120,131 +4044,6 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
         fs::read_to_string(&session_three_path).unwrap(),
         session_three_body
     );
-
-    // Completed run records can be removed with approval.
-    let run_removed = rpc(
-        &mut ws,
-        "agent_sessions.delete",
-        json!({"kind": "run", "run_id": run_id, "approved": true}),
-    )
-    .await;
-    assert_eq!(
-        run_removed["type"], "agent_sessions.delete.ok",
-        "{run_removed}"
-    );
-    let runs_after = rpc(&mut ws, "run.list", json!({})).await;
-    assert!(
-        runs_after["payload"]["runs"].as_array().unwrap().is_empty(),
-        "{runs_after}"
-    );
-
-    // Deterministic count retention keeps the newest session and removes the older one.
-    let session_count_path = sessions_dir.join("rollout-count-old.jsonl");
-    let session_count_body = format!(
-        "{}\n{}\n",
-        json!({"type":"session_meta","payload":{"id":"vault-count-old","cwd":"/Users/private/count-project"}}),
-        json!({"type":"response_item","payload":{"role":"user","content":"older count prompt"}}),
-    );
-    fs::write(&session_count_path, &session_count_body).unwrap();
-    touch(&session_count_path, "202612240800");
-    let imported_count = rpc(&mut ws, "imports.run", json!({"harnesses": ["codex"]})).await;
-    assert_eq!(imported_count["type"], "imports.run.ok", "{imported_count}");
-    assert_eq!(imported_count["payload"]["newly_imported"], 1);
-    let set_count = rpc(
-        &mut ws,
-        "agent_sessions.retention.set",
-        json!({"max_age_days": 0, "max_count": 1}),
-    )
-    .await;
-    assert_eq!(
-        set_count["type"], "agent_sessions.retention.set.ok",
-        "{set_count}"
-    );
-    assert_eq!(set_count["payload"]["retention"]["max_count"], 1);
-    let prune_unapproved = rpc(&mut ws, "agent_sessions.prune", json!({"approved": false})).await;
-    assert_eq!(
-        prune_unapproved["type"], "agent_sessions.prune.error",
-        "{prune_unapproved}"
-    );
-    assert!(
-        prune_unapproved["error"]
-            .as_str()
-            .unwrap()
-            .contains("session_prune_requires_approval"),
-        "{prune_unapproved}"
-    );
-    let pruned_count = rpc(&mut ws, "agent_sessions.prune", json!({"approved": true})).await;
-    assert_eq!(
-        pruned_count["type"], "agent_sessions.prune.ok",
-        "{pruned_count}"
-    );
-    assert_eq!(pruned_count["payload"]["removed_count"], 1);
-    assert_eq!(pruned_count["payload"]["remaining"], 1);
-    assert_eq!(pruned_count["payload"]["source_files_changed"], false);
-    let remaining = rpc(&mut ws, "agent_sessions.list", json!({"limit": 10})).await;
-    let remaining_ids: Vec<&str> = remaining["payload"]["imported_sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|session| session["session_id"].as_str().unwrap())
-        .collect();
-    assert_eq!(remaining_ids, vec!["vault-third"]);
-    assert_eq!(
-        fs::read_to_string(&session_count_path).unwrap(),
-        session_count_body
-    );
-    assert_eq!(
-        fs::read_to_string(&session_three_path).unwrap(),
-        session_three_body
-    );
-
-    // Age retention removes only sessions older than the limit and reports exact counts.
-    let session_four_path = sessions_dir.join("rollout-four.jsonl");
-    fs::write(
-        &session_four_path,
-        format!(
-            "{}\n{}\n",
-            json!({"type":"session_meta","payload":{"id":"vault-fourth","cwd":"/Users/private/old-project"}}),
-            json!({"type":"response_item","payload":{"role":"user","content":"old prompt"}}),
-        ),
-    )
-    .unwrap();
-    touch(&session_four_path, "202001010000");
-    let imported_four = rpc(&mut ws, "imports.run", json!({"harnesses": ["codex"]})).await;
-    assert_eq!(imported_four["type"], "imports.run.ok", "{imported_four}");
-    assert_eq!(imported_four["payload"]["newly_imported"], 1);
-    let set_age = rpc(
-        &mut ws,
-        "agent_sessions.retention.set",
-        json!({"max_age_days": 30, "max_count": 0}),
-    )
-    .await;
-    assert_eq!(
-        set_age["type"], "agent_sessions.retention.set.ok",
-        "{set_age}"
-    );
-    let pruned_age = rpc(&mut ws, "agent_sessions.prune", json!({"approved": true})).await;
-    assert_eq!(
-        pruned_age["type"], "agent_sessions.prune.ok",
-        "{pruned_age}"
-    );
-    assert_eq!(pruned_age["payload"]["removed_count"], 1);
-    assert_eq!(pruned_age["payload"]["remaining"], 1);
-    let remaining_final = rpc(&mut ws, "agent_sessions.list", json!({"limit": 10})).await;
-    let remaining_final_ids: Vec<&str> = remaining_final["payload"]["imported_sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|session| session["session_id"].as_str().unwrap())
-        .collect();
-    assert_eq!(remaining_final_ids, vec!["vault-third"]);
-    // Source transcript files remain byte-for-byte unchanged.
-    assert!(fs::read_to_string(&session_three_path)
-        .unwrap()
-        .contains("vault-third"));
-    assert!(fs::read_to_string(&session_four_path)
-        .unwrap()
-        .contains("vault-fourth"));
 }
 
 #[tokio::test]

@@ -323,7 +323,7 @@ impl ThreadAndQueueStore {
         Ok(reply)
     }
 
-    /// EX40: Thread detail for the Session Vault with recent messages and exact counts.
+    /// EX40: Thread detail with recent messages and exact counts.
     pub fn detail(&self, thread_id: &str, limit: usize) -> Result<Value, String> {
         let mut reply = self.page(thread_id, limit, None, None)?;
         reply["messages_truncated"] = reply["has_more"].clone();
