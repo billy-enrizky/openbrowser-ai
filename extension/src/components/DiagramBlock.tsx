@@ -2,8 +2,11 @@ import { useId, useMemo } from "react";
 import {
   DIAGRAM_LIMITS,
   DIAGRAM_PALETTE,
+  GANTT_METRICS,
   parseDiagram,
   type DiagramEdge,
+  type DiagramGantt,
+  type DiagramGanttTask,
   type DiagramKind,
   type DiagramNode,
   type DiagramPie,
@@ -527,6 +530,171 @@ function DiagramXYChartView({ chart, width, height }: { chart: DiagramXYChart; w
   );
 }
 
+const GANTT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function shortGanttLabel(value: string): string {
+  return value.length > 28 ? `${value.slice(0, 27)}…` : value;
+}
+
+function formatGanttDay(day: number, span: number): string {
+  const date = new Date(day * 86400000);
+  const month = GANTT_MONTHS[date.getUTCMonth()] ?? "Jan";
+  if (span > 400) return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}`;
+  return `${month} ${date.getUTCDate()}`;
+}
+
+function ganttTickStep(span: number): number {
+  const target = span / 5;
+  const steps = [1, 2, 3, 5, 7, 14, 30, 60, 90, 180, 365, 730, 1825];
+  for (const step of steps) if (step >= target) return step;
+  return 3650;
+}
+
+function DiagramGanttView({ chart, width, height }: { chart: DiagramGantt; width: number; height: number }) {
+  const { labelWidth, padRight, top, rowHeight, sectionHeight, axisHeight, barHeight } = GANTT_METRICS;
+  const plotLeft = labelWidth;
+  const plotRight = Math.max(plotLeft + 40, width - padRight);
+  const plotWidth = plotRight - plotLeft;
+  const axisTop = height - axisHeight;
+  const span = Math.max(chart.span, 1);
+  const xFor = (offset: number) =>
+    plotLeft + (Math.min(span, Math.max(0, offset)) / span) * plotWidth;
+
+  const groups = (chart.sections.length > 0 ? chart.sections : [""])
+    .map((section) => ({ name: section, tasks: chart.tasks.filter((task) => task.section === section) }))
+    .filter((group) => group.tasks.length > 0);
+  const showHeaders = groups.some((group) => group.name.length > 0);
+
+  const step = ganttTickStep(span);
+  const ticks: number[] = [];
+  for (let offset = 0; offset <= span + 0.001; offset += step) ticks.push(offset);
+  const lastTick = ticks[ticks.length - 1] ?? 0;
+  if (span - lastTick >= step * 0.45) ticks.push(span);
+
+  type GanttRow =
+    | { kind: "section"; name: string; y: number }
+    | { kind: "task"; task: DiagramGanttTask; y: number };
+  const rows: GanttRow[] = [];
+  let cursor = top;
+  for (const group of groups) {
+    if (showHeaders) {
+      rows.push({ kind: "section", name: group.name, y: cursor });
+      cursor += sectionHeight;
+    }
+    for (const task of group.tasks) {
+      rows.push({ kind: "task", task, y: cursor });
+      cursor += rowHeight;
+    }
+  }
+
+  return (
+    <g
+      className="rich-diagram-gantt"
+      data-gantt-tasks={chart.tasks.length}
+      data-gantt-sections={chart.sections.length}
+      data-gantt-span={Math.round(span * 100) / 100}
+    >
+      {chart.title ? (
+        <text className="rich-diagram-gantt-title" x={width / 2} y={18} textAnchor="middle" aria-hidden="true">
+          {chart.title.length > 64 ? `${chart.title.slice(0, 63)}…` : chart.title}
+        </text>
+      ) : null}
+      <g className="rich-diagram-gantt-grid">
+        {ticks.map((tick, index) => {
+          const x = roundXY(xFor(tick));
+          return (
+            <g key={`gantt-tick-${index}`}>
+              <line className="rich-diagram-gantt-gridline" x1={x} y1={top - 6} x2={x} y2={axisTop} />
+              <text
+                className="rich-diagram-gantt-tick"
+                x={x}
+                y={axisTop + 16}
+                textAnchor={index === 0 ? "start" : index === ticks.length - 1 ? "end" : "middle"}
+                aria-hidden="true"
+              >
+                {formatGanttDay(chart.startDay + tick, span)}
+              </text>
+            </g>
+          );
+        })}
+      </g>
+      <line className="rich-diagram-gantt-separator" x1={plotLeft} y1={top - 6} x2={plotLeft} y2={axisTop} />
+      <line className="rich-diagram-gantt-axis" x1={plotLeft} y1={axisTop} x2={plotRight} y2={axisTop} />
+      <g className="rich-diagram-gantt-rows">
+        {rows.map((row, index) => {
+          if (row.kind === "section") {
+            return (
+              <text
+                key={`gantt-section-${index}`}
+                className="rich-diagram-gantt-section"
+                x={12}
+                y={row.y + sectionHeight / 2}
+                dominantBaseline="central"
+                aria-hidden="true"
+              >
+                {shortGanttLabel(row.name)}
+              </text>
+            );
+          }
+          const { task } = row;
+          const centerY = row.y + rowHeight / 2;
+          const startX = roundXY(xFor(task.start));
+          const endX = roundXY(xFor(task.end));
+          const label = (
+            <text className="rich-diagram-gantt-label" x={12} y={centerY} dominantBaseline="central" aria-hidden="true">
+              {shortGanttLabel(task.name)}
+            </text>
+          );
+          if (task.milestone) {
+            const size = 6;
+            return (
+              <g
+                key={`gantt-task-${task.id}`}
+                className="rich-diagram-gantt-row"
+                data-task-id={task.id}
+                data-status={task.status}
+              >
+                {label}
+                <path
+                  className="rich-diagram-gantt-milestone"
+                  d={`M ${startX} ${centerY - size} L ${startX + size} ${centerY} L ${startX} ${centerY + size} L ${startX - size} ${centerY} Z`}
+                  fill={task.color}
+                >
+                  <title>{`${task.name} (milestone)`}</title>
+                </path>
+              </g>
+            );
+          }
+          const barX = startX;
+          const barWidth = Math.max(2, roundXY(endX - startX));
+          const barY = roundXY(centerY - barHeight / 2);
+          return (
+            <g
+              key={`gantt-task-${task.id}`}
+              className="rich-diagram-gantt-row"
+              data-task-id={task.id}
+              data-status={task.status}
+            >
+              {label}
+              <rect
+                className="rich-diagram-gantt-bar"
+                x={barX}
+                y={barY}
+                width={barWidth}
+                height={barHeight}
+                rx={3}
+                fill={task.color}
+              >
+                <title>{`${task.name}: ${formatGanttDay(chart.startDay + task.start, span)} to ${formatGanttDay(chart.startDay + task.end, span)}`}</title>
+              </rect>
+            </g>
+          );
+        })}
+      </g>
+    </g>
+  );
+}
+
 function DiagramCanvas({ spec }: { spec: DiagramSpec }) {
   const idBase = useId().replace(/[^A-Za-z0-9_-]/g, "");
   const titleId = `diagram-title-${idBase}`;
@@ -545,12 +713,16 @@ function DiagramCanvas({ spec }: { spec: DiagramSpec }) {
     ? `${spec.title}: ${spec.pie.slices.length} ${spec.pie.slices.length === 1 ? "slice" : "slices"}`
     : spec.xyChart
       ? `${spec.title}: ${xyPointCount} ${xyPointCount === 1 ? "point" : "points"}`
-      : `${spec.title}: ${spec.nodes.length} nodes, ${spec.edges.length} edges`;
+      : spec.gantt
+        ? `${spec.title}: ${spec.gantt.tasks.length} ${spec.gantt.tasks.length === 1 ? "task" : "tasks"}`
+        : `${spec.title}: ${spec.nodes.length} nodes, ${spec.edges.length} edges`;
   const description = spec.pie
     ? `Pie chart rendered locally from a bounded ${spec.kind} source with no remote resources.`
     : spec.xyChart
       ? `Chart rendered locally from a bounded ${spec.kind} source with no remote resources.`
-      : `Diagram rendered locally from a bounded ${spec.kind} source with no remote resources.`;
+      : spec.gantt
+        ? `Gantt chart rendered locally from a bounded ${spec.kind} source with no remote resources.`
+        : `Diagram rendered locally from a bounded ${spec.kind} source with no remote resources.`;
 
   return (
     <svg
@@ -613,6 +785,8 @@ function DiagramCanvas({ spec }: { spec: DiagramSpec }) {
         <DiagramPieChart pie={spec.pie} />
       ) : spec.xyChart ? (
         <DiagramXYChartView chart={spec.xyChart} width={spec.width} height={spec.height} />
+      ) : spec.gantt ? (
+        <DiagramGanttView chart={spec.gantt} width={spec.width} height={spec.height} />
       ) : (
         <>
           <g className="rich-diagram-edges">
@@ -694,6 +868,8 @@ export function DiagramBlock({ kind, source }: { kind: DiagramKind; source: stri
       data-diagram-slices={spec.pie ? spec.pie.slices.length : 0}
       data-diagram-xy-points={spec.xyChart ? spec.xyChart.series.reduce((sum, series) => sum + series.values.length, 0) : 0}
       data-diagram-xy-series={spec.xyChart ? spec.xyChart.series.length : 0}
+      data-diagram-gantt-tasks={spec.gantt ? spec.gantt.tasks.length : 0}
+      data-diagram-gantt-sections={spec.gantt ? spec.gantt.sections.length : 0}
     >
       <figcaption className="rich-diagram-head">
         <span className="rich-diagram-kind">{kindLabel}</span>
@@ -702,9 +878,13 @@ export function DiagramBlock({ kind, source }: { kind: DiagramKind; source: stri
             ? `${spec.pie.slices.length} ${spec.pie.slices.length === 1 ? "slice" : "slices"}`
             : spec.xyChart
               ? `${spec.xyChart.series.reduce((sum, series) => sum + series.values.length, 0)} points · ${spec.xyChart.series.length} series`
-              : `${spec.nodes.length} ${spec.nodes.length === 1 ? "node" : "nodes"} · ${spec.edges.length} ${
-                  spec.edges.length === 1 ? "edge" : "edges"
-                }`}
+              : spec.gantt
+                ? `${spec.gantt.tasks.length} ${spec.gantt.tasks.length === 1 ? "task" : "tasks"}${
+                    spec.gantt.sections.length > 0 ? ` · ${spec.gantt.sections.length} sections` : ""
+                  }`
+                : `${spec.nodes.length} ${spec.nodes.length === 1 ? "node" : "nodes"} · ${spec.edges.length} ${
+                    spec.edges.length === 1 ? "edge" : "edges"
+                  }`}
         </span>
       </figcaption>
       <DiagramCanvas spec={spec} />

@@ -407,6 +407,99 @@ describe("mermaid parsing", () => {
     expect(spec!.xyChart!.categories.join(" ")).not.toContain("<");
   });
 
+  it("parses gantt charts with sections, dependencies, durations, and milestones", () => {
+    const spec = parseDiagram(
+      "mermaid",
+      [
+        "gantt",
+        '  title "Release plan"',
+        "  dateFormat YYYY-MM-DD",
+        "  section Build",
+        "  Draft plan :done, d1, 2026-01-05, 2d",
+        "  Build :active, b1, after d1, 4d",
+        "  section Ship",
+        "  Announce :milestone, m1, 2026-01-12, 0d",
+      ].join("\n"),
+    );
+    expect(spec).not.toBeNull();
+    expect(spec!.title).toBe("Mermaid Gantt chart");
+    const chart = spec!.gantt!;
+    expect(chart.title).toBe("Release plan");
+    expect(chart.sections).toEqual(["Build", "Ship"]);
+    expect(chart.span).toBe(7);
+    expect(chart.tasks.map((task) => [task.id, task.start, task.end, task.status, task.milestone])).toEqual([
+      ["d1", 0, 2, "done", false],
+      ["b1", 2, 6, "active", false],
+      ["m1", 7, 7, "normal", true],
+    ]);
+    expect(new Set(chart.tasks.map((task) => task.color)).size).toBe(2);
+    expect(spec!.nodes).toHaveLength(0);
+    expect(spec!.edges).toHaveLength(0);
+  });
+
+  it("supports default dates, previous-task chaining, and ungrouped gantt tasks", () => {
+    const spec = parseDiagram(
+      "mermaid",
+      ["gantt", "  Task A : 2026-02-01, 3d", "  Task B : 2d", "  Task C : 1w"].join("\n"),
+    );
+    expect(spec).not.toBeNull();
+    const chart = spec!.gantt!;
+    expect(chart.sections).toEqual([]);
+    expect(chart.span).toBe(12);
+    expect(chart.tasks.map((task) => [task.start, task.end])).toEqual([
+      [0, 3],
+      [3, 5],
+      [5, 12],
+    ]);
+  });
+
+  it("rejects invalid gantt input and caps tasks, sections, and span", () => {
+    expect(parseDiagram("mermaid", "gantt")).toBeNull();
+    expect(parseDiagram("mermaid", ["gantt", "  Task : 2026-02-31, 2d"].join("\n"))).toBeNull();
+    expect(
+      parseDiagram("mermaid", ["gantt", "  dateFormat DD-MM-YYYY", "  Task : 01-02-2026, 2d"].join("\n")),
+    ).toBeNull();
+    expect(
+      parseDiagram("mermaid", ["gantt", "  A : a1, 2026-02-01, 3d", "  B : after missing, 2d"].join("\n")),
+    ).toBeNull();
+    expect(
+      parseDiagram("mermaid", ["gantt", "  A : a1, 2026-02-01, 3d", "  B : a1, 2026-02-05, 1d"].join("\n")),
+    ).toBeNull();
+    expect(
+      parseDiagram("mermaid", ["gantt", "  A : 2000-01-01, 1d", "  B : 2020-01-01, 1d"].join("\n")),
+    ).toBeNull();
+    const many = Array.from(
+      { length: DIAGRAM_LIMITS.ganttTasks + 1 },
+      (_, index) => `  T${index} : t${index}, 2026-01-01, 1d`,
+    );
+    expect(parseDiagram("mermaid", ["gantt", ...many].join("\n"))).toBeNull();
+    const allowed = many.slice(0, DIAGRAM_LIMITS.ganttTasks);
+    expect(parseDiagram("mermaid", ["gantt", ...allowed].join("\n"))?.gantt?.tasks).toHaveLength(
+      DIAGRAM_LIMITS.ganttTasks,
+    );
+    const sections = Array.from({ length: DIAGRAM_LIMITS.ganttSections + 1 }, (_, index) => `  section S${index}`);
+    expect(
+      parseDiagram("mermaid", ["gantt", ...sections, "  Task : 2026-01-01, 1d"].join("\n")),
+    ).toBeNull();
+  });
+
+  it("strips hostile markup from gantt labels", () => {
+    const spec = parseDiagram(
+      "mermaid",
+      [
+        "gantt",
+        '  title "<script>window.__pwned=1</script>Plan"',
+        "  section <img src=x onerror=alert(1)>Build",
+        "  Task <b>Name</b> : 2026-01-01, 1d",
+      ].join("\n"),
+    );
+    expect(spec).not.toBeNull();
+    expect(spec!.gantt!.title).toBe("Plan");
+    expect(spec!.gantt!.sections[0]).toBe("Build");
+    expect(spec!.gantt!.tasks[0].name).toBe("Task Name");
+    expect(spec!.gantt!.sections.join(" ")).not.toContain("<");
+  });
+
   it("strips tags and caps long labels", () => {
     const long = "x".repeat(400);
     const spec = parseDiagram("mermaid", `flowchart TD\n  A["<script>alert(1)</script>${long}"]`);
