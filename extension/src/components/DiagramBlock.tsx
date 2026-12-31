@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Copy, Maximize2, X } from "lucide-react";
-import { brightness, labelWidthBelow, parseDrawing, wrapLabel, type DrawingLine, type DrawingPage, type DrawingShape, type Point } from "../lib/drawing";
+import { brightness, labelLines, parseDrawing, wrapLabel, type DrawingLine, type DrawingPage, type DrawingShape, type Point } from "../lib/drawing";
 import { renderMermaid } from "../lib/mermaid";
 import type { DiagramKind } from "../lib/rich-text";
 
@@ -95,7 +95,7 @@ function Shape({ shape }: { shape: DrawingShape }) {
   const { labelAt, fontSize } = shape;
   // Text on a colored box needs its own color, because the theme does not know the box.
   const ink = kind === "text" ? stroke : fill && labelAt !== "below" ? (brightness(fill) > 0.55 ? "#1b1b1b" : "#ffffff") : undefined;
-  const lines = wrapLabel(shape.label, labelAt === "below" ? labelWidthBelow(shape) : kind === "diamond" ? w * 0.6 : w - 8, fontSize);
+  const lines = labelLines(shape);
   const half = (lines.length * fontSize * 1.25) / 2;
   const middle = kind === "cylinder" ? cy + cap / 2 : cy;
   const labelY = { top: y + 8 + half, middle, bottom: y + h - 8 - half, below: y + h + 4 + half }[labelAt];

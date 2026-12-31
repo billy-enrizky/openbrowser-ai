@@ -15,6 +15,8 @@ export interface DrawingShape {
   angle: number;
   label: string;
   labelAt: "top" | "middle" | "bottom" | "below";
+  /** Excalidraw saves its labels with the line breaks it shows. */
+  brokenByFile?: boolean;
   fontSize: number;
   dashed: boolean;
   fill?: string;
@@ -115,7 +117,13 @@ export function wrapLabel(label: string, width: number, fontSize: number): strin
 }
 
 /** A label under an icon may be wider than the icon. */
-export const labelWidthBelow = (shape: DrawingShape) => Math.max(shape.w, 120);
+const labelWidthBelow = (shape: DrawingShape) => Math.max(shape.w, 120);
+
+export function labelLines(shape: DrawingShape): string[] {
+  if (shape.brokenByFile) return shape.label.split("\n");
+  const width = shape.labelAt === "below" ? labelWidthBelow(shape) : shape.kind === "diamond" ? shape.w * 0.6 : shape.w - 8;
+  return wrapLabel(shape.label, width, shape.fontSize);
+}
 
 function finish(name: string, shapes: DrawingShape[], lines: DrawingLine[]): DrawingPage {
   const xs: number[] = [];
@@ -130,7 +138,7 @@ function finish(name: string, shapes: DrawingShape[], lines: DrawingLine[]): Dra
     if (shape.labelAt === "below" && shape.label) {
       const width = labelWidthBelow(shape);
       xs.push(x + w / 2 - width / 2, x + w / 2 + width / 2);
-      ys.push(y + h + 4 + wrapLabel(shape.label, width, shape.fontSize).length * shape.fontSize * 1.25);
+      ys.push(y + h + 4 + labelLines(shape).length * shape.fontSize * 1.25);
     }
   }
   for (const line of lines) {
@@ -425,6 +433,7 @@ function parseExcalidraw(source: string): DrawingPage[] {
       angle: round(((number(item.angle) ?? 0) * 180) / Math.PI),
       label,
       labelAt: item.type === "frame" || item.type === "magicframe" ? "top" : "middle",
+      brokenByFile: true,
       fontSize: Math.min(96, Math.max(6, number(item.fontSize) ?? 16)),
       dashed,
       ...(kind === "text" ? { stroke: ink(item.strokeColor) } : { fill: paper(item.backgroundColor), stroke: ink(item.strokeColor) }),

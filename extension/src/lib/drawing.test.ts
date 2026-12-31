@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseDrawing, type DrawingPage, type DrawingShape } from "./drawing";
+import { labelLines, parseDrawing, type DrawingPage, type DrawingShape } from "./drawing";
 
 async function pages(kind: "drawio" | "excalidraw", source: string): Promise<DrawingPage[]> {
   const result = await parseDrawing(kind, source);
@@ -141,6 +141,14 @@ describe("Excalidraw files", () => {
     expect(page.lines[0]).toMatchObject({ label: "calls", endArrow: true, startArrow: false });
     const [[x1], [x2]] = [page.lines[0].points[0], page.lines[0].points[1]];
     expect(x2 - x1).toBe(112);
+  });
+
+  it("keeps the line breaks of the file and adds none", async () => {
+    const [page] = await pages("excalidraw", JSON.stringify({ elements: [
+      { id: "r", type: "rectangle", x: 0, y: 0, width: 60, height: 60 },
+      { id: "t", type: "text", x: 0, y: 0, width: 60, height: 40, text: "A label\nin two lines", containerId: "r" },
+    ] }));
+    expect(labelLines(page.shapes[0])).toEqual(["A label", "in two lines"]);
   });
 
   it("draws freehand strokes and plain lines without any box", async () => {
