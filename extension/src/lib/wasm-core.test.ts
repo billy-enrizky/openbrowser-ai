@@ -82,14 +82,8 @@ describe("openbrowser_core.wasm Rust policy bridge", () => {
         rate_limits: {},
       },
     ];
-    const providers = {
-      codex: { id: "codex", name: "Codex", auth: { oauth: { supported: false, configured: false }, api_key: { supported: false }, native: { supported: true } } },
-      "claude-code": { id: "claude-code", name: "Claude Code", auth: { oauth: { supported: false, configured: false }, api_key: { supported: false }, native: { supported: true } } },
-    };
-
     const switched = await wasmAtomicHarnessSwitch({
       harnesses,
-      providers,
       previous: {
         harness_id: "codex",
         model_id: "gpt-5.6-luna",

@@ -65,35 +65,6 @@ export interface HarnessCapability {
   catalog?: Record<string, unknown>;
 }
 
-export interface ProviderAuth {
-  oauth: {
-    supported: boolean;
-    configured: boolean;
-    pkce?: string;
-    client_id?: string | null;
-    authorization_endpoint?: string | null;
-    token_endpoint?: string | null;
-    revocation_endpoint?: string | null;
-    redirect_uri?: string | null;
-    scopes?: string[];
-  };
-  api_key: {
-    supported: boolean;
-    validation_url?: string;
-    storage?: string;
-  };
-  native?: {
-    supported: boolean;
-    description?: string;
-  };
-}
-
-export interface ProviderCapability {
-  id: string;
-  name: string;
-  auth: ProviderAuth;
-}
-
 export interface EnvironmentSummary {
   platform: string;
   shell: string;
@@ -109,7 +80,6 @@ export interface Capabilities {
   host: HostInfo;
   environment?: EnvironmentSummary;
   harnesses: HarnessCapability[];
-  providers: Record<string, ProviderCapability>;
 }
 
 export interface AutoConnectResult {

@@ -9,7 +9,6 @@
 
 import type {
   HarnessCapability,
-  ProviderCapability,
   Selection,
 } from "./protocol";
 import type { McpDiffPreview } from "./mcp";
@@ -34,7 +33,6 @@ export interface AtomicSwitchResult {
   state: string;
   selection: Selection;
   harness: HarnessCapability;
-  provider: ProviderCapability;
   stale_fields_cleared: string[];
 }
 
@@ -150,7 +148,6 @@ export function wasmSanitizeOriginSync(url: string | null | undefined): string |
 
 export function wasmAtomicHarnessSwitchSync(params: {
   harnesses: HarnessCapability[];
-  providers: Record<string, ProviderCapability>;
   previous: Selection | null;
   target_harness_id: string;
   preferred_profile?: string;
@@ -164,7 +161,6 @@ export function wasmAtomicHarnessSwitchSync(params: {
 
 export function wasmAtomicHarnessSwitch(params: {
   harnesses: HarnessCapability[];
-  providers: Record<string, ProviderCapability>;
   previous: Selection | null;
   target_harness_id: string;
   preferred_model?: string;

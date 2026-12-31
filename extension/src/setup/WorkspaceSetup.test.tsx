@@ -174,7 +174,7 @@ async function connectedShell(next: SetupNext, options: { later?: boolean; proje
   broker.handlers.set("setup.status", () => setupStatus(next, options.project === true));
   broker.handlers.set("thread.list", () => ({ threads: [] }));
   broker.handlers.set("project.list", () => ({ projects: [] }));
-  broker.handlers.set("capabilities.get", () => ({ protocol: 1, host: null, harnesses: [], providers: {} }));
+  broker.handlers.set("capabilities.get", () => ({ protocol: 1, host: null, harnesses: [] }));
   broker.handlers.set("settings.get", () => ({ preferences: {} }));
   broker.handlers.set("orchestrator.list", () => ({ orchestrators: [] }));
   broker.handlers.set("approval.list", () => ({ approvals: [] }));
@@ -319,7 +319,7 @@ describe("WorkspaceShell setup flow", () => {
       rate_limits: {},
     };
     let harnesses: HarnessCapability[] = [notesOnly];
-    broker.handlers.set("capabilities.get", () => ({ protocol: 1, host: null, harnesses, providers: {} }) as unknown as Capabilities);
+    broker.handlers.set("capabilities.get", () => ({ protocol: 1, host: null, harnesses }) as unknown as Capabilities);
 
     await mountShell(broker);
     expect(setupPage()?.getAttribute("data-step")).toBe("example");
@@ -436,7 +436,7 @@ function installBaseHandlers(broker: ReturnType<typeof makeBroker>) {
   broker.handlers.set("run.list", () => ({ runs: [] }));
   broker.handlers.set("audit.list", () => ({ events: [] }));
   broker.handlers.set("thread.queue.list", () => ({ queue: null }));
-  broker.handlers.set("capabilities.get", () => ({ protocol: 1, host: null, harnesses: [RUNNABLE_CODEX], providers: {} }));
+  broker.handlers.set("capabilities.get", () => ({ protocol: 1, host: null, harnesses: [RUNNABLE_CODEX] }));
   broker.handlers.set("settings.get", () => ({ preferences: {} }));
   broker.handlers.set("orchestrator.list", () => ({ orchestrators: [] }));
   broker.handlers.set("approval.list", () => ({ approvals: [] }));

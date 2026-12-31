@@ -102,7 +102,6 @@ const capabilities = {
       rate_limits: {},
     },
   ],
-  providers: {},
 } as unknown as Capabilities;
 
 const thread = {
