@@ -790,6 +790,141 @@ describe("mermaid parsing", () => {
     expect(spec!.quadrant!.points[0].label).not.toContain("<");
   });
 
+  it("parses mermaid git graphs with branches, merges, tags, and commit types", () => {
+    const spec = parseDiagram(
+      "mermaid",
+      [
+        "gitGraph",
+        '  title "Release flow"',
+        '  commit id: "alpha"',
+        '  commit id: "beta" tag: "v1.0"',
+        "  branch develop",
+        '  commit id: "gamma" type: HIGHLIGHT',
+        "  checkout main",
+        '  commit id: "delta"',
+        '  merge develop id: "merge-dev" tag: "v1.1"',
+      ].join("\n"),
+    );
+    expect(spec).not.toBeNull();
+    expect(spec!.title).toBe("Mermaid git graph");
+    const graph = spec!.gitGraph!;
+    expect(graph.title).toBe("Release flow");
+    expect(graph.branches.map((branch) => [branch.name, branch.lane, branch.color])).toEqual([
+      ["main", 0, "#4f8fe8"],
+      ["develop", 1, "#3fa76b"],
+    ]);
+    expect(
+      graph.commits.map((commit) => [
+        commit.id,
+        commit.branch,
+        commit.lane,
+        commit.parent,
+        commit.mergeParent,
+        commit.tag,
+        commit.type,
+      ]),
+    ).toEqual([
+      ["alpha", "main", 0, null, null, "", "normal"],
+      ["beta", "main", 0, 0, null, "v1.0", "normal"],
+      ["gamma", "develop", 1, 1, null, "", "highlight"],
+      ["delta", "main", 0, 1, null, "", "normal"],
+      ["merge-dev", "main", 0, 3, 2, "v1.1", "normal"],
+    ]);
+    expect(spec!.nodes).toHaveLength(0);
+    expect(spec!.edges).toHaveLength(0);
+    expect(spec!.width).toBe(760);
+    expect(spec!.height).toBe(152);
+    expect(graph.columnWidth).toBe(128);
+  });
+
+  it("parses git graph switch, cherry-pick, and generated commit ids", () => {
+    const spec = parseDiagram(
+      "mermaid",
+      [
+        "gitGraph",
+        "  commit",
+        "  branch feature",
+        '  commit id: "feat-1"',
+        "  switch main",
+        '  cherry-pick id: "feat-1" tag: "picked"',
+        "  commit",
+      ].join("\n"),
+    );
+    const graph = spec!.gitGraph!;
+    expect(graph.commits.map((commit) => [commit.id, commit.branch, commit.lane, commit.parent, commit.tag])).toEqual([
+      ["#1", "main", 0, null, ""],
+      ["feat-1", "feature", 1, 0, ""],
+      ["feat-1", "main", 0, 0, "picked"],
+      ["#4", "main", 0, 2, ""],
+    ]);
+  });
+
+  it("rejects invalid git graph input and caps commits and branches", () => {
+    expect(parseDiagram("mermaid", "gitGraph")).toBeNull();
+    expect(parseDiagram("mermaid", ["gitGraph", "  commit bogus"].join("\n"))).toBeNull();
+    expect(
+      parseDiagram("mermaid", ["gitGraph", '  commit id: "a"', '  commit id: "a"'].join("\n")),
+    ).toBeNull();
+    expect(parseDiagram("mermaid", ["gitGraph", "  checkout nope", "  commit"].join("\n"))).toBeNull();
+    expect(
+      parseDiagram("mermaid", ["gitGraph", "  branch dev", "  branch dev", "  commit"].join("\n")),
+    ).toBeNull();
+    expect(
+      parseDiagram("mermaid", ["gitGraph", '  commit id: "a" type: SIDEWAYS'].join("\n")),
+    ).toBeNull();
+    expect(parseDiagram("mermaid", ["gitGraph", "  commit", "  merge main"].join("\n"))).toBeNull();
+    expect(parseDiagram("mermaid", ["gitGraph", "  commit", "  merge other"].join("\n"))).toBeNull();
+    expect(
+      parseDiagram("mermaid", ["gitGraph", '  commit id: "a"', '  cherry-pick id: "zzz"'].join("\n")),
+    ).toBeNull();
+    expect(
+      parseDiagram("mermaid", ["gitGraph", '  commit id: "a"', '  cherry-pick id: "a" parent: "zzz"'].join("\n")),
+    ).toBeNull();
+    const manyCommits = Array.from({ length: DIAGRAM_LIMITS.gitgraphCommits + 1 }, (_, index) => `  commit id: "c${index}"`);
+    expect(parseDiagram("mermaid", ["gitGraph", ...manyCommits].join("\n"))).toBeNull();
+    const allowedCommits = manyCommits.slice(0, DIAGRAM_LIMITS.gitgraphCommits);
+    expect(
+      parseDiagram("mermaid", ["gitGraph", ...allowedCommits].join("\n"))?.gitGraph?.commits,
+    ).toHaveLength(DIAGRAM_LIMITS.gitgraphCommits);
+    const branches = Array.from(
+      { length: DIAGRAM_LIMITS.gitgraphBranches },
+      (_, index) => `  branch b${index}`,
+    );
+    expect(parseDiagram("mermaid", ["gitGraph", "  commit", ...branches].join("\n"))).toBeNull();
+    expect(
+      parseDiagram("mermaid", ["gitGraph", "  commit", ...branches.slice(0, -1)].join("\n"))?.gitGraph?.branches,
+    ).toHaveLength(DIAGRAM_LIMITS.gitgraphBranches);
+  });
+
+  it("sizes git graph width by commit count and strips hostile markup", () => {
+    const four = Array.from({ length: 4 }, (_, index) => `  commit id: "c${index}"`);
+    const small = parseDiagram("mermaid", ["gitGraph", ...four].join("\n"))!;
+    expect(small.width).toBe(760);
+    expect(small.gitGraph!.columnWidth).toBe(160);
+    const twelve = Array.from({ length: 12 }, (_, index) => `  commit id: "c${index}"`);
+    const medium = parseDiagram("mermaid", ["gitGraph", ...twelve].join("\n"))!;
+    expect(medium.gitGraph!.columnWidth).toBe(56);
+    expect(medium.width).toBe(792);
+    const forty = Array.from({ length: 40 }, (_, index) => `  commit id: "c${index}"`);
+    const large = parseDiagram("mermaid", ["gitGraph", ...forty].join("\n"))!;
+    expect(large.gitGraph!.columnWidth).toBe(56);
+    expect(large.width).toBe(2360);
+    const hostile = parseDiagram(
+      "mermaid",
+      [
+        "gitGraph",
+        '  title "<script>window.__pwned=1</script>Flow"',
+        '  commit id: "<b>alpha</b>" tag: "<i>v1</i>"',
+        '  branch "<img src=x onerror=alert(1)>dev"',
+      ].join("\n"),
+    )!;
+    expect(hostile.gitGraph!.title).toBe("Flow");
+    expect(hostile.gitGraph!.commits[0].id).toBe("alpha");
+    expect(hostile.gitGraph!.commits[0].tag).toBe("v1");
+    expect(hostile.gitGraph!.branches[1].name).toBe("dev");
+    expect(JSON.stringify(hostile)).not.toContain("<");
+  });
+
   it("strips tags and caps long labels", () => {
     const long = "x".repeat(400);
     const spec = parseDiagram("mermaid", `flowchart TD\n  A["<script>alert(1)</script>${long}"]`);

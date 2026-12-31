@@ -9619,6 +9619,67 @@ body {
   pointer-events: none;
   user-select: none;
 }
+.rich-diagram-gitgraph-title {
+  fill: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  pointer-events: none;
+  user-select: none;
+}
+.rich-diagram-gitgraph-lane {
+  stroke-width: 2;
+  stroke-opacity: 0.22;
+  stroke-linecap: round;
+}
+.rich-diagram-gitgraph-branch {
+  fill: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  pointer-events: none;
+  user-select: none;
+}
+.rich-diagram-gitgraph-edge,
+.rich-diagram-gitgraph-merge {
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.rich-diagram-gitgraph-merge {
+  stroke-dasharray: 5 3;
+  stroke-opacity: 0.85;
+}
+.rich-diagram-gitgraph-commit {
+  stroke-width: 1.5;
+  transition: stroke-width 140ms var(--ease-out);
+}
+.rich-diagram-gitgraph-commit:hover {
+  stroke-width: 2.6;
+}
+.rich-diagram-gitgraph-ring {
+  fill: none;
+  stroke-width: 1.5;
+  opacity: 0.9;
+}
+.rich-diagram-gitgraph-label {
+  fill: var(--text);
+  font-size: 10.5px;
+  paint-order: stroke;
+  stroke: var(--surface);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  pointer-events: none;
+  user-select: none;
+}
+.rich-diagram-gitgraph-tag {
+  fill: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  paint-order: stroke;
+  stroke: var(--surface);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  pointer-events: none;
+  user-select: none;
+}
 .rich-diagram-edge-label {
   fill: var(--muted);
   font-size: 10.5px;

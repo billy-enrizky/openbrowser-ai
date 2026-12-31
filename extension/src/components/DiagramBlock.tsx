@@ -3,6 +3,7 @@ import {
   DIAGRAM_LIMITS,
   DIAGRAM_PALETTE,
   GANTT_METRICS,
+  GITGRAPH_METRICS,
   JOURNEY_METRICS,
   QUADRANT_COLORS,
   QUADRANT_METRICS,
@@ -11,6 +12,7 @@ import {
   type DiagramEdge,
   type DiagramGantt,
   type DiagramGanttTask,
+  type DiagramGitGraph,
   type DiagramJourney,
   type DiagramJourneyStep,
   type DiagramKind,
@@ -1185,6 +1187,134 @@ function DiagramQuadrantView({
   );
 }
 
+function shortGitGraphLabel(value: string, max: number): string {
+  return value.length > max ? `${value.slice(0, max - 1)}…` : value;
+}
+
+function DiagramGitGraphView({ graph, width }: { graph: DiagramGitGraph; width: number }) {
+  const { left, top, laneHeight, dotRadius, right } = GITGRAPH_METRICS;
+  const laneY = (lane: number) => top + lane * laneHeight + laneHeight / 2;
+  const commitX = (index: number) => left + index * graph.columnWidth + graph.columnWidth / 2;
+  const colorByBranch = new Map(graph.branches.map((branch) => [branch.name, branch.color]));
+  const branchColor = (name: string) => colorByBranch.get(name) ?? DIAGRAM_PALETTE[0];
+
+  return (
+    <g
+      className="rich-diagram-gitgraph"
+      data-gitgraph-commits={graph.commits.length}
+      data-gitgraph-branches={graph.branches.length}
+    >
+      {graph.title ? (
+        <text className="rich-diagram-gitgraph-title" x={width / 2} y={20} textAnchor="middle" aria-hidden="true">
+          {shortGitGraphLabel(graph.title, 70)}
+        </text>
+      ) : null}
+      <g className="rich-diagram-gitgraph-lanes">
+        {graph.branches.map((branch) => (
+          <line
+            key={`gitgraph-lane-${branch.name}`}
+            className="rich-diagram-gitgraph-lane"
+            x1={left - 8}
+            y1={laneY(branch.lane)}
+            x2={width - right}
+            y2={laneY(branch.lane)}
+            stroke={branch.color}
+          />
+        ))}
+      </g>
+      <g className="rich-diagram-gitgraph-branch-labels">
+        {graph.branches.map((branch) => (
+          <text
+            key={`gitgraph-branch-${branch.name}`}
+            className="rich-diagram-gitgraph-branch"
+            x={left - 14}
+            y={laneY(branch.lane)}
+            textAnchor="end"
+            dominantBaseline="central"
+            aria-hidden="true"
+          >
+            {shortGitGraphLabel(branch.name, 16)}
+          </text>
+        ))}
+      </g>
+      <g className="rich-diagram-gitgraph-edges">
+        {graph.commits.map((commit) => (
+          <g key={`gitgraph-links-${commit.index}`}>
+            {commit.parent !== null ? (
+              <line
+                className="rich-diagram-gitgraph-edge"
+                x1={commitX(graph.commits[commit.parent].index)}
+                y1={laneY(graph.commits[commit.parent].lane)}
+                x2={commitX(commit.index)}
+                y2={laneY(commit.lane)}
+                stroke={branchColor(commit.branch)}
+              />
+            ) : null}
+            {commit.mergeParent !== null ? (
+              <line
+                className="rich-diagram-gitgraph-merge"
+                x1={commitX(graph.commits[commit.mergeParent].index)}
+                y1={laneY(graph.commits[commit.mergeParent].lane)}
+                x2={commitX(commit.index)}
+                y2={laneY(commit.lane)}
+                stroke={branchColor(graph.commits[commit.mergeParent].branch)}
+              />
+            ) : null}
+          </g>
+        ))}
+      </g>
+      <g className="rich-diagram-gitgraph-commits">
+        {graph.commits.map((commit) => {
+          const color = branchColor(commit.branch);
+          const cx = commitX(commit.index);
+          const cy = laneY(commit.lane);
+          return (
+            <g
+              key={`gitgraph-commit-${commit.index}`}
+              className="rich-diagram-gitgraph-commit-group"
+              data-branch={commit.branch}
+            >
+              {commit.type === "highlight" ? (
+                <circle className="rich-diagram-gitgraph-ring" cx={cx} cy={cy} r={dotRadius + 4} stroke={color} />
+              ) : null}
+              <circle
+                className={`rich-diagram-gitgraph-commit rich-diagram-gitgraph-commit-${commit.type}`}
+                cx={cx}
+                cy={cy}
+                r={dotRadius}
+                fill={commit.type === "reverse" ? "var(--surface)" : color}
+                stroke={color}
+              >
+                <title>{`${commit.id}: ${commit.branch}${commit.tag ? ` (${commit.tag})` : ""}`}</title>
+              </circle>
+              <text
+                className="rich-diagram-gitgraph-label"
+                x={cx}
+                y={cy + dotRadius + 13}
+                textAnchor="middle"
+                aria-hidden="true"
+              >
+                {shortGitGraphLabel(commit.id, 14)}
+              </text>
+              {commit.tag ? (
+                <text
+                  className="rich-diagram-gitgraph-tag"
+                  x={cx}
+                  y={cy - dotRadius - 9}
+                  textAnchor="middle"
+                  aria-hidden="true"
+                >
+                  {shortGitGraphLabel(commit.tag, 14)}
+                </text>
+              ) : null}
+            </g>
+          );
+        })}
+      </g>
+    </g>
+  );
+}
+
 function DiagramCanvas({ spec }: { spec: DiagramSpec }) {
   const idBase = useId().replace(/[^A-Za-z0-9_-]/g, "");
   const titleId = `diagram-title-${idBase}`;
@@ -1200,6 +1330,7 @@ function DiagramCanvas({ spec }: { spec: DiagramSpec }) {
     ? spec.xyChart.series.reduce((sum, series) => sum + series.values.length, 0)
     : 0;
   const timelinePeriodCount = spec.timeline ? spec.timeline.periods.length : 0;
+  const gitgraphCommitCount = spec.gitGraph ? spec.gitGraph.commits.length : 0;
   const title = spec.pie
     ? `${spec.title}: ${spec.pie.slices.length} ${spec.pie.slices.length === 1 ? "slice" : "slices"}`
     : spec.xyChart
@@ -1212,7 +1343,9 @@ function DiagramCanvas({ spec }: { spec: DiagramSpec }) {
             ? `${spec.title}: ${spec.journey.steps.length} ${spec.journey.steps.length === 1 ? "step" : "steps"}`
             : spec.quadrant
               ? `${spec.title}: ${spec.quadrant.points.length} ${spec.quadrant.points.length === 1 ? "point" : "points"}`
-              : `${spec.title}: ${spec.nodes.length} nodes, ${spec.edges.length} edges`;
+              : spec.gitGraph
+                ? `${spec.title}: ${gitgraphCommitCount} ${gitgraphCommitCount === 1 ? "commit" : "commits"}`
+                : `${spec.title}: ${spec.nodes.length} nodes, ${spec.edges.length} edges`;
   const description = spec.pie
     ? `Pie chart rendered locally from a bounded ${spec.kind} source with no remote resources.`
     : spec.xyChart
@@ -1225,7 +1358,9 @@ function DiagramCanvas({ spec }: { spec: DiagramSpec }) {
             ? `User journey rendered locally from a bounded ${spec.kind} source with no remote resources.`
             : spec.quadrant
               ? `Quadrant chart rendered locally from a bounded ${spec.kind} source with no remote resources.`
-              : `Diagram rendered locally from a bounded ${spec.kind} source with no remote resources.`;
+              : spec.gitGraph
+                ? `Git graph rendered locally from a bounded ${spec.kind} source with no remote resources.`
+                : `Diagram rendered locally from a bounded ${spec.kind} source with no remote resources.`;
 
   return (
     <svg
@@ -1296,6 +1431,8 @@ function DiagramCanvas({ spec }: { spec: DiagramSpec }) {
         <DiagramJourneyView journey={spec.journey} width={spec.width} height={spec.height} />
       ) : spec.quadrant ? (
         <DiagramQuadrantView quadrant={spec.quadrant} width={spec.width} height={spec.height} />
+      ) : spec.gitGraph ? (
+        <DiagramGitGraphView graph={spec.gitGraph} width={spec.width} />
       ) : (
         <>
           <g className="rich-diagram-edges">
@@ -1389,6 +1526,8 @@ export function DiagramBlock({ kind, source }: { kind: DiagramKind; source: stri
       data-diagram-journey-actors={spec.journey ? spec.journey.actors.length : 0}
       data-diagram-quadrant-points={spec.quadrant ? spec.quadrant.points.length : 0}
       data-diagram-quadrant-quadrants={spec.quadrant ? spec.quadrant.quadrants.filter(Boolean).length : 0}
+      data-diagram-gitgraph-commits={spec.gitGraph ? spec.gitGraph.commits.length : 0}
+      data-diagram-gitgraph-branches={spec.gitGraph ? spec.gitGraph.branches.length : 0}
     >
       <figcaption className="rich-diagram-head">
         <span className="rich-diagram-kind">{kindLabel}</span>
@@ -1416,9 +1555,13 @@ export function DiagramBlock({ kind, source }: { kind: DiagramKind; source: stri
                       ? `${spec.quadrant.points.length} ${spec.quadrant.points.length === 1 ? "point" : "points"} · ${
                           spec.quadrant.quadrants.filter(Boolean).length
                         } ${spec.quadrant.quadrants.filter(Boolean).length === 1 ? "quadrant" : "quadrants"}`
-                      : `${spec.nodes.length} ${spec.nodes.length === 1 ? "node" : "nodes"} · ${spec.edges.length} ${
-                          spec.edges.length === 1 ? "edge" : "edges"
-                        }`}
+                      : spec.gitGraph
+                        ? `${spec.gitGraph.commits.length} ${spec.gitGraph.commits.length === 1 ? "commit" : "commits"} · ${
+                            spec.gitGraph.branches.length
+                          } ${spec.gitGraph.branches.length === 1 ? "branch" : "branches"}`
+                        : `${spec.nodes.length} ${spec.nodes.length === 1 ? "node" : "nodes"} · ${spec.edges.length} ${
+                            spec.edges.length === 1 ? "edge" : "edges"
+                          }`}
         </span>
       </figcaption>
       <DiagramCanvas spec={spec} />

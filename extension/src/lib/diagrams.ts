@@ -131,6 +131,32 @@ export interface DiagramQuadrant {
   points: DiagramQuadrantPoint[];
 }
 
+export type DiagramGitCommitType = "normal" | "reverse" | "highlight";
+
+export interface DiagramGitCommit {
+  index: number;
+  id: string;
+  branch: string;
+  lane: number;
+  tag: string;
+  type: DiagramGitCommitType;
+  parent: number | null;
+  mergeParent: number | null;
+}
+
+export interface DiagramGitBranch {
+  name: string;
+  lane: number;
+  color: string;
+}
+
+export interface DiagramGitGraph {
+  title: string;
+  branches: DiagramGitBranch[];
+  commits: DiagramGitCommit[];
+  columnWidth: number;
+}
+
 export interface DiagramSpec {
   kind: DiagramKind;
   title: string;
@@ -144,6 +170,7 @@ export interface DiagramSpec {
   timeline?: DiagramTimeline;
   journey?: DiagramJourney;
   quadrant?: DiagramQuadrant;
+  gitGraph?: DiagramGitGraph;
 }
 
 export const GANTT_METRICS = {
@@ -199,6 +226,17 @@ export const QUADRANT_METRICS = {
 
 export const QUADRANT_COLORS = ["#3fa76b", "#c58a2a", "#d45f57", "#4f8fe8"] as const;
 
+export const GITGRAPH_METRICS = {
+  width: 760,
+  left: 96,
+  right: 24,
+  top: 56,
+  bottom: 28,
+  laneHeight: 34,
+  minColumnWidth: 56,
+  dotRadius: 6,
+} as const;
+
 export const DIAGRAM_LIMITS = {
   sourceChars: 16000,
   nodes: 60,
@@ -219,6 +257,8 @@ export const DIAGRAM_LIMITS = {
   journeyActorsPerStep: 6,
   journeyActors: 16,
   quadrantPoints: 40,
+  gitgraphCommits: 40,
+  gitgraphBranches: 8,
   labelChars: 120,
   canvas: 3200,
 } as const;
@@ -1918,6 +1958,175 @@ function parseMermaidQuadrant(lines: string[]): DiagramSpec | null {
   });
 }
 
+function parseMermaidGitGraph(lines: string[]): DiagramSpec | null {
+  let title = "";
+  const branchNames: string[] = ["main"];
+  const branchLanes = new Map<string, number>([["main", 0]]);
+  const tips = new Map<string, number | null>([["main", null]]);
+  const commits: DiagramGitCommit[] = [];
+  const explicitIds = new Map<string, number>();
+  let current = "main";
+
+  const parseAttrs = (text: string) => {
+    const attrs: { id?: string; tag?: string; type?: DiagramGitCommitType; parent?: string } = {};
+    let rest = text.trim();
+    const attrRe = /^(id|tag|type|msg|parent)\s*:\s*(?:"([^"]*)"|'([^']*)'|([^\s]+))\s*/i;
+    while (rest) {
+      const match = attrRe.exec(rest);
+      if (!match) return null;
+      const key = match[1].toLowerCase();
+      const value = match[2] ?? match[3] ?? match[4] ?? "";
+      if (key === "type") {
+        const lower = value.toLowerCase();
+        if (lower !== "normal" && lower !== "reverse" && lower !== "highlight") return null;
+        attrs.type = lower;
+      } else if (key === "id") {
+        const id = cleanLabel(value, "");
+        if (!id) return null;
+        attrs.id = id;
+      } else if (key === "tag") {
+        const tag = cleanLabel(value, "");
+        if (!tag) return null;
+        attrs.tag = tag;
+      } else if (key === "parent") {
+        const parent = cleanLabel(value, "");
+        if (!parent) return null;
+        attrs.parent = parent;
+      }
+      rest = rest.slice(match[0].length).trim();
+    }
+    return attrs;
+  };
+
+  for (const raw of lines.slice(1)) {
+    const line = raw.trim().replace(/;+\s*$/, "");
+    if (!line || line.startsWith("%%")) continue;
+    if (/^title\b/i.test(line)) {
+      const value = unquoteXYLabel(line.replace(/^title\b/i, "").trim());
+      if (!value) return null;
+      title = cleanLabel(value);
+      continue;
+    }
+    if (/^showCommitLabel\b/i.test(line)) continue;
+    if (/^commit\b/i.test(line)) {
+      const attrs = parseAttrs(line.replace(/^commit\b/i, ""));
+      if (!attrs) return null;
+      if (commits.length >= DIAGRAM_LIMITS.gitgraphCommits) return null;
+      const index = commits.length;
+      if (attrs.id) {
+        if (explicitIds.has(attrs.id)) return null;
+        explicitIds.set(attrs.id, index);
+      }
+      commits.push({
+        index,
+        id: attrs.id ?? `#${index + 1}`,
+        branch: current,
+        lane: branchLanes.get(current) ?? 0,
+        tag: attrs.tag ?? "",
+        type: attrs.type ?? "normal",
+        parent: tips.get(current) ?? null,
+        mergeParent: null,
+      });
+      tips.set(current, index);
+      continue;
+    }
+    if (/^branch\b/i.test(line)) {
+      const rawName = line
+        .replace(/^branch\b/i, "")
+        .replace(/\s+order\s*:\s*\d+\s*$/i, "")
+        .trim();
+      const name = cleanLabel(unquoteXYLabel(rawName), "");
+      if (!name || branchLanes.has(name)) return null;
+      if (branchNames.length >= DIAGRAM_LIMITS.gitgraphBranches) return null;
+      branchNames.push(name);
+      branchLanes.set(name, branchNames.length - 1);
+      tips.set(name, tips.get(current) ?? null);
+      current = name;
+      continue;
+    }
+    if (/^(?:checkout|switch)\b/i.test(line)) {
+      const name = cleanLabel(unquoteXYLabel(line.replace(/^(?:checkout|switch)\b/i, "").trim()), "");
+      if (!name || !branchLanes.has(name)) return null;
+      current = name;
+      continue;
+    }
+    if (/^merge\b/i.test(line)) {
+      const mergeMatch = /^(?:"([^"]+)"|'([^']+)'|([^\s]+))(.*)$/.exec(line.replace(/^merge\b/i, "").trim());
+      if (!mergeMatch) return null;
+      const name = cleanLabel(unquoteXYLabel(mergeMatch[1] ?? mergeMatch[2] ?? mergeMatch[3] ?? ""), "");
+      if (!name || !branchLanes.has(name) || name === current) return null;
+      const otherTip = tips.get(name) ?? null;
+      if (otherTip === null) return null;
+      const attrs = parseAttrs(mergeMatch[4] ?? "");
+      if (!attrs) return null;
+      if (commits.length >= DIAGRAM_LIMITS.gitgraphCommits) return null;
+      const index = commits.length;
+      if (attrs.id) {
+        if (explicitIds.has(attrs.id)) return null;
+        explicitIds.set(attrs.id, index);
+      }
+      commits.push({
+        index,
+        id: attrs.id ?? `#${index + 1}`,
+        branch: current,
+        lane: branchLanes.get(current) ?? 0,
+        tag: attrs.tag ?? "",
+        type: attrs.type ?? "normal",
+        parent: tips.get(current) ?? null,
+        mergeParent: otherTip,
+      });
+      tips.set(current, index);
+      continue;
+    }
+    if (/^cherry-pick\b/i.test(line)) {
+      const attrs = parseAttrs(line.replace(/^cherry-pick\b/i, ""));
+      if (!attrs || !attrs.id) return null;
+      const sourceIndex = explicitIds.get(attrs.id);
+      if (sourceIndex === undefined) return null;
+      if (attrs.parent && !explicitIds.has(attrs.parent)) return null;
+      if (commits.length >= DIAGRAM_LIMITS.gitgraphCommits) return null;
+      const index = commits.length;
+      commits.push({
+        index,
+        id: attrs.id,
+        branch: current,
+        lane: branchLanes.get(current) ?? 0,
+        tag: attrs.tag ?? "",
+        type: attrs.type ?? commits[sourceIndex].type,
+        parent: tips.get(current) ?? null,
+        mergeParent: null,
+      });
+      tips.set(current, index);
+      continue;
+    }
+    return null;
+  }
+  if (!commits.length) return null;
+
+  const branches: DiagramGitBranch[] = branchNames.map((name, lane) => ({
+    name,
+    lane,
+    color: DIAGRAM_PALETTE[lane % DIAGRAM_PALETTE.length],
+  }));
+  const usable = Math.max(
+    commits.length * GITGRAPH_METRICS.minColumnWidth,
+    GITGRAPH_METRICS.width - GITGRAPH_METRICS.left - GITGRAPH_METRICS.right,
+  );
+  const columnWidth = usable / commits.length;
+  const width = Math.ceil(GITGRAPH_METRICS.left + usable + GITGRAPH_METRICS.right);
+  const height = GITGRAPH_METRICS.top + branches.length * GITGRAPH_METRICS.laneHeight + GITGRAPH_METRICS.bottom;
+
+  return fitCanvas({
+    kind: "mermaid",
+    title: "Mermaid git graph",
+    width,
+    height,
+    nodes: [],
+    edges: [],
+    gitGraph: { title, branches, commits, columnWidth },
+  });
+}
+
 function parseMermaid(source: string): DiagramSpec | null {
   const lines = source
     .split(/\r?\n/)
@@ -1935,6 +2144,7 @@ function parseMermaid(source: string): DiagramSpec | null {
   if (/^timeline\b/i.test(lines[0])) return parseMermaidTimeline(lines);
   if (/^journey\b/i.test(lines[0])) return parseMermaidJourney(lines);
   if (/^quadrantChart\b/i.test(lines[0])) return parseMermaidQuadrant(lines);
+  if (/^gitGraph\b/i.test(lines[0])) return parseMermaidGitGraph(lines);
   return null;
 }
 
