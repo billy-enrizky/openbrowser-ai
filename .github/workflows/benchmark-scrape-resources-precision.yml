@@ -17,7 +17,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Checkout measured candidate source
+        run: |
+          set -euo pipefail
+          git worktree add --detach /tmp/openbrowser-candidate 5cbb5269864e689add60bf4ada954b01b282fb0e
+          git -C /tmp/openbrowser-candidate rev-parse HEAD
+          git -C /tmp/openbrowser-candidate describe --tags
       - name: Provision pinned nine-arm toolchain
+        env:
+          CANDIDATE_SOURCE_DIR: /tmp/openbrowser-candidate
         run: bash .github/scripts/provision-cohort-0262.sh all_stages
       - name: Probe host CPU clock source
         run: |
