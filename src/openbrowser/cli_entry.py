@@ -573,6 +573,35 @@ def _read_daemon_status_line(sock, timeout: float) -> bytes:
     return bytes(buffer)
 
 
+def read_log_tail(path: str, lines: int = 15, chunk_size: int = 8192) -> str:
+    """Return the last ``lines`` lines of a text file without reading it whole.
+
+    Reads backward from the end in ``chunk_size`` blocks until enough newline
+    bytes have been seen, then decodes the collected suffix. An unreadable path
+    returns an empty string. The result matches
+    ``"\n".join(text.splitlines()[-lines:])`` over the complete file.
+    """
+    import os
+
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            position = handle.tell()
+            chunks: list[bytes] = []
+            newlines = 0
+            while position > 0 and newlines <= lines:
+                size = min(chunk_size, position)
+                position -= size
+                handle.seek(position)
+                chunk = handle.read(size)
+                chunks.append(chunk)
+                newlines += chunk.count(b"\n")
+            data = b"".join(reversed(chunks))
+    except OSError:
+        return ""
+    return "\n".join(data.decode("utf-8", "replace").splitlines()[-lines:])
+
+
 def _print_daemon_response_failure(
     output: str,
     error: str | None,
@@ -816,11 +845,7 @@ def _daemon_doctor_fast_path(argv: list[str]) -> bool:
             pid = None
     log_tail = ""
     if os.path.exists(log_path):
-        try:
-            with open(log_path, encoding="utf-8", errors="replace") as handle:
-                log_tail = "\n".join(handle.read().splitlines()[-15:])
-        except OSError:
-            log_tail = ""
+        log_tail = read_log_tail(log_path, 15)
 
     healthy = bool(status.success and payload and payload.get("state") == "ready")
     report = {

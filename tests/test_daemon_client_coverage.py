@@ -461,7 +461,7 @@ class TestDaemonClientStartDaemon:
             "openbrowser.daemon.client.get_pid_path", return_value=tmp_path / "daemon.pid"
         ), patch.object(client, "_daemon_owner_for_socket", return_value=None), patch(
             "openbrowser.daemon.client.socket_entry_identity", return_value=None
-        ):
+        ), patch.object(client, "_tail_log", return_value=""):
             with patch("openbrowser.daemon.client.DAEMON_DIR", MagicMock()):
                 with patch("openbrowser.daemon.client.DAEMON_START_TIMEOUT", 0.1):
                     with patch("os.open", return_value=3):

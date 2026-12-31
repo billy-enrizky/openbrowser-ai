@@ -592,10 +592,9 @@ if _mode in (CliMode.DAEMON, CliMode.WARM):
 					pid = None
 			log_tail = ''
 			if log_path.exists():
-				try:
-					log_tail = '\n'.join(log_path.read_text(encoding='utf-8', errors='replace').splitlines()[-15:])
-				except OSError:
-					log_tail = ''
+				from openbrowser.cli_entry import read_log_tail
+
+				log_tail = read_log_tail(str(log_path), 15)
 
 			healthy = bool(status.success and payload and payload.get('state') == 'ready')
 			if IS_WINDOWS:
