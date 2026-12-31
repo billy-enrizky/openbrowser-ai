@@ -1,4 +1,5 @@
 import { nativeHostFailure } from "./lib/native-host";
+import { clampWindow, pageTextExpression, windowOfText } from "./lib/page-text";
 import {
   createTabScopeGrant,
   PAGE_SNAPSHOT_TEXT_LIMIT,
@@ -391,6 +392,49 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         });
       } catch (error) {
         sendResponse({ ok: false, error: error instanceof Error ? error.message : "CDP page snapshot failed." });
+      } finally {
+        await detachUnlocked(tabId);
+      }
+    }).catch(() => undefined);
+    return true;
+  }
+  if (message?.type === "debugger.page_text") {
+    void serializeDebugger(async () => {
+      const tabId = Number(message.tabId);
+      const grant = grants.get(tabId);
+      if (!grant) {
+        sendResponse({ ok: false, error: "Tab has no active debugger grant." });
+        return;
+      }
+      try {
+        let current: chrome.tabs.Tab;
+        try {
+          current = await chrome.tabs.get(tabId);
+        } catch {
+          throw new Error("Tab is no longer available.");
+        }
+        if (!tabMatchesScopeGrant(current, grant)) {
+          throw new Error("Tab changed after debugger attachment. The debugger was detached.");
+        }
+        if (!chrome.debugger?.sendCommand) throw new Error("Debugger permission is not granted.");
+        const window = clampWindow(message.offset, message.limit);
+        const result = await chrome.debugger.sendCommand({ tabId }, "Runtime.evaluate", {
+          expression: pageTextExpression(window.offset, window.limit),
+          returnByValue: true,
+          awaitPromise: false,
+          userGesture: false,
+        });
+        const after = await chrome.tabs.get(tabId);
+        if (!tabMatchesScopeGrant(after, grant)) {
+          throw new Error("Tab changed while reading page data. The debugger was detached.");
+        }
+        const raw = (result as { result?: { value?: unknown } } | undefined)?.result?.value;
+        if (!raw || typeof raw !== "object" || Array.isArray(raw) || typeof (raw as Record<string, unknown>).text !== "string") {
+          throw new Error("Page text returned no data.");
+        }
+        sendResponse({ ok: true, result: windowOfText((raw as { text: string }).text, window.offset, window.limit) });
+      } catch (error) {
+        sendResponse({ ok: false, error: error instanceof Error ? error.message : "Reading the page failed." });
       } finally {
         await detachUnlocked(tabId);
       }
