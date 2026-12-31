@@ -98,6 +98,21 @@ export interface DiagramTimeline {
   periods: DiagramTimelinePeriod[];
 }
 
+export interface DiagramJourneyStep {
+  label: string;
+  section: string;
+  score: number;
+  actors: string[];
+  color: string;
+}
+
+export interface DiagramJourney {
+  title: string;
+  sections: string[];
+  actors: string[];
+  steps: DiagramJourneyStep[];
+}
+
 export interface DiagramSpec {
   kind: DiagramKind;
   title: string;
@@ -109,6 +124,7 @@ export interface DiagramSpec {
   xyChart?: DiagramXYChart;
   gantt?: DiagramGantt;
   timeline?: DiagramTimeline;
+  journey?: DiagramJourney;
 }
 
 export const GANTT_METRICS = {
@@ -134,6 +150,23 @@ export const TIMELINE_METRICS = {
   sectionHeight: 26,
 } as const;
 
+export const JOURNEY_METRICS = {
+  width: 760,
+  top: 44,
+  bottom: 16,
+  labelX: 16,
+  labelWidth: 196,
+  plotX: 236,
+  plotWidth: 320,
+  actorX: 572,
+  actorWidth: 172,
+  sectionHeight: 26,
+  rowHeight: 40,
+  dotRadius: 5.5,
+} as const;
+
+export const JOURNEY_SCORE_COLORS = ["#d45f57", "#c58a2a", "#8a8a2e", "#4f8fe8", "#3fa76b"] as const;
+
 export const DIAGRAM_LIMITS = {
   sourceChars: 16000,
   nodes: 60,
@@ -149,6 +182,10 @@ export const DIAGRAM_LIMITS = {
   timelinePeriods: 30,
   timelineSections: 12,
   timelineEventsPerPeriod: 4,
+  journeySteps: 40,
+  journeySections: 12,
+  journeyActorsPerStep: 6,
+  journeyActors: 16,
   labelChars: 120,
   canvas: 3200,
 } as const;
@@ -1681,6 +1718,88 @@ function parseMermaidTimeline(lines: string[]): DiagramSpec | null {
   });
 }
 
+function parseMermaidJourney(lines: string[]): DiagramSpec | null {
+  let title = "";
+  let currentSection = "";
+  const sectionOrder: string[] = [];
+  const actorOrder: string[] = [];
+  const drafts: Array<{ label: string; section: string; score: number; actors: string[] }> = [];
+
+  for (const raw of lines.slice(1)) {
+    const line = raw.trim().replace(/;+\s*$/, "");
+    if (!line || line.startsWith("%%")) continue;
+    if (/^section\b/i.test(line)) {
+      const name = cleanLabel(line.replace(/^section\b/i, "").trim(), `Section ${sectionOrder.length + 1}`);
+      currentSection = name;
+      if (!sectionOrder.includes(name)) {
+        if (sectionOrder.length >= DIAGRAM_LIMITS.journeySections) return null;
+        sectionOrder.push(name);
+      }
+      continue;
+    }
+    const stepMatch = /^(.*)\s*:\s*([1-5])\s*:\s*(.+)$/.exec(line);
+    if (!stepMatch) {
+      if (/^title\b/i.test(line)) {
+        const value = unquoteXYLabel(line.replace(/^title\b/i, "").trim());
+        if (value) title = cleanLabel(value);
+        continue;
+      }
+      return null;
+    }
+    const label = cleanLabel(unquoteXYLabel(stepMatch[1]), "");
+    if (!label) return null;
+    const score = Number(stepMatch[2]);
+    const actors = stepMatch[3]
+      .split(",")
+      .map((part) => cleanLabel(part, ""))
+      .filter(Boolean);
+    if (!actors.length || actors.length > DIAGRAM_LIMITS.journeyActorsPerStep) return null;
+    for (const actor of actors) {
+      if (!actorOrder.includes(actor)) {
+        if (actorOrder.length >= DIAGRAM_LIMITS.journeyActors) return null;
+        actorOrder.push(actor);
+      }
+    }
+    if (drafts.length >= DIAGRAM_LIMITS.journeySteps) return null;
+    drafts.push({ label, section: currentSection, score, actors });
+  }
+  if (!drafts.length) return null;
+
+  let sections: string[] = [];
+  if (sectionOrder.length > 0) {
+    for (const draft of drafts) if (!draft.section) draft.section = "Other";
+    if (drafts.some((draft) => draft.section === "Other") && !sectionOrder.includes("Other")) {
+      if (sectionOrder.length >= DIAGRAM_LIMITS.journeySections) return null;
+      sectionOrder.push("Other");
+    }
+    sections = sectionOrder.filter((name) => drafts.some((draft) => draft.section === name));
+  }
+
+  const steps: DiagramJourneyStep[] = drafts.map((draft) => ({
+    label: draft.label,
+    section: draft.section,
+    score: draft.score,
+    actors: draft.actors,
+    color: JOURNEY_SCORE_COLORS[draft.score - 1],
+  }));
+
+  const height =
+    JOURNEY_METRICS.top +
+    sections.length * JOURNEY_METRICS.sectionHeight +
+    steps.length * JOURNEY_METRICS.rowHeight +
+    JOURNEY_METRICS.bottom;
+
+  return fitCanvas({
+    kind: "mermaid",
+    title: "Mermaid journey",
+    width: JOURNEY_METRICS.width,
+    height,
+    nodes: [],
+    edges: [],
+    journey: { title, sections, actors: actorOrder, steps },
+  });
+}
+
 function parseMermaid(source: string): DiagramSpec | null {
   const lines = source
     .split(/\r?\n/)
@@ -1696,6 +1815,7 @@ function parseMermaid(source: string): DiagramSpec | null {
   if (/^xychart\b/i.test(lines[0])) return parseMermaidXYChart(lines);
   if (/^gantt\b/i.test(lines[0])) return parseMermaidGantt(lines);
   if (/^timeline\b/i.test(lines[0])) return parseMermaidTimeline(lines);
+  if (/^journey\b/i.test(lines[0])) return parseMermaidJourney(lines);
   return null;
 }
 

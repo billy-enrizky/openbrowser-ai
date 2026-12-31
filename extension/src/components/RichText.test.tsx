@@ -560,6 +560,41 @@ describe("RichText rendering", () => {
     expect(svg?.querySelectorAll(".rich-diagram-timeline-section")).toHaveLength(2);
   });
 
+  it("renders a mermaid journey with sections, scores, and actors as a local SVG", async () => {
+    await render(
+      [
+        "```mermaid",
+        "journey",
+        '  title "Checkout flow"',
+        "  section Discover",
+        "    Search product: 4: Shopper",
+        "    Compare prices: 3: Shopper, Reviewer",
+        "  section Checkout",
+        "    Enter address: 2: Shopper",
+        "    Pay: 5: Shopper",
+        "```",
+      ].join("\n"),
+    );
+    const figure = container.querySelector<HTMLElement>("[data-testid=rich-diagram]");
+    expect(figure).not.toBeNull();
+    expect(figure?.getAttribute("data-diagram-kind")).toBe("mermaid");
+    expect(figure?.getAttribute("data-diagram-journey-steps")).toBe("4");
+    expect(figure?.getAttribute("data-diagram-journey-sections")).toBe("2");
+    expect(figure?.getAttribute("data-diagram-journey-actors")).toBe("2");
+    expect(figure?.textContent).toContain("4 steps · 2 sections · 2 actors");
+    const svg = figure?.querySelector("svg[role=img]");
+    expect(svg?.querySelector("title")?.textContent).toContain("Mermaid journey");
+    expect(svg?.textContent).toContain("Checkout flow");
+    expect(svg?.textContent).toContain("Search product");
+    expect(svg?.textContent).toContain("Shopper");
+    expect(svg?.querySelectorAll(".rich-diagram-journey-step")).toHaveLength(4);
+    expect(svg?.querySelectorAll(".rich-diagram-journey-dot")).toHaveLength(4);
+    expect(svg?.querySelectorAll(".rich-diagram-journey-section")).toHaveLength(2);
+    expect(svg?.querySelectorAll(".rich-diagram-journey-section-band")).toHaveLength(2);
+    expect(svg?.querySelectorAll(".rich-diagram-journey-axis-tick")).toHaveLength(5);
+    expect(svg?.querySelectorAll(".rich-diagram-journey-line")).toHaveLength(1);
+  });
+
   it("renders drawio and excalidraw fences through the same safe diagram path", async () => {
     const drawio = `<mxGraphModel><root><mxCell id="a" value="Start" vertex="1" parent="1"><mxGeometry x="10" y="10" width="120" height="50" as="geometry"/></mxCell></root></mxGraphModel>`;
     await render(["```drawio", drawio, "```"].join("\n"));
