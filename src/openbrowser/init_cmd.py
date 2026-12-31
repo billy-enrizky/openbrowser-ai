@@ -37,8 +37,12 @@ console = Console()
 TEMPLATE_REPO_URL = 'https://raw.githubusercontent.com/billy-enrizky/openbrowser-ai/main/examples'
 
 # Export for backward compatibility with cli.py
-# Templates are fetched at runtime via _get_template_list()
+# Templates are resolved by _get_template_list() from the bundled manifest first.
 INIT_TEMPLATES: dict[str, Any] = {}
+
+# Bundled copy of examples/templates.json and every template file it names, so
+# `init --list` and `init --template` work offline without a GitHub round trip.
+BUNDLED_TEMPLATES_PATH = Path(__file__).with_name('cli_templates') / 'bundled_templates.json'
 
 
 def _fetch_template_list() -> dict[str, Any] | None:
@@ -56,12 +60,54 @@ def _fetch_template_list() -> dict[str, Any] | None:
 		return None
 
 
+def _load_bundled_templates() -> tuple[dict[str, Any], dict[str, str]] | None:
+	"""
+	Load the bundled template manifest and file contents.
+
+	Returns (templates, files) when the bundle exists and is well formed, None otherwise.
+	"""
+	try:
+		payload = json.loads(BUNDLED_TEMPLATES_PATH.read_text(encoding='utf-8'))
+	except (OSError, ValueError):
+		return None
+	if not isinstance(payload, dict):
+		return None
+	templates = payload.get('templates')
+	files = payload.get('files')
+	if not isinstance(templates, dict) or not templates or not isinstance(files, dict):
+		return None
+	for name, info in templates.items():
+		if not isinstance(name, str) or not isinstance(info, dict) or not isinstance(info.get('file'), str):
+			return None
+	for file_path, content in files.items():
+		if not isinstance(file_path, str) or not isinstance(content, str):
+			return None
+	return templates, files
+
+
+def _bundled_template_list() -> dict[str, Any] | None:
+	"""Return the bundled template manifest, or None when the bundle is unavailable."""
+	bundled = _load_bundled_templates()
+	return bundled[0] if bundled is not None else None
+
+
+def _bundled_template_content(file_path: str) -> str | None:
+	"""Return one bundled template file, or None when the bundle does not carry it."""
+	bundled = _load_bundled_templates()
+	if bundled is None:
+		return None
+	return bundled[1].get(file_path)
+
+
 def _get_template_list() -> dict[str, Any]:
 	"""
-	Get template list from GitHub.
+	Get the template manifest: the bundled copy first, GitHub when the bundle is unavailable.
 
-	Raises FileNotFoundError if GitHub fetch fails.
+	Raises FileNotFoundError if neither source yields a manifest.
 	"""
+	templates = _bundled_template_list()
+	if templates is not None:
+		return templates
 	templates = _fetch_template_list()
 	if templates is not None:
 		return templates
@@ -98,10 +144,13 @@ def _fetch_binary_from_github(file_path: str) -> bytes | None:
 
 def _get_template_content(file_path: str) -> str:
 	"""
-	Get template file content from GitHub.
+	Get one template file: the bundled copy first, GitHub when the bundle does not carry it.
 
-	Raises exception if fetch fails.
+	Raises FileNotFoundError if neither source yields the file.
 	"""
+	content = _bundled_template_content(file_path)
+	if content is not None:
+		return content
 	content = _fetch_from_github(file_path)
 
 	if content is not None:
