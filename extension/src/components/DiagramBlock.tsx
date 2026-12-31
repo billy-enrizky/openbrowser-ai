@@ -1,6 +1,7 @@
 import { useId, useMemo } from "react";
 import {
   DIAGRAM_LIMITS,
+  DIAGRAM_PALETTE,
   parseDiagram,
   type DiagramEdge,
   type DiagramKind,
@@ -8,6 +9,8 @@ import {
   type DiagramPie,
   type DiagramPieSlice,
   type DiagramSpec,
+  type DiagramXYChart,
+  type DiagramXYSeries,
 } from "../lib/diagrams";
 
 const SOURCE_PREVIEW_CHARS = 4000;
@@ -261,6 +264,269 @@ function DiagramPieChart({ pie }: { pie: DiagramPie }) {
   );
 }
 
+function roundXY(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+function formatXYNumber(value: number): string {
+  const abs = Math.abs(value);
+  if (abs >= 1_000_000) return `${roundXY(value / 1_000_000)}M`;
+  if (abs >= 10_000) return `${roundXY(value / 1_000)}K`;
+  return String(roundXY(value));
+}
+
+function shortXYLabel(value: string): string {
+  return value.length > 14 ? `${value.slice(0, 13)}…` : value;
+}
+
+function shortXYAxisLabel(value: string): string {
+  return value.length > 28 ? `${value.slice(0, 27)}…` : value;
+}
+
+function DiagramXYChartView({ chart, width, height }: { chart: DiagramXYChart; width: number; height: number }) {
+  const top = chart.title ? 42 : 24;
+  const margin = { left: 58, right: 24, top, bottom: 46 };
+  const plotWidth = Math.max(40, width - margin.left - margin.right);
+  const plotHeight = Math.max(40, height - margin.top - margin.bottom);
+  const categoryCount = Math.max(chart.categories.length, 1);
+  const band = (chart.horizontal ? plotHeight : plotWidth) / categoryCount;
+  const range = chart.max - chart.min;
+  const clampValue = (value: number) => Math.min(chart.max, Math.max(chart.min, value));
+  const valueToX = (value: number) => margin.left + plotWidth * ((clampValue(value) - chart.min) / range);
+  const valueToY = (value: number) => margin.top + plotHeight * (1 - (clampValue(value) - chart.min) / range);
+  const categoryCenter = (index: number) =>
+    chart.horizontal ? margin.top + band * (index + 0.5) : margin.left + band * (index + 0.5);
+  const baseline = clampValue(0);
+  const ticks = Array.from({ length: 5 }, (_, index) => chart.min + (range * index) / 4);
+  const barSeries = chart.series.filter((item) => item.kind === "bar");
+  const barGroupSize = Math.max(1, barSeries.length);
+  const labelEvery = Math.max(1, Math.ceil(categoryCount / 10));
+  const perCategoryBarColor = barSeries.length === 1 && chart.series.length === 1;
+  const pointCount = chart.series.reduce((sum, item) => sum + item.values.length, 0);
+  const legendOffsets: number[] = [];
+  let legendWidth = 0;
+  if (chart.series.length > 1) {
+    for (const series of chart.series) {
+      legendOffsets.push(legendWidth);
+      legendWidth += 26 + series.name.length * 6.4;
+    }
+  }
+
+  const seriesPath = (series: DiagramXYSeries): string => {
+    let path = "";
+    let started = false;
+    series.values.forEach((value, index) => {
+      if (index >= chart.categories.length) {
+        started = false;
+        return;
+      }
+      const x = chart.horizontal ? valueToX(value) : categoryCenter(index);
+      const y = chart.horizontal ? categoryCenter(index) : valueToY(value);
+      path += `${started ? "L" : "M"} ${roundXY(x)} ${roundXY(y)} `;
+      started = true;
+    });
+    return path.trim();
+  };
+
+  return (
+    <g
+      className="rich-diagram-xy"
+      data-xy-horizontal={chart.horizontal ? "true" : "false"}
+      data-xy-points={pointCount}
+      data-xy-series={chart.series.length}
+    >
+      {chart.title ? (
+        <text className="rich-diagram-xy-title" x={width / 2} y={18} textAnchor="middle" aria-hidden="true">
+          {chart.title.length > 56 ? `${chart.title.slice(0, 55)}…` : chart.title}
+        </text>
+      ) : null}
+      {chart.series.length > 1 ? (
+        <g className="rich-diagram-xy-legend" transform={`translate(${Math.max(margin.left, width - margin.right - legendWidth)} ${chart.title ? 28 : 10})`}>
+          {chart.series.map((series, index) => (
+            <g key={`xy-legend-${index}`} transform={`translate(${legendOffsets[index]} 0)`}>
+              <rect className="rich-diagram-xy-swatch" x={0} y={0} width={10} height={10} rx={2} fill={series.color} />
+              <text className="rich-diagram-xy-legend-label" x={15} y={5} dominantBaseline="central" aria-hidden="true">
+                {series.name}
+              </text>
+            </g>
+          ))}
+        </g>
+      ) : null}
+      <g className="rich-diagram-xy-grid">
+        {ticks.map((tick, index) => {
+          const x = chart.horizontal ? valueToX(tick) : margin.left;
+          const y = chart.horizontal ? margin.top : valueToY(tick);
+          return (
+            <g key={`xy-tick-${index}`}>
+              <line
+                className="rich-diagram-xy-gridline"
+                x1={x}
+                y1={y}
+                x2={chart.horizontal ? x : margin.left + plotWidth}
+                y2={chart.horizontal ? margin.top + plotHeight : y}
+              />
+              <text
+                className="rich-diagram-xy-tick"
+                x={chart.horizontal ? x : margin.left - 8}
+                y={chart.horizontal ? height - margin.bottom + 16 : y}
+                textAnchor={chart.horizontal ? "middle" : "end"}
+                dominantBaseline="central"
+                aria-hidden="true"
+              >
+                {formatXYNumber(tick)}
+              </text>
+            </g>
+          );
+        })}
+      </g>
+      <g className="rich-diagram-xy-bars">
+        {chart.categories.map((category, categoryIndex) => {
+          if (categoryIndex % labelEvery !== 0) return null;
+          return (
+            <text
+              key={`xy-category-${categoryIndex}`}
+              className="rich-diagram-xy-label"
+              x={chart.horizontal ? margin.left - 8 : categoryCenter(categoryIndex)}
+              y={chart.horizontal ? categoryCenter(categoryIndex) : height - margin.bottom + 18}
+              textAnchor={chart.horizontal ? "end" : "middle"}
+              dominantBaseline="central"
+              aria-hidden="true"
+            >
+              {shortXYLabel(category)}
+            </text>
+          );
+        })}
+        {barSeries.map((series, seriesIndex) => {
+          const groupExtent = band * 0.68;
+          const slotExtent = groupExtent / barGroupSize;
+          const slotThickness = Math.max(2, slotExtent - 1.5);
+          return (
+            <g key={`xy-bar-series-${seriesIndex}`} className="rich-diagram-xy-bar-series">
+              {series.values.map((value, categoryIndex) => {
+                if (categoryIndex >= chart.categories.length) return null;
+                const color = perCategoryBarColor
+                  ? DIAGRAM_PALETTE[categoryIndex % DIAGRAM_PALETTE.length]
+                  : series.color;
+                const groupStart = categoryCenter(categoryIndex) - groupExtent / 2;
+                const slotStart = groupStart + seriesIndex * slotExtent + (slotExtent - slotThickness) / 2;
+                if (chart.horizontal) {
+                  const start = valueToX(baseline);
+                  const end = valueToX(value);
+                  return (
+                    <rect
+                      key={`xy-bar-${seriesIndex}-${categoryIndex}`}
+                      className="rich-diagram-xy-bar"
+                      x={Math.min(start, end)}
+                      y={slotStart}
+                      width={Math.max(1, Math.abs(end - start))}
+                      height={slotThickness}
+                      rx={2}
+                      fill={color}
+                      data-category={chart.categories[categoryIndex]}
+                      data-value={roundXY(value)}
+                    />
+                  );
+                }
+                const start = valueToY(baseline);
+                const end = valueToY(value);
+                return (
+                  <rect
+                    key={`xy-bar-${seriesIndex}-${categoryIndex}`}
+                    className="rich-diagram-xy-bar"
+                    x={slotStart}
+                    y={Math.min(start, end)}
+                    width={slotThickness}
+                    height={Math.max(1, Math.abs(end - start))}
+                    rx={2}
+                    fill={color}
+                    data-category={chart.categories[categoryIndex]}
+                    data-value={roundXY(value)}
+                  />
+                );
+              })}
+            </g>
+          );
+        })}
+      </g>
+      <g className="rich-diagram-xy-lines">
+        {chart.series
+          .filter((series) => series.kind === "line")
+          .map((series, seriesIndex) => (
+            <g key={`xy-line-series-${seriesIndex}`} className="rich-diagram-xy-line-series">
+              <path className="rich-diagram-xy-line" d={seriesPath(series)} fill="none" stroke={series.color} />
+              {series.values.map((value, categoryIndex) => {
+                if (categoryIndex >= chart.categories.length) return null;
+                const x = chart.horizontal ? valueToX(value) : categoryCenter(categoryIndex);
+                const y = chart.horizontal ? categoryCenter(categoryIndex) : valueToY(value);
+                return (
+                  <circle
+                    key={`xy-point-${seriesIndex}-${categoryIndex}`}
+                    className="rich-diagram-xy-point"
+                    cx={roundXY(x)}
+                    cy={roundXY(y)}
+                    r={4}
+                    fill={series.color}
+                    data-category={chart.categories[categoryIndex]}
+                    data-value={roundXY(value)}
+                  />
+                );
+              })}
+            </g>
+          ))}
+      </g>
+      {chart.horizontal ? (
+        <>
+          {chart.xLabel ? (
+            <text
+              className="rich-diagram-xy-axis-label"
+              transform={`translate(14 ${margin.top + plotHeight / 2}) rotate(-90)`}
+              textAnchor="middle"
+              aria-hidden="true"
+            >
+              {shortXYAxisLabel(chart.xLabel)}
+            </text>
+          ) : null}
+          {chart.yLabel ? (
+            <text
+              className="rich-diagram-xy-axis-label"
+              x={margin.left + plotWidth / 2}
+              y={height - 6}
+              textAnchor="middle"
+              aria-hidden="true"
+            >
+              {shortXYAxisLabel(chart.yLabel)}
+            </text>
+          ) : null}
+        </>
+      ) : (
+        <>
+          {chart.xLabel ? (
+            <text
+              className="rich-diagram-xy-axis-label"
+              x={margin.left + plotWidth / 2}
+              y={height - 6}
+              textAnchor="middle"
+              aria-hidden="true"
+            >
+              {shortXYAxisLabel(chart.xLabel)}
+            </text>
+          ) : null}
+          {chart.yLabel ? (
+            <text
+              className="rich-diagram-xy-axis-label"
+              transform={`translate(14 ${margin.top + plotHeight / 2}) rotate(-90)`}
+              textAnchor="middle"
+              aria-hidden="true"
+            >
+              {shortXYAxisLabel(chart.yLabel)}
+            </text>
+          ) : null}
+        </>
+      )}
+    </g>
+  );
+}
+
 function DiagramCanvas({ spec }: { spec: DiagramSpec }) {
   const idBase = useId().replace(/[^A-Za-z0-9_-]/g, "");
   const titleId = `diagram-title-${idBase}`;
@@ -272,12 +538,19 @@ function DiagramCanvas({ spec }: { spec: DiagramSpec }) {
     diamond: `diagram-diamond-${idBase}`,
     filledDiamond: `diagram-filled-diamond-${idBase}`,
   } as const;
+  const xyPointCount = spec.xyChart
+    ? spec.xyChart.series.reduce((sum, series) => sum + series.values.length, 0)
+    : 0;
   const title = spec.pie
     ? `${spec.title}: ${spec.pie.slices.length} ${spec.pie.slices.length === 1 ? "slice" : "slices"}`
-    : `${spec.title}: ${spec.nodes.length} nodes, ${spec.edges.length} edges`;
+    : spec.xyChart
+      ? `${spec.title}: ${xyPointCount} ${xyPointCount === 1 ? "point" : "points"}`
+      : `${spec.title}: ${spec.nodes.length} nodes, ${spec.edges.length} edges`;
   const description = spec.pie
     ? `Pie chart rendered locally from a bounded ${spec.kind} source with no remote resources.`
-    : `Diagram rendered locally from a bounded ${spec.kind} source with no remote resources.`;
+    : spec.xyChart
+      ? `Chart rendered locally from a bounded ${spec.kind} source with no remote resources.`
+      : `Diagram rendered locally from a bounded ${spec.kind} source with no remote resources.`;
 
   return (
     <svg
@@ -338,6 +611,8 @@ function DiagramCanvas({ spec }: { spec: DiagramSpec }) {
       </defs>
       {spec.pie ? (
         <DiagramPieChart pie={spec.pie} />
+      ) : spec.xyChart ? (
+        <DiagramXYChartView chart={spec.xyChart} width={spec.width} height={spec.height} />
       ) : (
         <>
           <g className="rich-diagram-edges">
@@ -417,15 +692,19 @@ export function DiagramBlock({ kind, source }: { kind: DiagramKind; source: stri
       data-diagram-nodes={spec.nodes.length}
       data-diagram-edges={spec.edges.length}
       data-diagram-slices={spec.pie ? spec.pie.slices.length : 0}
+      data-diagram-xy-points={spec.xyChart ? spec.xyChart.series.reduce((sum, series) => sum + series.values.length, 0) : 0}
+      data-diagram-xy-series={spec.xyChart ? spec.xyChart.series.length : 0}
     >
       <figcaption className="rich-diagram-head">
         <span className="rich-diagram-kind">{kindLabel}</span>
         <span className="rich-diagram-meta">
           {spec.pie
             ? `${spec.pie.slices.length} ${spec.pie.slices.length === 1 ? "slice" : "slices"}`
-            : `${spec.nodes.length} ${spec.nodes.length === 1 ? "node" : "nodes"} · ${spec.edges.length} ${
-                spec.edges.length === 1 ? "edge" : "edges"
-              }`}
+            : spec.xyChart
+              ? `${spec.xyChart.series.reduce((sum, series) => sum + series.values.length, 0)} points · ${spec.xyChart.series.length} series`
+              : `${spec.nodes.length} ${spec.nodes.length === 1 ? "node" : "nodes"} · ${spec.edges.length} ${
+                  spec.edges.length === 1 ? "edge" : "edges"
+                }`}
         </span>
       </figcaption>
       <DiagramCanvas spec={spec} />

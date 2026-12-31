@@ -46,6 +46,24 @@ export interface DiagramPie {
   slices: DiagramPieSlice[];
 }
 
+export interface DiagramXYSeries {
+  kind: "bar" | "line";
+  name: string;
+  values: number[];
+  color: string;
+}
+
+export interface DiagramXYChart {
+  title: string;
+  xLabel: string;
+  yLabel: string;
+  categories: string[];
+  series: DiagramXYSeries[];
+  min: number;
+  max: number;
+  horizontal: boolean;
+}
+
 export interface DiagramSpec {
   kind: DiagramKind;
   title: string;
@@ -54,6 +72,7 @@ export interface DiagramSpec {
   nodes: DiagramNode[];
   edges: DiagramEdge[];
   pie?: DiagramPie;
+  xyChart?: DiagramXYChart;
 }
 
 export const DIAGRAM_LIMITS = {
@@ -62,11 +81,14 @@ export const DIAGRAM_LIMITS = {
   edges: 120,
   elements: 200,
   pieSlices: 24,
+  xyCategories: 24,
+  xySeries: 4,
+  xyPoints: 96,
   labelChars: 120,
   canvas: 3200,
 } as const;
 
-const PIE_PALETTE = [
+export const DIAGRAM_PALETTE = [
   "#4f8fe8",
   "#3fa76b",
   "#c58a2a",
@@ -75,6 +97,13 @@ const PIE_PALETTE = [
   "#2b9cb0",
   "#8a8a2e",
   "#6f6fd0",
+] as const;
+
+const XY_PALETTE = [
+  "#4f8fe8",
+  "#c58a2a",
+  "#3fa76b",
+  "#b05fc4",
 ] as const;
 
 const HEX_COLOR = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
@@ -1025,7 +1054,7 @@ function parseMermaidPie(lines: string[]): DiagramSpec | null {
       percent: Math.round(fraction * 1000) / 10,
       startAngle,
       endAngle,
-      color: PIE_PALETTE[index % PIE_PALETTE.length],
+      color: DIAGRAM_PALETTE[index % DIAGRAM_PALETTE.length],
     };
   });
 
@@ -1037,6 +1066,209 @@ function parseMermaidPie(lines: string[]): DiagramSpec | null {
     nodes: [],
     edges: [],
     pie: { title, showData, cx, cy, radius, slices },
+  });
+}
+
+function unquoteXYLabel(value: string): string {
+  const trimmed = value.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+function parseXYList(raw: string): string[] | null {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("[") || !trimmed.endsWith("]")) return null;
+  const inner = trimmed.slice(1, -1).trim();
+  if (!inner) return [];
+  const parts: string[] = [];
+  let current = "";
+  let quote: string | null = null;
+  for (let index = 0; index < inner.length; index += 1) {
+    const char = inner[index];
+    if (quote) {
+      if (char === "\\" && index + 1 < inner.length) {
+        current += inner[index + 1];
+        index += 1;
+      } else if (char === quote) {
+        quote = null;
+      } else {
+        current += char;
+      }
+    } else if (char === '"' || char === "'") {
+      quote = char;
+    } else if (char === ",") {
+      parts.push(current.trim());
+      current = "";
+    } else {
+      current += char;
+    }
+  }
+  if (quote) return null;
+  parts.push(current.trim());
+  if (!parts.length || parts.some((part) => !part)) return null;
+  return parts;
+}
+
+function parseMermaidXYChart(lines: string[]): DiagramSpec | null {
+  const header = lines[0].trim();
+  const headerMatch = /^xychart(?:-beta)?\b/i.exec(header);
+  if (!headerMatch) return null;
+  let horizontal = false;
+  const headerTail = header.slice(headerMatch[0].length).trim();
+  if (headerTail) {
+    if (!/^horizontal\s*$/i.test(headerTail)) return null;
+    horizontal = true;
+  }
+
+  let title = "";
+  let xLabel = "";
+  let yLabel = "";
+  let categories: string[] = [];
+  let explicitMin: number | null = null;
+  let explicitMax: number | null = null;
+  let pointCount = 0;
+  const drafts: Array<{ kind: "bar" | "line"; values: number[] }> = [];
+
+  for (const raw of lines.slice(1)) {
+    const line = raw.trim().replace(/;+\s*$/, "");
+    if (!line || line.startsWith("%%")) continue;
+    if (/^horizontal\s*$/i.test(line)) {
+      horizontal = true;
+      continue;
+    }
+    if (/^title\b/i.test(line)) {
+      const value = line.replace(/^title\b/i, "").trim();
+      if (!value) return null;
+      title = cleanLabel(unquoteXYLabel(value));
+      continue;
+    }
+    if (/^x-axis\b/i.test(line)) {
+      let rest = line.replace(/^x-axis\b/i, "").trim();
+      if (rest.startsWith('"') || rest.startsWith("'")) {
+        const quote = rest[0];
+        const close = rest.indexOf(quote, 1);
+        if (close < 0) return null;
+        xLabel = cleanLabel(rest.slice(1, close));
+        rest = rest.slice(close + 1).trim();
+      }
+      const values = parseXYList(rest);
+      if (!values || values.length === 0 || values.length > DIAGRAM_LIMITS.xyCategories) return null;
+      categories = values.map((value, index) => cleanLabel(unquoteXYLabel(value), String(index + 1)));
+      continue;
+    }
+    if (/^y-axis\b/i.test(line)) {
+      let rest = line.replace(/^y-axis\b/i, "").trim();
+      if (rest.startsWith('"') || rest.startsWith("'")) {
+        const quote = rest[0];
+        const close = rest.indexOf(quote, 1);
+        if (close < 0) return null;
+        yLabel = cleanLabel(rest.slice(1, close));
+        rest = rest.slice(close + 1).trim();
+      }
+      if (rest) {
+        const bounds = /^(-?(?:\d+(?:\.\d+)?|\.\d+))\s*-->\s*(-?(?:\d+(?:\.\d+)?|\.\d+))$/.exec(rest);
+        if (!bounds) return null;
+        const low = Number(bounds[1]);
+        const high = Number(bounds[2]);
+        if (!Number.isFinite(low) || !Number.isFinite(high) || high <= low) return null;
+        if (Math.abs(low) > 1e12 || Math.abs(high) > 1e12) return null;
+        explicitMin = low;
+        explicitMax = high;
+      }
+      continue;
+    }
+    const seriesMatch = /^(bar|line)\b(.*)$/i.exec(line);
+    if (seriesMatch) {
+      const kind: "bar" | "line" = seriesMatch[1].toLowerCase() === "bar" ? "bar" : "line";
+      const parts = parseXYList(seriesMatch[2]);
+      if (!parts || parts.length === 0 || parts.length > DIAGRAM_LIMITS.xyCategories) return null;
+      const values = parts.map((part) => Number(part));
+      if (values.some((value) => !Number.isFinite(value) || Math.abs(value) > 1e12)) return null;
+      if (drafts.length >= DIAGRAM_LIMITS.xySeries) return null;
+      pointCount += values.length;
+      if (pointCount > DIAGRAM_LIMITS.xyPoints) return null;
+      drafts.push({ kind, values });
+    }
+  }
+
+  if (!drafts.length) return null;
+  const maxValues = Math.max(...drafts.map((draft) => draft.values.length));
+  if (categories.length === 0) {
+    categories = Array.from({ length: maxValues }, (_, index) => String(index + 1));
+  }
+  if (maxValues > categories.length) return null;
+
+  let barCount = 0;
+  let lineCount = 0;
+  const series: DiagramXYSeries[] = drafts.map((draft, index) => {
+    let name: string;
+    if (draft.kind === "bar") {
+      barCount += 1;
+      name = barCount === 1 ? "Bar" : `Bar ${barCount}`;
+    } else {
+      lineCount += 1;
+      name = lineCount === 1 ? "Line" : `Line ${lineCount}`;
+    }
+    return {
+      kind: draft.kind,
+      name,
+      values: draft.values,
+      color: XY_PALETTE[index % XY_PALETTE.length],
+    };
+  });
+
+  let min = 0;
+  let max = 1;
+  if (explicitMin === null || explicitMax === null) {
+    const allValues = series.flatMap((item) => item.values);
+    const hasBar = series.some((item) => item.kind === "bar");
+    if (hasBar) {
+      const low = Math.min(0, Math.min(...allValues));
+      const high = Math.max(0, Math.max(...allValues));
+      if (low === 0 && high === 0) {
+        min = 0;
+        max = 1;
+      } else if (low === 0) {
+        min = 0;
+        max = high * 1.08;
+      } else if (high === 0) {
+        min = low * 1.08;
+        max = 0;
+      } else {
+        const pad = (high - low) * 0.08;
+        min = low - pad;
+        max = high + pad;
+      }
+    } else {
+      let low = Math.min(...allValues);
+      let high = Math.max(...allValues);
+      if (low === high) {
+        low -= 1;
+        high += 1;
+      }
+      const pad = (high - low) * 0.08;
+      min = low - pad;
+      max = high + pad;
+    }
+  } else {
+    min = explicitMin;
+    max = explicitMax;
+  }
+  if (!(max > min)) return null;
+
+  return fitCanvas({
+    kind: "mermaid",
+    title: "Mermaid xychart",
+    width: 720,
+    height: 300,
+    nodes: [],
+    edges: [],
+    xyChart: { title, xLabel, yLabel, categories, series, min, max, horizontal },
   });
 }
 
@@ -1052,6 +1284,7 @@ function parseMermaid(source: string): DiagramSpec | null {
   if (/^classDiagram\b/.test(lines[0])) return parseMermaidClass(lines.slice(1));
   if (/^erDiagram\b/.test(lines[0])) return parseMermaidEr(lines.slice(1));
   if (/^pie\b/i.test(lines[0])) return parseMermaidPie(lines);
+  if (/^xychart\b/i.test(lines[0])) return parseMermaidXYChart(lines);
   return null;
 }
 

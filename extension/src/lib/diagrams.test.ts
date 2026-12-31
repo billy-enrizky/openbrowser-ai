@@ -328,6 +328,85 @@ describe("mermaid parsing", () => {
     expect(spec!.pie!.slices[0].label).not.toContain("<script");
   });
 
+  it("parses xychart-beta with title, labelled axes, categories, and bar and line series", () => {
+    const spec = parseDiagram(
+      "mermaid",
+      [
+        "xychart-beta",
+        '  title "Sales Revenue"',
+        '  x-axis "Month" [jan, feb, mar]',
+        '  y-axis "Revenue" 4000 --> 11000',
+        "  bar [5000, 6000, 7500]",
+        "  line [5200, 6400, 7000]",
+      ].join("\n"),
+    );
+    expect(spec).not.toBeNull();
+    expect(spec!.title).toBe("Mermaid xychart");
+    expect(spec!.nodes).toHaveLength(0);
+    expect(spec!.edges).toHaveLength(0);
+    const chart = spec!.xyChart!;
+    expect(chart.title).toBe("Sales Revenue");
+    expect(chart.xLabel).toBe("Month");
+    expect(chart.yLabel).toBe("Revenue");
+    expect(chart.categories).toEqual(["jan", "feb", "mar"]);
+    expect(chart.series.map((series) => [series.kind, series.name, series.values])).toEqual([
+      ["bar", "Bar", [5000, 6000, 7500]],
+      ["line", "Line", [5200, 6400, 7000]],
+    ]);
+    expect(chart.min).toBe(4000);
+    expect(chart.max).toBe(11000);
+    expect(chart.horizontal).toBe(false);
+    expect(new Set(chart.series.map((series) => series.color)).size).toBe(2);
+  });
+
+  it("supports horizontal xychart, inferred categories, and derived bounds", () => {
+    const spec = parseDiagram("mermaid", ["xychart-beta horizontal", "bar [4, 8, 6]", "line [5, 7, 6]"].join("\n"));
+    expect(spec).not.toBeNull();
+    const chart = spec!.xyChart!;
+    expect(chart.horizontal).toBe(true);
+    expect(chart.categories).toEqual(["1", "2", "3"]);
+    expect(chart.min).toBe(0);
+    expect(chart.max).toBeGreaterThanOrEqual(8);
+    expect(chart.series).toHaveLength(2);
+  });
+
+  it("rejects invalid xychart input and caps categories and series", () => {
+    expect(parseDiagram("mermaid", "xychart-beta")).toBeNull();
+    expect(parseDiagram("mermaid", ["xychart-beta", "x-axis [a, b]", "bar [1, 2, 3]"].join("\n"))).toBeNull();
+    expect(parseDiagram("mermaid", ["xychart-beta", "x-axis [a, b]", "bar [1, nope]"].join("\n"))).toBeNull();
+    expect(parseDiagram("mermaid", ["xychart-beta", "y-axis 5 --> 5", "x-axis [a]", "bar [5]"].join("\n"))).toBeNull();
+    expect(parseDiagram("mermaid", ["xychart-beta horizontal wide", "bar [1]"].join("\n"))).toBeNull();
+    const many = Array.from({ length: DIAGRAM_LIMITS.xyCategories + 1 }, (_, index) => `c${index}`).join(", ");
+    const manyValues = Array.from({ length: DIAGRAM_LIMITS.xyCategories + 1 }, () => "1").join(", ");
+    expect(parseDiagram("mermaid", ["xychart-beta", `x-axis [${many}]`, `bar [${manyValues}]`].join("\n"))).toBeNull();
+    const fiveSeries = ["xychart-beta", "x-axis [a]", ...Array.from({ length: DIAGRAM_LIMITS.xySeries + 1 }, () => "bar [1]")].join("\n");
+    expect(parseDiagram("mermaid", fiveSeries)).toBeNull();
+    const categories = Array.from({ length: DIAGRAM_LIMITS.xyCategories }, (_, index) => `c${index}`).join(", ");
+    const values = Array.from({ length: DIAGRAM_LIMITS.xyCategories }, () => "1").join(", ");
+    const capped = parseDiagram(
+      "mermaid",
+      ["xychart-beta", `x-axis [${categories}]`, ...Array.from({ length: DIAGRAM_LIMITS.xySeries }, () => `bar [${values}]`)].join("\n"),
+    );
+    expect(capped?.xyChart?.series).toHaveLength(DIAGRAM_LIMITS.xySeries);
+    expect(capped?.xyChart?.series.reduce((sum, series) => sum + series.values.length, 0)).toBe(DIAGRAM_LIMITS.xyPoints);
+  });
+
+  it("strips hostile markup from xychart labels", () => {
+    const spec = parseDiagram(
+      "mermaid",
+      [
+        "xychart-beta",
+        '  title "<script>window.__pwned=1</script>Latency"',
+        "  x-axis [<img src=x onerror=alert(1)>Jan, Feb]",
+        "  bar [1, 2]",
+      ].join("\n"),
+    );
+    expect(spec).not.toBeNull();
+    expect(spec!.xyChart!.title).toBe("Latency");
+    expect(spec!.xyChart!.categories[0]).toBe("Jan");
+    expect(spec!.xyChart!.categories.join(" ")).not.toContain("<");
+  });
+
   it("strips tags and caps long labels", () => {
     const long = "x".repeat(400);
     const spec = parseDiagram("mermaid", `flowchart TD\n  A["<script>alert(1)</script>${long}"]`);

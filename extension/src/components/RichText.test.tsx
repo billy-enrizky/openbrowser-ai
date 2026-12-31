@@ -463,6 +463,38 @@ describe("RichText rendering", () => {
     expect(svg?.querySelector(".rich-diagram-pie")?.getAttribute("data-show-data")).toBe("true");
   });
 
+  it("renders a mermaid xychart with bars, a line, axis labels, and points as a local SVG", async () => {
+    await render(
+      [
+        "```mermaid",
+        "xychart-beta",
+        '  title "Sales Revenue"',
+        '  x-axis "Month" [jan, feb, mar]',
+        '  y-axis "Revenue" 4000 --> 11000',
+        "  bar [5000, 6000, 7500]",
+        "  line [5200, 6400, 7000]",
+        "```",
+      ].join("\n"),
+    );
+    const figure = container.querySelector<HTMLElement>("[data-testid=rich-diagram]");
+    expect(figure).not.toBeNull();
+    expect(figure?.getAttribute("data-diagram-kind")).toBe("mermaid");
+    expect(figure?.getAttribute("data-diagram-xy-points")).toBe("6");
+    expect(figure?.getAttribute("data-diagram-xy-series")).toBe("2");
+    const svg = figure?.querySelector("svg[role=img]");
+    expect(svg?.querySelector("title")?.textContent).toContain("Mermaid xychart");
+    expect(svg?.textContent).toContain("Sales Revenue");
+    expect(svg?.textContent).toContain("Month");
+    expect(svg?.textContent).toContain("Revenue");
+    expect(svg?.textContent).toContain("jan");
+    expect(svg?.textContent).toContain("Bar");
+    expect(svg?.textContent).toContain("Line");
+    expect(svg?.querySelectorAll(".rich-diagram-xy-bar")).toHaveLength(3);
+    expect(svg?.querySelectorAll(".rich-diagram-xy-line")).toHaveLength(1);
+    expect(svg?.querySelectorAll(".rich-diagram-xy-point")).toHaveLength(3);
+    expect(svg?.querySelectorAll(".rich-diagram-xy-legend-label")).toHaveLength(2);
+  });
+
   it("renders drawio and excalidraw fences through the same safe diagram path", async () => {
     const drawio = `<mxGraphModel><root><mxCell id="a" value="Start" vertex="1" parent="1"><mxGeometry x="10" y="10" width="120" height="50" as="geometry"/></mxCell></root></mxGraphModel>`;
     await render(["```drawio", drawio, "```"].join("\n"));
