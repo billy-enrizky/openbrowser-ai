@@ -27,7 +27,6 @@ Version: 0.2.0
 
 | Permission | Why it is optional | User control |
 | --- | --- | --- |
-| `identity` | Run OAuth 2.0 Authorization Code with PKCE through `chrome.identity.launchWebAuthFlow`. | Requested only when the user chooses OAuth sign-in. |
 | `tabGroups` | Group agent-created tabs when the browser supports it. | Requested only when grouping is used. |
 | `downloads` | Download the OpenBrowser installer on Windows during setup. | Requested only on the first click of Download OpenBrowser. A refused request shows a normal download link instead. |
 | `downloads.open` | Open the downloaded OpenBrowser installer after the person clicks Open. | Requested together with `downloads`; the installer only runs when the person opens it. |
