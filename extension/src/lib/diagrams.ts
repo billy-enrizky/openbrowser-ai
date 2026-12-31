@@ -12,12 +12,16 @@ export interface DiagramNode {
   shape: DiagramNodeShape;
   fill?: string;
   stroke?: string;
+  detail?: string[];
 }
+
+export type DiagramEdgeMarker = "arrow" | "triangle" | "diamond" | "filledDiamond" | "none";
 
 export interface DiagramEdge {
   id: string;
   label: string;
   dashed: boolean;
+  marker?: DiagramEdgeMarker;
   x1: number;
   y1: number;
   x2: number;
@@ -578,6 +582,255 @@ function parseMermaidState(lines: string[]): DiagramSpec | null {
   return layoutFlow("mermaid", "Mermaid state diagram", [...drafts.values()], edges, "TD");
 }
 
+/* ------------------------------------------------------------------ */
+/* Mermaid classDiagram                                                */
+/* ------------------------------------------------------------------ */
+
+interface ClassDraft {
+  id: string;
+  label: string;
+  detail: string[];
+}
+
+const CLASS_NAME = /[A-Za-z_][A-Za-z0-9_]*/;
+const CLASS_ARROW_RE = /(<\|--|--\|>|<\|\.\.|\.\.\|>|\*--|--\*|o--|--o|-->|<--|\.\.>|<\.\.|--|\.\.)/;
+const CLASS_CARDINALITY = String.raw`(?:"[^"]*"|[0-9]+(?:\.[.*0-9]+)*|\*)`;
+
+function classIdBefore(text: string): string | null {
+  const cleaned = text
+    .trim()
+    .replace(new RegExp(String.raw`\s+${CLASS_CARDINALITY}\s*$`), "")
+    .trim();
+  const match = new RegExp(`(${CLASS_NAME.source})$`).exec(cleaned);
+  return match ? match[1] : null;
+}
+
+function classIdAfter(text: string): string | null {
+  const cleaned = text
+    .trim()
+    .replace(new RegExp(String.raw`^\s*${CLASS_CARDINALITY}\s+`), "")
+    .trim();
+  const match = new RegExp(`^${CLASS_NAME.source}`).exec(cleaned);
+  return match ? match[0] : null;
+}
+
+function classEdgeStyle(arrow: string): { dashed: boolean; marker: DiagramEdgeMarker; reverse: boolean } {
+  const dashed = arrow.includes("..");
+  const reverse = /^[<*o]/.test(arrow);
+  if (arrow.includes("|")) return { dashed, marker: "triangle", reverse };
+  if (arrow.includes("*")) return { dashed, marker: "filledDiamond", reverse };
+  if (arrow.includes("o")) return { dashed, marker: "diamond", reverse };
+  if (arrow.includes("<") || arrow.includes(">")) return { dashed, marker: "arrow", reverse };
+  return { dashed, marker: "none", reverse };
+}
+
+function layoutClassDiagram(
+  drafts: ClassDraft[],
+  edges: Array<{ from: string; to: string; label: string; dashed: boolean; marker: DiagramEdgeMarker }>,
+): DiagramSpec | null {
+  if (!drafts.length) return null;
+  const index = new Map(drafts.map((node, i) => [node.id, i]));
+  const outgoing: number[][] = drafts.map(() => []);
+  const incoming: number[] = drafts.map(() => 0);
+  for (const edge of edges) {
+    const from = index.get(edge.from);
+    const to = index.get(edge.to);
+    if (from === undefined || to === undefined || from === to) continue;
+    outgoing[from].push(to);
+    incoming[to] += 1;
+  }
+  const layers = Array.from<number>({ length: drafts.length }).fill(-1);
+  const queue: number[] = [];
+  for (let i = 0; i < drafts.length; i += 1) {
+    if (incoming[i] === 0) {
+      layers[i] = 0;
+      queue.push(i);
+    }
+  }
+  if (!queue.length) {
+    layers[0] = 0;
+    queue.push(0);
+  }
+  while (queue.length) {
+    const current = queue.shift()!;
+    for (const next of outgoing[current]) {
+      if (layers[next] === -1) {
+        layers[next] = layers[current] + 1;
+        queue.push(next);
+      }
+    }
+  }
+  let extra = 0;
+  for (let i = 0; i < drafts.length; i += 1) {
+    if (layers[i] === -1) {
+      layers[i] = extra % 6;
+      extra += 1;
+    }
+  }
+  const layerCount = Math.max(...layers) + 1;
+  const columns: number[][] = Array.from({ length: layerCount }, () => []);
+  for (let i = 0; i < drafts.length; i += 1) columns[layers[i]].push(i);
+
+  const nodeW = 224;
+  const gapX = 44;
+  const gapY = 48;
+  const margin = 28;
+  const detailLineH = 14;
+  const heights = drafts.map((draft) => 32 + Math.min(draft.detail.length, 12) * detailLineH + 8);
+
+  const layerWidths = columns.map((column) => column.length * nodeW + Math.max(0, column.length - 1) * gapX);
+  const totalW = Math.max(...layerWidths, 0);
+  const layerHeights = columns.map((column) => Math.max(...column.map((i) => heights[i])));
+  const totalH = layerHeights.reduce((sum, h) => sum + h, 0) + Math.max(0, layerCount - 1) * gapY;
+
+  const positions = Array.from({ length: drafts.length }, () => ({ x: 0, y: 0 }));
+  let cursorY = margin;
+  columns.forEach((column, layer) => {
+    const offsetX = margin + (totalW - layerWidths[layer]) / 2;
+    column.forEach((nodeIndex, row) => {
+      const h = heights[nodeIndex];
+      positions[nodeIndex] = {
+        x: offsetX + row * (nodeW + gapX),
+        y: cursorY + (layerHeights[layer] - h) / 2,
+      };
+    });
+    cursorY += layerHeights[layer] + gapY;
+  });
+
+  const nodes: DiagramNode[] = drafts.map((draft, i) => ({
+    id: draft.id,
+    label: draft.label,
+    x: positions[i].x,
+    y: positions[i].y,
+    w: nodeW,
+    h: heights[i],
+    shape: "rect",
+    ...(draft.detail.length ? { detail: draft.detail } : {}),
+  }));
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const laidOutEdges: DiagramEdge[] = [];
+  edges.forEach((edge, i) => {
+    const from = byId.get(edge.from);
+    const to = byId.get(edge.to);
+    if (!from || !to || from.id === to.id) return;
+    laidOutEdges.push({
+      id: `edge-${i}`,
+      label: edge.label,
+      dashed: edge.dashed,
+      marker: edge.marker,
+      x1: from.x + from.w / 2,
+      y1: from.y + from.h / 2,
+      x2: to.x + to.w / 2,
+      y2: to.y + to.h / 2,
+    });
+  });
+
+  return fitCanvas({
+    kind: "mermaid",
+    title: "Mermaid class diagram",
+    width: totalW + margin * 2,
+    height: totalH + margin * 2,
+    nodes,
+    edges: laidOutEdges,
+  });
+}
+
+function parseMermaidClass(lines: string[]): DiagramSpec | null {
+  const drafts = new Map<string, ClassDraft>();
+  const edges: Array<{ from: string; to: string; label: string; dashed: boolean; marker: DiagramEdgeMarker }> = [];
+  let current: ClassDraft | null = null;
+
+  const ensure = (id: string): ClassDraft | null => {
+    const existing = drafts.get(id);
+    if (existing) return existing;
+    if (drafts.size >= DIAGRAM_LIMITS.nodes) return null;
+    const created: ClassDraft = { id, label: id, detail: [] };
+    drafts.set(id, created);
+    return created;
+  };
+  const addDetail = (draft: ClassDraft, value: string) => {
+    const line = value.replace(/\s+/g, " ").trim().slice(0, DIAGRAM_LIMITS.labelChars);
+    if (!line || draft.detail.includes(line) || draft.detail.length >= 12) return;
+    draft.detail.push(line);
+  };
+  const skip = /^(?:%%|direction\b|note\b|link\b|click\b|cssClass\b|classDef\b|style\b)/i;
+
+  for (const raw of lines) {
+    const line = raw.trim().replace(/;+\s*$/, "");
+    if (!line) continue;
+    if (current) {
+      if (line === "}") {
+        current = null;
+        continue;
+      }
+      if (/^<<.*>>$/.test(line)) {
+        addDetail(current, `<<${line.replace(/^<<|>>$/g, "").replace(/[<>]/g, "").slice(0, 40)}>>`);
+        continue;
+      }
+      addDetail(current, cleanLabel(line));
+      continue;
+    }
+    if (skip.test(line)) continue;
+
+    const block = /^class\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{\s*$/.exec(line);
+    if (block) {
+      current = ensure(block[1]);
+      continue;
+    }
+
+    const annotation = /^<<\s*(.+?)\s*>>\s*([A-Za-z_][A-Za-z0-9_]*)?$/.exec(line);
+    if (annotation) {
+      const label = `<<${annotation[1].replace(/[<>]/g, "").slice(0, 40)}>>`;
+      if (annotation[2]) {
+        const draft = ensure(annotation[2]);
+        if (draft) addDetail(draft, label);
+      }
+      continue;
+    }
+
+    const colon = line.indexOf(":");
+    const body = colon >= 0 ? line.slice(0, colon).trim() : line;
+    const rest = colon >= 0 ? line.slice(colon + 1).trim() : "";
+
+    const arrow = CLASS_ARROW_RE.exec(body);
+    if (arrow) {
+      const fromId = classIdBefore(body.slice(0, arrow.index));
+      const toId = classIdAfter(body.slice(arrow.index + arrow[0].length));
+      if (fromId && toId) {
+        if (edges.length >= DIAGRAM_LIMITS.edges) return null;
+        const style = classEdgeStyle(arrow[0]);
+        ensure(fromId);
+        ensure(toId);
+        edges.push({
+          from: style.reverse ? toId : fromId,
+          to: style.reverse ? fromId : toId,
+          label: cleanLabel(rest),
+          dashed: style.dashed,
+          marker: style.marker,
+        });
+        continue;
+      }
+    }
+
+    if (rest) {
+      const memberClass = /^([A-Za-z_][A-Za-z0-9_]*)$/.exec(body);
+      if (memberClass) {
+        const draft = ensure(memberClass[1]);
+        if (draft) addDetail(draft, cleanLabel(rest));
+        continue;
+      }
+    }
+
+    const declaration = /^class\s+([A-Za-z_][A-Za-z0-9_]*)\b/.exec(line);
+    if (declaration) {
+      ensure(declaration[1]);
+    }
+  }
+
+  if (!drafts.size) return null;
+  return layoutClassDiagram([...drafts.values()], edges);
+}
+
 function parseMermaid(source: string): DiagramSpec | null {
   const lines = source
     .split(/\r?\n/)
@@ -587,6 +840,7 @@ function parseMermaid(source: string): DiagramSpec | null {
   if (/^(?:flowchart|graph)\b/i.test(lines[0])) return parseMermaidFlowchart(lines);
   if (/^sequenceDiagram\b/.test(lines[0])) return parseMermaidSequence(lines.slice(1));
   if (/^stateDiagram(?:-v2)?\b/.test(lines[0])) return parseMermaidState(lines.slice(1));
+  if (/^classDiagram\b/.test(lines[0])) return parseMermaidClass(lines.slice(1));
   return null;
 }
 

@@ -9285,6 +9285,24 @@ body {
 .rich-diagram-arrowhead {
   fill: var(--muted);
 }
+.rich-diagram-arrowhead-hollow {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.4;
+}
+.rich-diagram-label-header {
+  font-weight: 600;
+}
+.rich-diagram-divider {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+.rich-diagram-detail {
+  fill: var(--muted);
+  font-size: 10.5px;
+  pointer-events: none;
+  user-select: none;
+}
 .rich-diagram-edge-label {
   fill: var(--muted);
   font-size: 10.5px;

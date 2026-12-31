@@ -79,6 +79,39 @@ function DiagramNodeShape({ node }: { node: DiagramNode }) {
     </text>
   ) : null;
 
+  const detail = (node.detail ?? []).slice(0, 12);
+  const hasDetail = detail.length > 0 && node.shape !== "text" && node.shape !== "ellipse" && node.shape !== "diamond";
+  const classHeader = hasDetail ? (
+    <text
+      className="rich-diagram-label rich-diagram-label-header"
+      x={cx}
+      y={node.y + 18}
+      textAnchor="middle"
+      dominantBaseline="central"
+      aria-hidden="true"
+    >
+      {node.label.length > 30 ? `${node.label.slice(0, 29)}…` : node.label}
+    </text>
+  ) : null;
+  const classDetail = hasDetail ? (
+    <>
+      <line
+        className="rich-diagram-divider"
+        x1={node.x}
+        y1={node.y + 30}
+        x2={node.x + node.w}
+        y2={node.y + 30}
+      />
+      <text className="rich-diagram-detail" x={node.x + 10} y={node.y + 44} aria-hidden="true">
+        {detail.map((line, index) => (
+          <tspan key={`${node.id}-detail-${index}`} x={node.x + 10} dy={index === 0 ? 0 : 14}>
+            {line.length > 40 ? `${line.slice(0, 39)}…` : line}
+          </tspan>
+        ))}
+      </text>
+    </>
+  ) : null;
+
   if (node.shape === "text") {
     return (
       <g className="rich-diagram-node" data-node-id={node.id} data-node-shape="text">
@@ -117,7 +150,14 @@ function DiagramNodeShape({ node }: { node: DiagramNode }) {
         rx={node.shape === "round" ? 12 : 5}
         style={style}
       />
-      {label}
+      {hasDetail ? (
+        <>
+          {classHeader}
+          {classDetail}
+        </>
+      ) : (
+        label
+      )}
     </g>
   );
 }
@@ -127,6 +167,12 @@ function DiagramCanvas({ spec }: { spec: DiagramSpec }) {
   const titleId = `diagram-title-${idBase}`;
   const descId = `diagram-desc-${idBase}`;
   const markerId = `diagram-arrow-${idBase}`;
+  const markerIds = {
+    arrow: markerId,
+    triangle: `diagram-triangle-${idBase}`,
+    diamond: `diagram-diamond-${idBase}`,
+    filledDiamond: `diagram-filled-diamond-${idBase}`,
+  } as const;
   const title = `${spec.title}: ${spec.nodes.length} nodes, ${spec.edges.length} edges`;
   const description = `Diagram rendered locally from a bounded ${spec.kind} source with no remote resources.`;
 
@@ -153,10 +199,44 @@ function DiagramCanvas({ spec }: { spec: DiagramSpec }) {
         >
           <path className="rich-diagram-arrowhead" d="M 0 0 L 10 5 L 0 10 z" />
         </marker>
+        <marker
+          id={markerIds.triangle}
+          viewBox="0 0 10 10"
+          refX="9"
+          refY="5"
+          markerWidth="9"
+          markerHeight="9"
+          orient="auto-start-reverse"
+        >
+          <path className="rich-diagram-arrowhead rich-diagram-arrowhead-hollow" d="M 0 0 L 10 5 L 0 10 z" />
+        </marker>
+        <marker
+          id={markerIds.diamond}
+          viewBox="0 0 10 10"
+          refX="9"
+          refY="5"
+          markerWidth="9"
+          markerHeight="9"
+          orient="auto-start-reverse"
+        >
+          <path className="rich-diagram-arrowhead rich-diagram-arrowhead-hollow" d="M 0 5 L 5 0 L 10 5 L 5 10 z" />
+        </marker>
+        <marker
+          id={markerIds.filledDiamond}
+          viewBox="0 0 10 10"
+          refX="9"
+          refY="5"
+          markerWidth="9"
+          markerHeight="9"
+          orient="auto-start-reverse"
+        >
+          <path className="rich-diagram-arrowhead" d="M 0 5 L 5 0 L 10 5 L 5 10 z" />
+        </marker>
       </defs>
       <g className="rich-diagram-edges">
         {spec.edges.map((edge) => {
           const label = edgeLabelPosition(edge);
+          const marker = edge.marker ?? "arrow";
           return (
             <g key={edge.id} className="rich-diagram-edge-group" data-edge-id={edge.id}>
               <line
@@ -166,7 +246,7 @@ function DiagramCanvas({ spec }: { spec: DiagramSpec }) {
                 x2={edge.x2}
                 y2={edge.y2}
                 strokeDasharray={edge.dashed ? "6 4" : undefined}
-                markerEnd={`url(#${markerId})`}
+                markerEnd={marker === "none" ? undefined : `url(#${markerIds[marker]})`}
               />
               {edge.label ? (
                 <text

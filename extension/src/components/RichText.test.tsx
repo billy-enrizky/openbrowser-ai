@@ -382,6 +382,36 @@ describe("RichText rendering", () => {
     expect(details?.querySelector("pre")?.textContent).toContain("flowchart TD");
   });
 
+  it("renders a mermaid class diagram with members and relation markers as a local SVG", async () => {
+    await render(
+      [
+        "```mermaid",
+        "classDiagram",
+        "  class Animal {",
+        "    +eat()",
+        "  }",
+        "  class Duck",
+        "  Animal <|-- Duck : inherits",
+        "```",
+      ].join("\n"),
+    );
+    const figure = container.querySelector<HTMLElement>("[data-testid=rich-diagram]");
+    expect(figure).not.toBeNull();
+    expect(figure?.getAttribute("data-diagram-kind")).toBe("mermaid");
+    expect(figure?.getAttribute("data-diagram-nodes")).toBe("2");
+    expect(figure?.getAttribute("data-diagram-edges")).toBe("1");
+    const svg = figure?.querySelector("svg[role=img]");
+    expect(svg?.querySelector("title")?.textContent).toContain("Mermaid class diagram");
+    expect(svg?.textContent).toContain("Animal");
+    expect(svg?.textContent).toContain("+eat()");
+    expect(svg?.textContent).toContain("inherits");
+    expect(svg?.querySelector(".rich-diagram-detail")).not.toBeNull();
+    expect(svg?.querySelector(".rich-diagram-divider")).not.toBeNull();
+    const marker = svg?.querySelector("marker#diagram-triangle") ?? svg?.querySelector("marker");
+    expect(marker).not.toBeNull();
+    expect(svg?.querySelector("line.rich-diagram-edge")?.getAttribute("marker-end") ?? svg?.innerHTML).toContain("diagram-triangle");
+  });
+
   it("renders drawio and excalidraw fences through the same safe diagram path", async () => {
     const drawio = `<mxGraphModel><root><mxCell id="a" value="Start" vertex="1" parent="1"><mxGeometry x="10" y="10" width="120" height="50" as="geometry"/></mxCell></root></mxGraphModel>`;
     await render(["```drawio", drawio, "```"].join("\n"));
