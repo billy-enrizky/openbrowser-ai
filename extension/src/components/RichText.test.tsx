@@ -412,6 +412,32 @@ describe("RichText rendering", () => {
     expect(svg?.querySelector("line.rich-diagram-edge")?.getAttribute("marker-end") ?? svg?.innerHTML).toContain("diagram-triangle");
   });
 
+  it("renders a mermaid ER diagram with entity attributes and cardinality labels as a local SVG", async () => {
+    await render(
+      [
+        "```mermaid",
+        "erDiagram",
+        "  CUSTOMER ||--o{ ORDER : places",
+        "  CUSTOMER {",
+        "    string email PK",
+        "  }",
+        "```",
+      ].join("\n"),
+    );
+    const figure = container.querySelector<HTMLElement>("[data-testid=rich-diagram]");
+    expect(figure).not.toBeNull();
+    expect(figure?.getAttribute("data-diagram-kind")).toBe("mermaid");
+    expect(figure?.getAttribute("data-diagram-nodes")).toBe("2");
+    expect(figure?.getAttribute("data-diagram-edges")).toBe("1");
+    const svg = figure?.querySelector("svg[role=img]");
+    expect(svg?.querySelector("title")?.textContent).toContain("Mermaid ER diagram");
+    expect(svg?.textContent).toContain("CUSTOMER");
+    expect(svg?.textContent).toContain("ORDER");
+    expect(svg?.textContent).toContain("string email PK");
+    expect(svg?.textContent).toContain("places (1 to 0..n)");
+    expect(svg?.querySelector(".rich-diagram-detail")).not.toBeNull();
+  });
+
   it("renders drawio and excalidraw fences through the same safe diagram path", async () => {
     const drawio = `<mxGraphModel><root><mxCell id="a" value="Start" vertex="1" parent="1"><mxGeometry x="10" y="10" width="120" height="50" as="geometry"/></mxCell></root></mxGraphModel>`;
     await render(["```drawio", drawio, "```"].join("\n"));

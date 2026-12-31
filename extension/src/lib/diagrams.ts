@@ -624,7 +624,8 @@ function classEdgeStyle(arrow: string): { dashed: boolean; marker: DiagramEdgeMa
   return { dashed, marker: "none", reverse };
 }
 
-function layoutClassDiagram(
+function layoutEntityDiagram(
+  title: string,
   drafts: ClassDraft[],
   edges: Array<{ from: string; to: string; label: string; dashed: boolean; marker: DiagramEdgeMarker }>,
 ): DiagramSpec | null {
@@ -727,7 +728,7 @@ function layoutClassDiagram(
 
   return fitCanvas({
     kind: "mermaid",
-    title: "Mermaid class diagram",
+    title,
     width: totalW + margin * 2,
     height: totalH + margin * 2,
     nodes,
@@ -828,7 +829,98 @@ function parseMermaidClass(lines: string[]): DiagramSpec | null {
   }
 
   if (!drafts.size) return null;
-  return layoutClassDiagram([...drafts.values()], edges);
+  return layoutEntityDiagram("Mermaid class diagram", [...drafts.values()], edges);
+}
+
+/* ------------------------------------------------------------------ */
+/* Mermaid erDiagram                                                  */
+/* ------------------------------------------------------------------ */
+
+const ER_NAME = String.raw`[A-Za-z_][A-Za-z0-9_-]*`;
+const ER_ENTITY_RE = new RegExp(String.raw`^(${ER_NAME})(?:\[([^\]]*)\])?$`);
+const ER_BLOCK_RE = new RegExp(String.raw`^(${ER_NAME})(?:\[([^\]]*)\])?\s*\{\s*$`);
+const ER_RELATION_RE = new RegExp(
+  String.raw`^(${ER_NAME})(?:\[[^\]]*\])?\s+(\|\||\|o|\}o|\}\|)\s*(--|\.\.)\s*(\|\||o\||o\{|\|\{)\s+(${ER_NAME})(?:\[[^\]]*\])?\s*(?::\s*(.*))?$`,
+);
+
+function erCardinality(card: string): string {
+  if (card === "||") return "1";
+  if (card === "|o" || card === "o|") return "0..1";
+  if (card === "}|" || card === "|{") return "1..n";
+  if (card === "}o" || card === "o{") return "0..n";
+  return card;
+}
+
+function parseMermaidEr(lines: string[]): DiagramSpec | null {
+  const drafts = new Map<string, ClassDraft>();
+  const edges: Array<{ from: string; to: string; label: string; dashed: boolean; marker: DiagramEdgeMarker }> = [];
+  let current: ClassDraft | null = null;
+
+  const ensure = (id: string, alias?: string): ClassDraft | null => {
+    const existing = drafts.get(id);
+    if (existing) {
+      if (alias) {
+        const label = cleanLabel(alias);
+        if (label) existing.label = label;
+      }
+      return existing;
+    }
+    if (drafts.size >= DIAGRAM_LIMITS.nodes) return null;
+    const label = (alias && cleanLabel(alias)) || id;
+    const created: ClassDraft = { id, label, detail: [] };
+    drafts.set(id, created);
+    return created;
+  };
+  const addDetail = (draft: ClassDraft, value: string) => {
+    const line = value.replace(/\s+/g, " ").trim().slice(0, DIAGRAM_LIMITS.labelChars);
+    if (!line || draft.detail.includes(line) || draft.detail.length >= 12) return;
+    draft.detail.push(line);
+  };
+  const skip = /^(?:%%|direction\b|title\b|accTitle\b|accDescr\b|classDef\b|class\b|style\b)/i;
+
+  for (const raw of lines) {
+    const line = raw.trim().replace(/;+\s*$/, "");
+    if (!line) continue;
+    if (current) {
+      if (line === "}") {
+        current = null;
+        continue;
+      }
+      addDetail(current, cleanLabel(line));
+      continue;
+    }
+    if (skip.test(line)) continue;
+
+    const block = ER_BLOCK_RE.exec(line);
+    if (block) {
+      current = ensure(block[1], block[2]);
+      continue;
+    }
+
+    const relation = ER_RELATION_RE.exec(line);
+    if (relation) {
+      if (edges.length >= DIAGRAM_LIMITS.edges) return null;
+      ensure(relation[1]);
+      ensure(relation[5]);
+      const leftCard = erCardinality(relation[2]);
+      const rightCard = erCardinality(relation[4]);
+      const relationLabel = cleanLabel(relation[6] ?? "");
+      edges.push({
+        from: relation[1],
+        to: relation[5],
+        label: relationLabel ? `${relationLabel} (${leftCard} to ${rightCard})` : `${leftCard} to ${rightCard}`,
+        dashed: relation[3] === "..",
+        marker: "none",
+      });
+      continue;
+    }
+
+    const entity = ER_ENTITY_RE.exec(line);
+    if (entity) ensure(entity[1], entity[2]);
+  }
+
+  if (!drafts.size) return null;
+  return layoutEntityDiagram("Mermaid ER diagram", [...drafts.values()], edges);
 }
 
 function parseMermaid(source: string): DiagramSpec | null {
@@ -841,6 +933,7 @@ function parseMermaid(source: string): DiagramSpec | null {
   if (/^sequenceDiagram\b/.test(lines[0])) return parseMermaidSequence(lines.slice(1));
   if (/^stateDiagram(?:-v2)?\b/.test(lines[0])) return parseMermaidState(lines.slice(1));
   if (/^classDiagram\b/.test(lines[0])) return parseMermaidClass(lines.slice(1));
+  if (/^erDiagram\b/.test(lines[0])) return parseMermaidEr(lines.slice(1));
   return null;
 }
 
