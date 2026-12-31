@@ -1501,10 +1501,10 @@ async fn an_earlier_conversation_goes_on_in_a_thread() {
     let run = start(&mut ws, &thread, "And day one?").await;
     let run = end(&mut ws, &run).await;
     assert_eq!(run["status"], "completed", "{run}");
-    let real = |path: &str| fs::canonicalize(path).unwrap();
+    let real = |path: &str| dunce::canonicalize(path).unwrap();
     assert_eq!(
         real(run["cwd"].as_str().unwrap()),
-        fs::canonicalize(&folder).unwrap()
+        dunce::canonicalize(&folder).unwrap()
     );
     let args = home.args_for("codex");
     let resumed = args
