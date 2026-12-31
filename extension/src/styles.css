@@ -2119,11 +2119,10 @@ kbd {
   place-items: center;
 }
 
-/* Keep workspace notifications inside the main content lane so they never cover inspector navigation, explorer controls, or the composer. */
+/* Notices sit over the thread list, away from the message box, the settings and the sidebar. */
 @media (min-width: 601px) {
-  .ide-shell [data-sonner-toaster][data-x-position="left"] {
-    left: var(--ob-toast-left, 16px) !important;
-    --width: min(340px, calc(100vw - var(--ob-toast-left, 16px) - 24px)) !important;
+  .ide-shell [data-sonner-toaster] {
+    --width: min(320px, calc(100vw - 24px)) !important;
   }
 }
 
@@ -8041,4 +8040,128 @@ time.history-meta {
   stroke: var(--surface);
   stroke-width: 5px;
   stroke-linejoin: round;
+}
+.changes-head,
+.changes-commit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.changes-head .select,
+.changes-commit .input {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.diff {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.diff-file {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+}
+.diff-file summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 12px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.diff-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.diff-added {
+  color: var(--success);
+}
+.diff-removed {
+  color: var(--danger);
+}
+.diff-added,
+.diff-removed,
+.diff-number {
+  font-variant-numeric: tabular-nums;
+}
+.diff-lines {
+  overflow-x: auto;
+  border-top: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.diff-lines:empty {
+  display: none;
+}
+.diff-row {
+  display: grid;
+  grid-template-columns: 44px 16px minmax(0, 1fr);
+}
+.diff[data-layout="split"] .diff-row {
+  grid-template-columns: 44px minmax(0, 1fr) 44px minmax(0, 1fr);
+}
+.diff[data-wrap="false"] .diff-lines {
+  display: grid;
+}
+.diff[data-wrap="false"] .diff-row {
+  grid-column: 1 / -1;
+  grid-template-columns: 44px 16px max-content;
+}
+.diff[data-layout="split"][data-wrap="false"] .diff-lines {
+  grid-template-columns: 44px max-content 44px max-content;
+}
+.diff[data-layout="split"][data-wrap="false"] .diff-row {
+  grid-template-columns: subgrid;
+}
+.diff-number {
+  padding-right: 8px;
+  color: var(--muted);
+  text-align: right;
+  user-select: none;
+}
+.diff-text {
+  min-width: 0;
+  padding-right: 12px;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.diff[data-wrap="false"] .diff-text {
+  white-space: pre;
+  overflow-wrap: normal;
+}
+.diff-row[data-kind="add"],
+.diff-text[data-kind="add"],
+.diff-number[data-kind="add"] {
+  background: color-mix(in srgb, var(--success) 14%, transparent);
+}
+.diff-row[data-kind="remove"],
+.diff-text[data-kind="remove"],
+.diff-number[data-kind="remove"] {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+.diff-text[data-kind="none"],
+.diff-number[data-kind="none"] {
+  background: var(--canvas);
+}
+.diff-row[data-kind="gap"] {
+  min-height: 10px;
+  border-block: 1px solid var(--border);
+  background: var(--canvas);
+}
+.settings-saved {
+  color: var(--muted);
+  font-size: 13px;
+}
+.log-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
 }

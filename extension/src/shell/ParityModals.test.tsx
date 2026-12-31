@@ -41,6 +41,8 @@ async function settle(ms = 10) {
   });
 }
 
+const CHANGE = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+new\n";
+
 const testHarness: HarnessCapability = {
   id: "codex",
   name: "Codex CLI",
@@ -757,12 +759,12 @@ describe("Parity modals and workbench surfaces", () => {
       worktrees: [
         { id: "wt-1", slug: "task-one", path: "/tmp/openbrowser/.worktrees/task-one", branch: "agent/task-one", owned: true, pushed: false, pr_url: null, created_at_ms: 1 },
         { id: "wt-2", slug: "task-two", path: "/tmp/openbrowser/.worktrees/task-two", branch: "agent/task-two", owned: true, pushed: true, pr_url: "https://example.test/pr/2", created_at_ms: 2 },
+        { id: "wt-3", slug: "task-three", path: "/tmp/openbrowser/.worktrees/task-three", branch: "agent/task-three", owned: true, pushed: true, pr_url: null, created_at_ms: 3 },
       ],
     };
     const broker = makeMockBroker(async (method) => {
-      if (method === "project.diff") return { diff: "diff --git a/a b/a" };
+      if (method === "project.diff") return { diff: CHANGE };
       if (method === "project.list") return { projects: [project] };
-      if (method === "git.stage") return { staged: true };
       if (method === "git.pr.create") return { url: "https://example.test/pr/1" };
       return {};
     });
@@ -770,28 +772,42 @@ describe("Parity modals and workbench surfaces", () => {
     await act(async () => {
       root.render(<DiffPanel broker={broker} project={project} />);
     });
+    await settle();
     const select = container.querySelector("[data-testid=diff-worktree-select]") as HTMLSelectElement;
     expect(select.value).toBe("wt-1");
-    expect(container.querySelector("[data-testid=git-write-empty]")).toBeNull();
-    expect((container.querySelector("[data-testid=git-stage-btn]") as HTMLButtonElement).disabled).toBe(false);
-    expect((container.querySelector("[data-testid=git-pr-btn]") as HTMLButtonElement).disabled).toBe(true);
+    expect(container.querySelector("[data-testid=git-pr-btn]")).toBeNull();
+    expect((container.querySelector("[data-testid=git-commit-btn]") as HTMLButtonElement).disabled).toBe(true);
     await act(async () => {
-      (container.querySelector("[data-testid=git-stage-btn]") as HTMLButtonElement).click();
+      setNativeValue(container.querySelector("[data-testid=git-commit-message]") as HTMLInputElement, "Fix the title");
     });
-    expect(broker.requestWithOperation).not.toHaveBeenCalled();
-    expect(confirmSpy).toHaveBeenCalled();
-    confirmSpy.mockReturnValue(true);
     await act(async () => {
-      (container.querySelector("[data-testid=git-stage-btn]") as HTMLButtonElement).click();
+      (container.querySelector("[data-testid=git-commit-btn]") as HTMLButtonElement).click();
     });
-    expect(broker.requestWithOperation).toHaveBeenCalledWith(
+    await settle();
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(broker.requestWithOperation).toHaveBeenNthCalledWith(
+      1,
       "git.stage",
       expect.stringContaining("proj-1"),
-      expect.objectContaining({ project_id: "proj-1", worktree_id: "wt-1", path: project.worktrees?.[0]?.path, approved: true }),
+      expect.objectContaining({ project_id: "proj-1", worktree_id: "wt-1", path: project.worktrees?.[0]?.path, paths: ["."], approved: true }),
     );
+    expect(broker.requestWithOperation).toHaveBeenNthCalledWith(
+      2,
+      "git.commit",
+      expect.stringContaining("wt-1"),
+      expect.objectContaining({ project_id: "proj-1", worktree_id: "wt-1", message: "Fix the title", approved: true }),
+    );
+    expect((container.querySelector("[data-testid=git-commit-message]") as HTMLInputElement).value).toBe("");
     await act(async () => {
       (container.querySelector("[data-testid=git-push-btn]") as HTMLButtonElement).click();
     });
+    expect(confirmSpy).toHaveBeenCalledWith("Send the branch agent/task-one to GitHub?");
+    expect(broker.requestWithOperation).not.toHaveBeenCalledWith("git.push", expect.anything(), expect.anything(), expect.anything());
+    confirmSpy.mockReturnValue(true);
+    await act(async () => {
+      (container.querySelector("[data-testid=git-push-btn]") as HTMLButtonElement).click();
+    });
+    await settle();
     expect(broker.requestWithOperation).toHaveBeenCalledWith(
       "git.push",
       expect.stringContaining("wt-1"),
@@ -801,22 +817,25 @@ describe("Parity modals and workbench surfaces", () => {
     await act(async () => {
       setNativeValue(select, "wt-2");
     });
-    expect((container.querySelector("[data-testid=git-pr-btn]") as HTMLButtonElement).disabled).toBe(false);
-    expect(container.querySelector("[data-testid=diff-target-meta]")?.textContent).toContain("Pushed");
-    expect(container.querySelector("[data-testid=diff-target-meta] a")?.getAttribute("href")).toBe("https://example.test/pr/2");
+    await settle();
+    expect(container.querySelector("[data-testid=git-push-btn]")?.textContent).toBe("Send again");
+    expect(container.querySelector("[data-testid=git-pr-btn]")).toBeNull();
+    expect(container.querySelector("[data-testid=git-write-actions] a")?.getAttribute("href")).toBe("https://example.test/pr/2");
+    await act(async () => {
+      setNativeValue(select, "wt-3");
+    });
+    await settle();
     await act(async () => {
       (container.querySelector("[data-testid=git-pr-btn]") as HTMLButtonElement).click();
     });
+    await settle();
+    expect(confirmSpy).toHaveBeenLastCalledWith(expect.stringContaining("Create a pull request for agent/task-three?"));
     expect(broker.requestWithOperation).toHaveBeenCalledWith(
       "git.pr.create",
-      expect.stringContaining("wt-2"),
-      expect.objectContaining({ project_id: "proj-1", worktree_id: "wt-2", approved: true }),
+      expect.stringContaining("wt-3"),
+      expect.objectContaining({ project_id: "proj-1", worktree_id: "wt-3", title: "task-three", approved: true }),
       45_000,
     );
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(container.querySelector("[data-testid=git-pr-url]")?.textContent).toContain("https://example.test/pr/1");
   });
 
   it("uses a fresh operation key after a timed-out push and a new commit", async () => {
@@ -847,7 +866,7 @@ describe("Parity modals and workbench surfaces", () => {
     const project = makeProject();
     const operationCalls: Array<{ method: string; key: string }> = [];
     const broker = makeMockBroker(async (method) => {
-      if (method === "project.diff") return { diff: "" };
+      if (method === "project.diff") return { diff: CHANGE };
       if (method === "project.list") return { projects: [makeProject()] };
       if (method === "git.commit") return { committed: true };
       return {};
@@ -882,6 +901,7 @@ describe("Parity modals and workbench surfaces", () => {
       (container.querySelector("[data-testid=git-commit-btn]") as HTMLButtonElement).click();
     });
     await settle();
+    expect(operationCalls.map((call) => call.method)).toEqual(["git.push", "git.stage", "git.commit"]);
     await act(async () => {
       (container.querySelector("[data-testid=git-push-btn]") as HTMLButtonElement).click();
     });
@@ -892,6 +912,45 @@ describe("Parity modals and workbench surfaces", () => {
     expect(pushCalls[0]?.key).toContain("head-one");
     expect(pushCalls[1]?.key).toContain("head-two");
     expect(pushCalls[1]?.key).not.toBe(pushCalls[0]?.key);
+  });
+
+  it("keeps the same operation key when a push is tried again on the same commit", async () => {
+    const project: Project = {
+      id: "proj-again",
+      path: "/tmp/openbrowser-again",
+      name: "openbrowser",
+      branch: "main",
+      head: "abcdef0123456789",
+      dirty: false,
+      changed_files: 0,
+      is_default: true,
+      worktrees: [{ id: "wt-again", slug: "again", path: "/tmp/openbrowser-again/.worktrees/again", branch: "agent/again", owned: true, pushed: false, pr_url: null, created_at_ms: 1, head: "head-same" }],
+    };
+    const keys: string[] = [];
+    const broker = makeMockBroker(async (method) => (method === "project.diff" ? { diff: "" } : method === "project.list" ? { projects: [project] } : {}));
+    broker.requestWithOperation = vi.fn(async (method: string, key: string) => {
+      if (method === "git.push") keys.push(key);
+      if (keys.length === 1) throw new Error("timed out");
+      return {};
+    }) as unknown as typeof broker.requestWithOperation;
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    await act(async () => {
+      root.render(<DiffPanel broker={broker} project={project} />);
+    });
+    await settle();
+    await act(async () => {
+      (container.querySelector("[data-testid=git-push-btn]") as HTMLButtonElement).click();
+    });
+    await settle();
+    await act(async () => {
+      setNativeValue(container.querySelector("[data-testid=git-commit-message]") as HTMLInputElement, "typed in between");
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid=git-push-btn]") as HTMLButtonElement).click();
+    });
+    await settle();
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
   });
 
   it("ignores a stale main-checkout diff response after worktree selection (T3-GAP-08)", async () => {
@@ -918,20 +977,20 @@ describe("Parity modals and workbench surfaces", () => {
         });
         return mainRequest;
       }
-      return Promise.resolve({ diff: "diff --git a/README.md b/README.md\n+worktree change" });
+      return Promise.resolve({ diff: "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1,2 @@\n title\n+worktree change" });
     });
     await act(async () => {
       root.render(<DiffPanel broker={broker} project={project} />);
     });
     expect(mainRequest).not.toBeNull();
     await settle();
-    expect(container.querySelector(".diff-view")?.textContent).toContain("worktree change");
+    expect(container.querySelector("[data-testid=diff-view]")?.textContent).toContain("worktree change");
     await act(async () => {
       resolveMain({ diff: "" });
       await Promise.resolve();
     });
     await settle();
-    expect(container.querySelector(".diff-view")?.textContent).toContain("worktree change");
+    expect(container.querySelector("[data-testid=diff-view]")?.textContent).toContain("worktree change");
     expect(container.querySelector("[data-testid=diff-empty-view]")).toBeNull();
   });
 
@@ -1051,11 +1110,11 @@ describe("Parity modals and workbench surfaces", () => {
     await act(async () => {
       root.render(<DiffPanel broker={broker} project={project} />);
     });
-    expect((container.querySelector("[data-testid=diff-worktree-select]") as HTMLSelectElement).value).toBe("");
-    expect((container.querySelector("[data-testid=git-write-empty]") as HTMLElement).textContent).toContain("No worktree yet");
-    for (const id of ["git-stage-btn", "git-commit-btn", "git-push-btn", "git-pr-btn"]) {
-      expect((container.querySelector(`[data-testid=${id}]`) as HTMLButtonElement).disabled).toBe(true);
-    }
+    await settle();
+    expect(container.querySelector("[data-testid=diff-worktree-select]")).toBeNull();
+    expect(container.querySelector("[data-testid=git-write-actions]")).toBeNull();
+    for (const id of ["git-commit-btn", "git-push-btn", "git-pr-btn"]) expect(container.querySelector(`[data-testid=${id}]`)).toBeNull();
+    expect(container.querySelector("[data-testid=diff-empty-view]")?.textContent).toContain("No changes");
   });
 
   it("renders pull request, checks, linked threads, linked issues, and workflow runs with stale notes (T3-GAP-07)", async () => {
