@@ -595,6 +595,45 @@ describe("RichText rendering", () => {
     expect(svg?.querySelectorAll(".rich-diagram-journey-line")).toHaveLength(1);
   });
 
+  it("renders a mermaid quadrant chart with axes, quadrants, and points as a local SVG", async () => {
+    await render(
+      [
+        "```mermaid",
+        "quadrantChart",
+        '  title "Campaign reach"',
+        "  x-axis Low Reach --> High Reach",
+        "  y-axis Low Engagement --> High Engagement",
+        "  quadrant-1 We should expand",
+        "  quadrant-2 Need to promote",
+        "  quadrant-3 Re-evaluate",
+        "  quadrant-4 May be improved",
+        "  Campaign A: [0.3, 0.6]",
+        "  Campaign B: [0.75, 0.8]",
+        "  Campaign C: [0.45, 0.23]",
+        "  Campaign D: [0.8, 0.2]",
+        "```",
+      ].join("\n"),
+    );
+    const figure = container.querySelector<HTMLElement>("[data-testid=rich-diagram]");
+    expect(figure).not.toBeNull();
+    expect(figure?.getAttribute("data-diagram-kind")).toBe("mermaid");
+    expect(figure?.getAttribute("data-diagram-quadrant-points")).toBe("4");
+    expect(figure?.getAttribute("data-diagram-quadrant-quadrants")).toBe("4");
+    expect(figure?.textContent).toContain("4 points · 4 quadrants");
+    const svg = figure?.querySelector("svg[role=img]");
+    expect(svg?.querySelector("title")?.textContent).toContain("Mermaid quadrant chart");
+    expect(svg?.textContent).toContain("Campaign reach");
+    expect(svg?.textContent).toContain("Low Reach");
+    expect(svg?.textContent).toContain("High Reach");
+    expect(svg?.textContent).toContain("We should expand");
+    expect(svg?.textContent).toContain("Campaign A");
+    expect(svg?.querySelectorAll(".rich-diagram-quadrant-point")).toHaveLength(4);
+    expect(svg?.querySelectorAll(".rich-diagram-quadrant-point-label")).toHaveLength(4);
+    expect(svg?.querySelectorAll(".rich-diagram-quadrant-label")).toHaveLength(4);
+    expect(svg?.querySelectorAll(".rich-diagram-quadrant-cell")).toHaveLength(4);
+    expect(svg?.querySelectorAll(".rich-diagram-quadrant-axis-label")).toHaveLength(4);
+  });
+
   it("renders drawio and excalidraw fences through the same safe diagram path", async () => {
     const drawio = `<mxGraphModel><root><mxCell id="a" value="Start" vertex="1" parent="1"><mxGeometry x="10" y="10" width="120" height="50" as="geometry"/></mxCell></root></mxGraphModel>`;
     await render(["```drawio", drawio, "```"].join("\n"));

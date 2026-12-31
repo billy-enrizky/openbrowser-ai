@@ -682,6 +682,114 @@ describe("mermaid parsing", () => {
     expect(spec!.journey!.steps[0].label).not.toContain("<");
   });
 
+  it("parses mermaid quadrant charts with axes, quadrant labels, and bounded points", () => {
+    const spec = parseDiagram(
+      "mermaid",
+      [
+        "quadrantChart",
+        '  title "Campaign reach"',
+        "  x-axis Low Reach --> High Reach",
+        "  y-axis Low Engagement --> High Engagement",
+        "  quadrant-1 We should expand",
+        "  quadrant-2 Need to promote",
+        "  quadrant-3 Re-evaluate",
+        "  quadrant-4 May be improved",
+        "  Campaign A: [0.3, 0.6]",
+        "  Campaign B: [0.75, 0.8]",
+        "  Campaign: enterprise: [0.2, 0.1]",
+        "  Campaign C: [0.8, 0.2]",
+      ].join("\n"),
+    );
+    expect(spec).not.toBeNull();
+    expect(spec!.title).toBe("Mermaid quadrant chart");
+    const quadrant = spec!.quadrant!;
+    expect(quadrant.title).toBe("Campaign reach");
+    expect([quadrant.xLow, quadrant.xHigh, quadrant.yLow, quadrant.yHigh]).toEqual([
+      "Low Reach",
+      "High Reach",
+      "Low Engagement",
+      "High Engagement",
+    ]);
+    expect(quadrant.quadrants).toEqual([
+      "We should expand",
+      "Need to promote",
+      "Re-evaluate",
+      "May be improved",
+    ]);
+    expect(quadrant.points.map((point) => [point.label, point.x, point.y, point.quadrant, point.color])).toEqual([
+      ["Campaign A", 0.3, 0.6, 2, "#c58a2a"],
+      ["Campaign B", 0.75, 0.8, 1, "#3fa76b"],
+      ["Campaign: enterprise", 0.2, 0.1, 3, "#d45f57"],
+      ["Campaign C", 0.8, 0.2, 4, "#4f8fe8"],
+    ]);
+    expect(spec!.nodes).toHaveLength(0);
+    expect(spec!.edges).toHaveLength(0);
+  });
+
+  it("parses quadrant boundaries and optional axis and quadrant labels", () => {
+    const spec = parseDiagram(
+      "mermaid",
+      [
+        "quadrantChart",
+        "  Center: [0.5, 0.5]",
+        "  Top left: [0.49, 0.5]",
+        "  Bottom right: [0.5, 0.49]",
+        "  Bottom left: [0.49, 0.49]",
+      ].join("\n"),
+    );
+    expect(spec).not.toBeNull();
+    const quadrant = spec!.quadrant!;
+    expect(quadrant.quadrants).toEqual(["", "", "", ""]);
+    expect([quadrant.xLow, quadrant.xHigh, quadrant.yLow, quadrant.yHigh]).toEqual(["", "", "", ""]);
+    expect(quadrant.points.map((point) => [point.label, point.quadrant])).toEqual([
+      ["Center", 1],
+      ["Top left", 2],
+      ["Bottom right", 4],
+      ["Bottom left", 3],
+    ]);
+  });
+
+  it("rejects invalid quadrant input and caps points", () => {
+    expect(parseDiagram("mermaid", "quadrantChart")).toBeNull();
+    expect(parseDiagram("mermaid", ["quadrantChart", "  No brackets"].join("\n"))).toBeNull();
+    expect(parseDiagram("mermaid", ["quadrantChart", "  Bad: [1.1, 0.5]"].join("\n"))).toBeNull();
+    expect(parseDiagram("mermaid", ["quadrantChart", "  Bad: [-0.1, 0.5]"].join("\n"))).toBeNull();
+    expect(parseDiagram("mermaid", ["quadrantChart", "  Bad: [abc, 0.5]"].join("\n"))).toBeNull();
+    expect(parseDiagram("mermaid", ["quadrantChart", "  Bad: [0.5]"].join("\n"))).toBeNull();
+    expect(parseDiagram("mermaid", ["quadrantChart", "  Bad: [0.5, 0.5, 0.9]"].join("\n"))).toBeNull();
+    expect(parseDiagram("mermaid", ["quadrantChart", "  : [0.5, 0.5]"].join("\n"))).toBeNull();
+    expect(parseDiagram("mermaid", ["quadrantChart", "  x-axis Low High", "  Point: [0.5, 0.5]"].join("\n"))).toBeNull();
+    expect(parseDiagram("mermaid", ["quadrantChart", "  quadrant-1", "  Point: [0.5, 0.5]"].join("\n"))).toBeNull();
+    const manyPoints = Array.from(
+      { length: DIAGRAM_LIMITS.quadrantPoints + 1 },
+      (_, index) => `  Point ${index}: [0.5, 0.5]`,
+    );
+    expect(parseDiagram("mermaid", ["quadrantChart", ...manyPoints].join("\n"))).toBeNull();
+    const allowed = manyPoints.slice(0, DIAGRAM_LIMITS.quadrantPoints);
+    expect(parseDiagram("mermaid", ["quadrantChart", ...allowed].join("\n"))?.quadrant?.points).toHaveLength(
+      DIAGRAM_LIMITS.quadrantPoints,
+    );
+  });
+
+  it("strips hostile markup from quadrant labels", () => {
+    const spec = parseDiagram(
+      "mermaid",
+      [
+        "quadrantChart",
+        '  title "<script>window.__pwned=1</script>Reach"',
+        "  x-axis <img src=x onerror=alert(1)>Low --> High",
+        "  quadrant-1 <b>Expand</b>",
+        "  <i>Campaign A</i>: [0.3, 0.6]",
+      ].join("\n"),
+    );
+    expect(spec).not.toBeNull();
+    expect(spec!.quadrant!.title).toBe("Reach");
+    expect(spec!.quadrant!.xLow).toBe("Low");
+    expect(spec!.quadrant!.quadrants[0]).toBe("Expand");
+    expect(spec!.quadrant!.points[0].label).toBe("Campaign A");
+    expect(spec!.quadrant!.points[0].label).not.toContain("<");
+  });
+
   it("strips tags and caps long labels", () => {
     const long = "x".repeat(400);
     const spec = parseDiagram("mermaid", `flowchart TD\n  A["<script>alert(1)</script>${long}"]`);
