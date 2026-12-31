@@ -154,8 +154,17 @@ async fn files_of_removed_features_stay_and_are_not_read() {
     for name in left {
         fs::write(data.path().join(name), "{\"data\": [").unwrap();
     }
-    let settings =
-        json!({"schema_version": 1, "data": {"theme": "dark", "snapshots_enabled": true}});
+    let removed = json!({
+        "snapshots_enabled": true,
+        "reduced_motion": true,
+        "followup_mode": "steer",
+        "browser_profile": "work",
+        "voice_status": "unavailable",
+        "people_sharing_status": "unavailable",
+    });
+    let mut settings = removed.clone();
+    settings["theme"] = json!("dark");
+    let settings = json!({"schema_version": 1, "data": settings});
     fs::write(data.path().join("settings.json"), settings.to_string()).unwrap();
     let broker = start_broker_in(home.path(), data.path()).await;
     let mut ws = pair(&broker).await;
@@ -163,7 +172,9 @@ async fn files_of_removed_features_stay_and_are_not_read() {
     let preferences = &changed["payload"]["preferences"];
     assert_eq!(preferences["theme"], "dark", "{changed}");
     assert_eq!(preferences["density"], "compact", "{changed}");
-    assert!(preferences.get("snapshots_enabled").is_none(), "{changed}");
+    for name in removed.as_object().unwrap().keys() {
+        assert!(preferences.get(name).is_none(), "{name}: {changed}");
+    }
     for name in left {
         let text = fs::read_to_string(data.path().join(name)).unwrap();
         assert_eq!(text, "{\"data\": [", "{name}");
