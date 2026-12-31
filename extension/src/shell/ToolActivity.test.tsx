@@ -145,7 +145,7 @@ describe("ToolActivity collapsible group, per-tool collapse, and Ctrl+T toggle",
 
   it("renders group and every individual tool call collapsed by default and expands each tool call on click", async () => {
     await act(async () => {
-      root.render(<ToolActivity tools={SAMPLE_TOOLS} runId="run-1" showShortcutHint />);
+      root.render(<ToolActivity tools={SAMPLE_TOOLS} runId="run-1" />);
     });
 
     const toggle = container.querySelector<HTMLButtonElement>("[data-testid=run-tool-toggle]");
@@ -153,7 +153,6 @@ describe("ToolActivity collapsible group, per-tool collapse, and Ctrl+T toggle",
     expect(toggle?.getAttribute("aria-expanded")).toBe("false");
     expect(toggle?.textContent).toContain("3 tool calls");
     expect(toggle?.textContent).toContain("Terminal");
-    expect(toggle?.textContent).toContain("Ctrl+T");
     expect(container.querySelector("[data-testid=run-tool-list]")).toBeNull();
 
     // Expand outer group -> every individual tool call MUST still start collapsed.
@@ -228,7 +227,7 @@ describe("ToolActivity collapsible group, per-tool collapse, and Ctrl+T toggle",
     expect(container.querySelector("[data-testid=run-tool-item-body]")?.textContent).toContain("No command details recorded.");
   });
 
-  it("expands and collapses live run tool calls via Ctrl+T with individual items collapsed by default", async () => {
+  it("opens the steps of a running answer with a click, each step closed", async () => {
     const liveRun = makeRun({ status: "streaming" });
     const broker = makeBroker(async (method) => {
       if (method === "thread.get") return { thread: THREAD_FIXTURE, messages: [] };
@@ -255,19 +254,7 @@ describe("ToolActivity collapsible group, per-tool collapse, and Ctrl+T toggle",
     expect(toggle?.getAttribute("aria-expanded")).toBe("false");
     expect(container.querySelector("[data-testid=run-tool-list]")).toBeNull();
 
-    // Non-matching modifiers (Meta+T, Ctrl+Shift+T) must not toggle.
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "t", code: "KeyT", metaKey: true, cancelable: true }));
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "T", code: "KeyT", ctrlKey: true, shiftKey: true, cancelable: true }));
-    });
-    expect(container.querySelector("[data-testid=run-tool-list]")).toBeNull();
-
-    // Ctrl+T expands the group while keeping every individual tool call collapsed by default.
-    const expandEvent = new KeyboardEvent("keydown", { key: "t", code: "KeyT", ctrlKey: true, cancelable: true });
-    await act(async () => {
-      window.dispatchEvent(expandEvent);
-    });
-    expect(expandEvent.defaultPrevented).toBe(true);
+    await act(async () => toggle!.click());
     expect(toggle?.getAttribute("aria-expanded")).toBe("true");
     const itemToggles = Array.from(container.querySelectorAll<HTMLButtonElement>("[data-testid=run-tool-item-toggle]"));
     expect(itemToggles).toHaveLength(3);
@@ -281,27 +268,7 @@ describe("ToolActivity collapsible group, per-tool collapse, and Ctrl+T toggle",
     expect(itemToggles[2].getAttribute("aria-expanded")).toBe("true");
     expect(container.querySelector("[data-testid=run-tool-summary]")?.textContent).toBe(LONG_COMMAND);
 
-    // Open dialog blocks Ctrl+T.
-    const dialog = document.createElement("div");
-    dialog.setAttribute("role", "dialog");
-    document.body.appendChild(dialog);
-    try {
-      const blockedEvent = new KeyboardEvent("keydown", { key: "t", code: "KeyT", ctrlKey: true, cancelable: true });
-      await act(async () => {
-        window.dispatchEvent(blockedEvent);
-      });
-      expect(blockedEvent.defaultPrevented).toBe(false);
-      expect(toggle?.getAttribute("aria-expanded")).toBe("true");
-    } finally {
-      dialog.remove();
-    }
-
-    // Ctrl+T collapses again once the dialog is closed.
-    const collapseEvent = new KeyboardEvent("keydown", { key: "t", code: "KeyT", ctrlKey: true, cancelable: true });
-    await act(async () => {
-      window.dispatchEvent(collapseEvent);
-    });
-    expect(collapseEvent.defaultPrevented).toBe(true);
+    await act(async () => toggle!.click());
     expect(toggle?.getAttribute("aria-expanded")).toBe("false");
     expect(container.querySelector("[data-testid=run-tool-list]")).toBeNull();
   });
@@ -352,12 +319,9 @@ describe("ToolActivity collapsible group, per-tool collapse, and Ctrl+T toggle",
     expect(toggle).not.toBeNull();
     expect(toggle?.getAttribute("aria-expanded")).toBe("false");
     expect(toggle?.textContent).toContain("3 tool calls");
-    expect(toggle?.textContent).toContain("Ctrl+T");
     expect(container.querySelector("[data-testid=run-tool-list]")).toBeNull();
 
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "t", code: "KeyT", ctrlKey: true, cancelable: true }));
-    });
+    await act(async () => toggle!.click());
     expect(toggle?.getAttribute("aria-expanded")).toBe("true");
     const itemToggles = Array.from(container.querySelectorAll<HTMLButtonElement>("[data-testid=run-tool-item-toggle]"));
     expect(itemToggles).toHaveLength(3);

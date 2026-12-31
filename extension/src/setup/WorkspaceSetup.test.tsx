@@ -66,7 +66,11 @@ function makeBroker(status: BrokerStatus) {
     resume: vi.fn(async () => undefined),
     disconnect: vi.fn(async () => undefined),
   };
-  return Object.assign(broker, { handlers });
+  const setStatus = (next: BrokerStatus) => {
+    broker.status = next;
+    for (const listener of statusListeners) listener(next);
+  };
+  return Object.assign(broker, { handlers, setStatus });
 }
 
 function installChrome(store: Record<string, unknown>) {
@@ -224,7 +228,7 @@ describe("WorkspaceShell setup flow", () => {
     expect(container.querySelector(".view-header h1")?.textContent).toBe("Search");
 
     await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "N", ctrlKey: true, shiftKey: true, bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "O", ctrlKey: true, shiftKey: true, bubbles: true }));
     });
     await settle();
     expect(setupPage()?.getAttribute("data-step")).toBe("agents");
@@ -237,7 +241,7 @@ describe("WorkspaceShell setup flow", () => {
 
       // The New thread shortcut returns to the step even while onboarding is open.
       await act(async () => {
-        window.dispatchEvent(new KeyboardEvent("keydown", { key: "N", ctrlKey: true, shiftKey: true, bubbles: true }));
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "O", ctrlKey: true, shiftKey: true, bubbles: true }));
       });
       await settle();
       expect(setupPage()?.getAttribute("data-step")).toBe(next);
@@ -273,7 +277,7 @@ describe("WorkspaceShell setup flow", () => {
     expect(container.querySelector("[data-testid=workspace-views-menu]")).toBeNull();
 
     await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "N", ctrlKey: true, shiftKey: true, bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "O", ctrlKey: true, shiftKey: true, bubbles: true }));
     });
     await settle();
     expect(setupPage()?.getAttribute("data-step")).toBe("install");
@@ -592,7 +596,7 @@ describe("the example, the tour and settings", () => {
     const threadCreates = () => broker.request.mock.calls.filter((call) => call[0] === "thread.create").length;
     const before = threadCreates();
     await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "N", ctrlKey: true, shiftKey: true, bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "O", ctrlKey: true, shiftKey: true, bubbles: true }));
     });
     await settle();
     expect(threadCreates()).toBe(before);
@@ -613,6 +617,37 @@ describe("the example, the tour and settings", () => {
     });
     await settle();
     expect(document.querySelector(".command-dialog")).toBeNull();
+  });
+
+  it("opens and closes parts of the workspace with shortcuts, also from a text field", async () => {
+    await connectedShell("agents");
+    await finishSetupLater();
+    const field = container.querySelector<HTMLElement>("input, textarea")!;
+    const press = async (key: string, init: KeyboardEventInit = { ctrlKey: true }) => {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
+      await act(async () => { field.dispatchEvent(event); });
+      await settle();
+      return event.defaultPrevented;
+    };
+    const body = () => container.querySelector<HTMLElement>(".ide-body")!.dataset;
+
+    const before = body().threadList;
+    expect(await press("b")).toBe(true);
+    expect(body().threadList).not.toBe(before);
+    await press("b");
+    expect(body().threadList).toBe(before);
+
+    await press("j");
+    expect(body().inspector).toBe("open");
+    expect(container.querySelector("[role=tab][aria-selected=true]")?.textContent).toContain("Terminal");
+    await press("j");
+    expect(body().inspector).toBe("closed");
+
+    expect(await press("b", { altKey: true })).toBe(false);
+    expect(await press("N", { ctrlKey: true, shiftKey: true })).toBe(false);
+
+    await press("/");
+    expect(container.querySelector("[data-testid=settings-shortcuts-pane]")).not.toBeNull();
   });
 
   it("shows a sidebar pin spinner while the thread update is in flight and clears it after a failure", async () => {
@@ -708,6 +743,25 @@ describe("the example, the tour and settings", () => {
       for (const listener of mediaListeners) listener();
     });
     expect(document.documentElement.dataset.theme).toBe("light");
+    delete document.documentElement.dataset.theme;
+  });
+
+  it("keeps a theme picked with the button in the top bar when the settings load again", async () => {
+    const { broker } = await connectedShell("agents", { later: true });
+    broker.handlers.set("settings.get", () => ({ preferences: { theme: "dark" } }));
+    const toggle = () => container.querySelector<HTMLButtonElement>("[aria-label='Toggle theme']")!;
+    await act(async () => broker.setStatus("connected"));
+    await settle();
+    const before = document.documentElement.dataset.theme;
+    await act(async () => toggle().click());
+    await settle();
+    const chosen = document.documentElement.dataset.theme;
+    expect(chosen).not.toBe(before);
+    await act(async () => broker.setStatus("reconnecting"));
+    await act(async () => broker.setStatus("connected"));
+    await settle();
+    await settle();
+    expect(document.documentElement.dataset.theme).toBe(chosen);
     delete document.documentElement.dataset.theme;
   });
 });

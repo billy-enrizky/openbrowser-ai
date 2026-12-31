@@ -1,185 +1,102 @@
+/** `Mod` is Command on a Mac and Ctrl on Windows and Linux. */
 export const KEYBINDING_DEFAULTS = {
-  newThread: "Mod+Shift+N",
-  newTerminal: "Alt+N",
-  newBrowserTab: "Alt+B",
-  reviewApproval: "Alt+A",
-  stopActive: "Alt+S",
-  searchWorkspace: "Mod+Shift+F",
-  openArtifacts: "Alt+R",
-  openPlugins: "Alt+P",
-  openBoards: "Alt+G",
-  openSessionVault: "Alt+V",
-  openSettings: "Mod+,",
   commandPalette: "Mod+K",
+  newThread: "Mod+Shift+O",
+  openSettings: "Mod+,",
+  toggleThreads: "Mod+B",
+  toggleTerminal: "Mod+J",
+  showShortcuts: "Mod+/",
 } as const;
 
 export type KeybindingAction = keyof typeof KEYBINDING_DEFAULTS;
+export type Keybindings = Record<KeybindingAction, string>;
 
 export const KEYBINDING_LABELS: Record<KeybindingAction, string> = {
+  commandPalette: "Search and commands",
   newThread: "New thread",
-  newTerminal: "New terminal request",
-  newBrowserTab: "New browser tab",
-  reviewApproval: "Review next approval",
-  stopActive: "Stop active run",
-  searchWorkspace: "Search workspace",
-  openArtifacts: "Open artifacts",
-  openPlugins: "Open plugins",
-  openBoards: "Open boards",
-  openSessionVault: "Open session vault",
-  openSettings: "Open settings",
-  commandPalette: "Open command palette",
+  openSettings: "Settings",
+  toggleThreads: "Show or hide threads",
+  toggleTerminal: "Show or hide the terminal",
+  showShortcuts: "All shortcuts",
 };
 
-const ACTION_IDS = Object.keys(KEYBINDING_DEFAULTS) as KeybindingAction[];
-const MODIFIER_ORDER = ["Mod", "Ctrl", "Meta", "Alt", "Shift"] as const;
-const MODIFIER_ALIASES: Record<string, (typeof MODIFIER_ORDER)[number]> = {
-  mod: "Mod",
-  commandorcontrol: "Mod",
-  ctrl: "Ctrl",
-  control: "Ctrl",
-  meta: "Meta",
-  cmd: "Meta",
-  command: "Meta",
-  alt: "Alt",
-  option: "Alt",
-  shift: "Shift",
-};
+export const KEYBINDING_ACTIONS = Object.keys(KEYBINDING_DEFAULTS) as KeybindingAction[];
+
+/** The first four never reach a page (Chromium: kReservedCommandIds). The others work, but people need them. */
+const CHROME_KEYS = [
+  ..."TNW", "Shift+T", "Shift+N", "Shift+W",
+  ..."123456789", ..."0+-=", ..."DFLPR", "Shift+R",
+];
+const TEXT_KEYS = [..."ACVXZ", "Shift+Z", "Shift+V"];
+const COMPUTER_KEYS = { mac: [...TEXT_KEYS, ..."QHM", "Shift+Q"], other: [...TEXT_KEYS, "Y"] };
 
 export function isMacPlatform(): boolean {
   if (typeof navigator === "undefined") return false;
-  const platform = `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`.toLowerCase();
-  return platform.includes("mac") || platform.includes("iphone") || platform.includes("ipad");
+  return /mac|iphone|ipad/i.test(`${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`);
 }
 
-/**
- * The key of an event. On a Mac, Option turns A into another character, so the physical key counts.
- * In a text field that character is what the person wants to type.
- */
-function pressedKey(event: KeyboardEvent): string {
-  const physical = /^(?:Key|Digit)(.)$/.exec(event.code);
-  if (!event.altKey || !physical || /^[a-z0-9]$/i.test(event.key)) return event.key;
-  const typing = event.target instanceof HTMLElement && event.target.matches("input, textarea, [contenteditable]");
-  return typing ? event.key : physical[1];
+/** The letter, number or sign of a key press, or null for keys such as an arrow. */
+function keyOf(event: KeyboardEvent): string | null {
+  if (/^[!-~]$/.test(event.key)) return event.key.toUpperCase();
+  // A layout without Latin letters gives its own letter. The place of the key still says which one is meant.
+  return /^(?:Key|Digit)(.)$/.exec(event.code)?.[1] ?? null;
 }
 
-export function normalizeKeyToken(raw: string): string | null {
-  const token = raw.trim();
-  if (!token) return null;
-  if (/^f([1-9]|1[0-2])$/i.test(token)) return token.toUpperCase();
-  const lower = token.toLowerCase();
-  if (lower === "space" || token === " ") return "Space";
-  if (lower === "comma") return ",";
-  if (lower === "period") return ".";
-  if (lower === "slash") return "/";
-  if (lower === "plus") return "+";
-  if (lower === "minus") return "-";
-  if (lower === "equals") return "=";
-  if (lower === "enter" || lower === "return") return "Enter";
-  if (["escape", "esc", "tab", "backspace", "delete", "dead", "unidentified", "control", "shift", "alt", "meta"].includes(lower)) {
-    return null;
-  }
-  if (Array.from(token).length === 1) return token.toUpperCase();
-  return null;
+/** The person sees a sign such as `?` as one key, so Shift counts only for letters and numbers. */
+function chordOf(event: KeyboardEvent, mac: boolean): string | null {
+  const key = keyOf(event);
+  const [wanted, other] = mac ? [event.metaKey, event.ctrlKey] : [event.ctrlKey, event.metaKey];
+  if (!key || !wanted || other || event.altKey) return null;
+  return `Mod+${event.shiftKey && /[A-Z0-9]/.test(key) ? "Shift+" : ""}${key}`;
 }
 
-export function normalizeChord(raw: string): string | null {
-  if (typeof raw !== "string") return null;
-  const value = raw.trim();
-  if (!value || value.length > 64) return null;
-  const pieces = value.split("+").map((piece) => piece.trim()).filter(Boolean);
-  if (pieces.length === 0) return null;
-  const modifiers = new Set<string>();
-  let key: string | null = null;
-  for (const piece of pieces) {
-    const modifier = MODIFIER_ALIASES[piece.toLowerCase()];
-    if (modifier) {
-      modifiers.add(modifier);
-      continue;
-    }
-    if (key !== null) return null;
-    key = normalizeKeyToken(piece);
-    if (!key) return null;
-  }
-  if (!key) return null;
-  if (modifiers.has("Mod") && (modifiers.has("Ctrl") || modifiers.has("Meta"))) return null;
-  const ordered = MODIFIER_ORDER.filter((modifier) => modifiers.has(modifier));
-  return [...ordered, key].join("+");
-}
-
-export function normalizeKeybindings(raw: unknown): Partial<Record<KeybindingAction, string>> {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
-  const source = raw as Record<string, unknown>;
-  const result: Partial<Record<KeybindingAction, string>> = {};
-  for (const action of ACTION_IDS) {
-    const candidate = source[action];
-    if (typeof candidate !== "string") continue;
-    const normalized = normalizeChord(candidate);
-    if (normalized) result[action] = normalized;
-  }
-  return result;
-}
-
-export function resolveKeybindings(raw: unknown): Record<KeybindingAction, string> {
-  const overrides = normalizeKeybindings(raw);
-  const resolved = { ...KEYBINDING_DEFAULTS } as Record<KeybindingAction, string>;
-  for (const action of ACTION_IDS) {
-    if (overrides[action]) resolved[action] = overrides[action]!;
-  }
-  return resolved;
-}
-
-export function chordFromKeyboardEvent(event: KeyboardEvent): string | null {
-  if (["Shift", "Control", "Alt", "Meta", "CapsLock"].includes(event.key)) return null;
-  const key = normalizeKeyToken(pressedKey(event));
-  if (!key) return null;
-  const parts: string[] = [];
-  if (event.metaKey && event.ctrlKey) {
-    parts.push("Meta", "Ctrl");
-  } else if (event.metaKey || event.ctrlKey) {
-    parts.push("Mod");
-  }
-  if (event.altKey) parts.push("Alt");
-  if (event.shiftKey) parts.push("Shift");
-  parts.push(key);
-  return normalizeChord(parts.join("+"));
-}
-
-export function keybindingMatches(event: KeyboardEvent, chord: string): boolean {
-  const normalized = normalizeChord(chord);
-  if (!normalized) return false;
-  const parts = normalized.split("+");
-  const targetKey = parts[parts.length - 1];
-  const modifiers = new Set(parts.slice(0, -1));
-  const hasMod = modifiers.has("Mod");
-  const hasCtrl = modifiers.has("Ctrl");
-  const hasMeta = modifiers.has("Meta");
-  const hasAlt = modifiers.has("Alt");
-  const hasShift = modifiers.has("Shift");
-
-  if (hasMod) {
-    if (!(event.metaKey || event.ctrlKey)) return false;
-    if (hasCtrl && !event.ctrlKey) return false;
-    if (hasMeta && !event.metaKey) return false;
-  } else {
-    if (hasCtrl !== event.ctrlKey) return false;
-    if (hasMeta !== event.metaKey) return false;
-  }
-  if (hasAlt !== event.altKey) return false;
-  if (hasShift !== event.shiftKey) return false;
-
-  if (targetKey === "Space") return event.code === "Space" || event.key === " ";
-  const pressed = normalizeKeyToken(pressedKey(event));
-  return pressed !== null && pressed.toLowerCase() === targetKey.toLowerCase();
+export function keybindingMatches(event: KeyboardEvent, chord: string, mac = isMacPlatform()): boolean {
+  return chordOf(event, mac) === chord;
 }
 
 export function formatKeybinding(chord: string, mac = isMacPlatform()): string {
-  const normalized = normalizeChord(chord) ?? chord;
-  return normalized
-    .split("+")
-    .map((part) => {
-      if (part === "Mod") return mac ? "Cmd" : "Ctrl";
-      if (part === "Meta") return mac ? "Cmd" : "Meta";
-      return part;
-    })
-    .join("+");
+  if (!mac) return chord.replace("Mod+", "Ctrl+");
+  const key = chord.replace("Mod+", "").replace("Shift+", "");
+  return `${chord.includes("Shift+") ? "\u21e7" : ""}\u2318${key}`;
+}
+
+type Check = { ok: true } | { ok: false; reason: string };
+
+export function checkKeybinding(chord: string, action: KeybindingAction, current: Keybindings, mac = isMacPlatform()): Check {
+  const keys = formatKeybinding(chord, mac);
+  if (!/^Mod\+(?:Shift\+[A-Z0-9]|[!-`{-~])$/.test(chord)) {
+    return { ok: false, reason: `Hold ${mac ? "\u2318" : "Ctrl"} and press a letter, a number or a sign.` };
+  }
+  const plain = chord.slice("Mod+".length);
+  if (CHROME_KEYS.includes(plain)) return { ok: false, reason: `Chrome uses ${keys}.` };
+  if ((mac ? COMPUTER_KEYS.mac : COMPUTER_KEYS.other).includes(plain)) return { ok: false, reason: `Your computer uses ${keys}.` };
+  const user = KEYBINDING_ACTIONS.find((item) => item !== action && current[item] === chord);
+  return user ? { ok: false, reason: `${keys} is already used for \u201c${KEYBINDING_LABELS[user]}\u201d.` } : { ok: true };
+}
+
+export type Capture = { state: "waiting" } | { state: "ok"; chord: string } | { state: "refused"; reason: string };
+
+export function captureKeybinding(event: KeyboardEvent, action: KeybindingAction, current: Keybindings, mac = isMacPlatform()): Capture {
+  if (["Shift", "Control", "Alt", "Meta", "CapsLock"].includes(event.key)) return { state: "waiting" };
+  const chord = chordOf(event, mac) ?? "";
+  const check = checkKeybinding(chord, action, current, mac);
+  return check.ok ? { state: "ok", chord } : { state: "refused", reason: check.reason };
+}
+
+/** Saved keys that pass today's rules. Older versions saved keys that Chrome never sends to a page. */
+export function resolveKeybindings(raw: unknown): Keybindings {
+  const source = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
+  const nobody = Object.fromEntries(KEYBINDING_ACTIONS.map((action) => [action, ""])) as Keybindings;
+  const saved = new Map<KeybindingAction, string>();
+  for (const action of KEYBINDING_ACTIONS) {
+    const chord = source[action];
+    if (typeof chord === "string" && checkKeybinding(chord, action, nobody).ok) saved.set(action, chord);
+  }
+  for (;;) {
+    const resolved: Keybindings = { ...KEYBINDING_DEFAULTS, ...Object.fromEntries(saved) };
+    const clash = KEYBINDING_ACTIONS.filter((action) => saved.has(action)
+      && KEYBINDING_ACTIONS.some((other) => other !== action && resolved[other] === resolved[action]));
+    if (!clash.length) return resolved;
+    for (const action of clash) saved.delete(action);
+  }
 }

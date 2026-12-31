@@ -2716,20 +2716,6 @@ kbd {
   font-size: 11.5px;
 }
 
-.run-tool-shortcut {
-  flex: none;
-  margin-left: auto;
-  padding: 1px 5px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--surface);
-  color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 10px;
-  line-height: 1.4;
-  white-space: nowrap;
-}
-
 .run-tool-list {
   display: grid;
   gap: 6px;
@@ -9223,6 +9209,53 @@ body {
 .worktree-menu__item[data-active="true"] {
   background: var(--raised);
   color: var(--text);
+}
+
+/* Shortcuts in Settings */
+.shortcuts {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  font-size: 13px;
+}
+.shortcuts ul {
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.shortcuts li {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 4px 12px;
+  min-height: 44px;
+  border-bottom: 1px solid var(--border);
+}
+.shortcuts kbd {
+  padding: 3px 8px;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+}
+.shortcut-keys {
+  min-height: 32px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  cursor: pointer;
+}
+.shortcut-keys:hover,
+.shortcut-keys[data-listening] {
+  background: var(--raised);
+}
+.shortcut-reason {
+  grid-column: 1 / -1;
+  min-height: 18px;
+  margin: 0 0 8px;
+  color: var(--danger);
+  text-align: right;
 }
 
 /* Diagrams (Mermaid, draw.io, Excalidraw) */

@@ -1,6 +1,5 @@
 import { Command } from "cmdk";
 import { useEffect, useRef } from "react";
-import { keybindingMatches } from "../lib/keybindings";
 
 export interface CommandAction {
   id: string;
@@ -15,12 +14,10 @@ export function CommandPalette({
   open,
   onOpenChange,
   actions,
-  shortcut = "Mod+K",
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   actions: CommandAction[];
-  shortcut?: string;
 }) {
   // cmdk's dialog has no Radix trigger, so its close auto-focus is a no-op.
   // Remember the focused element while closed and return focus to it on close.
@@ -47,17 +44,6 @@ export function CommandPalette({
       if (opener && document.contains(opener)) opener.focus();
     };
   }, [open]);
-
-  useEffect(() => {
-    const listener = (event: KeyboardEvent) => {
-      if (keybindingMatches(event, shortcut)) {
-        event.preventDefault();
-        onOpenChange(!open);
-      }
-    };
-    window.addEventListener("keydown", listener);
-    return () => window.removeEventListener("keydown", listener);
-  }, [open, onOpenChange, shortcut]);
 
   return (
     <Command.Dialog open={open} onOpenChange={onOpenChange} label="OpenBrowser command palette" className="command-dialog">
