@@ -39,6 +39,7 @@ class ExecutionResult:
     success: bool
     output: str
     error: str | None = None  # raw exception message (not truncated), for callers to inspect
+    truncated: bool = False  # true when max_output_chars replaced the tail of output
 
 
 _EXECUTE_CODE_PREFIX = "<execute_code"
@@ -281,8 +282,9 @@ class CodeExecutor:
                 if not output.strip():
                     output = "(executed successfully, no output)"
 
-                output = self._truncate(output)
-                return ExecutionResult(success=True, output=output)
+                raw_output = output
+                output = self._truncate(raw_output)
+                return ExecutionResult(success=True, output=output, truncated=output != raw_output)
 
             except Exception as e:
                 captured = stdout_capture.getvalue()
@@ -299,8 +301,14 @@ class CodeExecutor:
                 error_output = "\n\n".join(parts)
                 if captured.strip():
                     error_output = f"Output before error:\n{captured}\n\n{error_output}"
-                error_output = self._truncate(error_output)
-                return ExecutionResult(success=False, output=error_output, error=raw_error)
+                raw_error_output = error_output
+                error_output = self._truncate(raw_error_output)
+                return ExecutionResult(
+                    success=False,
+                    output=error_output,
+                    error=raw_error,
+                    truncated=error_output != raw_error_output,
+                )
 
             finally:
                 linecache.cache.pop(execute_filename, None)

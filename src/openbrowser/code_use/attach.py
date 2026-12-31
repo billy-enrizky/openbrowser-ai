@@ -15,6 +15,7 @@ import inspect
 import logging
 import os
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
@@ -56,6 +57,33 @@ def _typed_error(code: str, message: str) -> str:
     return f"Error: {code}: {message}\nError code: {code}\n"
 
 
+def resolve_output_limit(max_output_chars: int | None, *, env: Mapping[str, str] | None = None) -> int:
+    """Resolve the attach stdout character cap; zero disables the cap.
+
+    Precedence is the explicit ``--max-output`` value, then a positive
+    ``OPENBROWSER_MAX_OUTPUT`` value, otherwise output is not capped.
+    """
+    if max_output_chars is not None:
+        return max_output_chars
+    source = os.environ if env is None else env
+    raw = source.get("OPENBROWSER_MAX_OUTPUT")
+    if raw is None:
+        return 0
+    try:
+        parsed = int(raw)
+    except (TypeError, ValueError):
+        return 0
+    return parsed if parsed > 0 else 0
+
+
+def truncation_warning(limit: int) -> str:
+    """Return the stderr warning printed when a cap truncates attach output."""
+    return (
+        f"Warning: attach_output_truncated: output was truncated to {limit} characters. "
+        "Pass --max-output 0 to disable the cap.\n"
+    )
+
+
 async def preflight_cdp(cdp_url: str, *, deadline: float = 5.0) -> str | None:
     """Return a typed failure for an unreachable HTTP CDP endpoint, else None."""
     import httpx
@@ -81,6 +109,7 @@ async def run_attach_code(
     code: str,
     *,
     deadline: float = DEFAULT_ATTACH_TIMEOUT,
+    max_output_chars: int | None = None,
 ) -> AttachResult:
     """Execute ``code`` in-process against the browser at ``cdp_url``."""
     value = (cdp_url or "").strip()
@@ -91,6 +120,14 @@ async def run_attach_code(
         return AttachResult(2, stderr=_typed_error(ERROR_INVALID_REQUEST, "code is required"))
     if deadline <= 0:
         return AttachResult(2, stderr=_typed_error(ERROR_INVALID_REQUEST, "timeout must be positive"))
+    if max_output_chars is not None and (
+        isinstance(max_output_chars, bool) or not isinstance(max_output_chars, int) or max_output_chars < 0
+    ):
+        return AttachResult(
+            2,
+            stderr=_typed_error(ERROR_INVALID_REQUEST, "max output must be zero or a positive integer"),
+        )
+    output_limit = resolve_output_limit(max_output_chars)
 
     if value.startswith(("http://", "https://")):
         preflight_error = await preflight_cdp(value, deadline=min(5.0, deadline))
@@ -117,7 +154,7 @@ async def run_attach_code(
 
         profile = BrowserProfile(cdp_url=value, is_local=False)
         session = BrowserSession(browser_profile=profile)
-        executor = CodeExecutor()
+        executor = CodeExecutor(max_output_chars=output_limit)
 
         timeout_cm = asyncio.timeout(deadline)
         try:
@@ -179,9 +216,15 @@ async def run_attach_code(
     if result is None:
         return AttachResult(1, stderr=_typed_error(ERROR_EXECUTION_FAILED, "code produced no result"))
 
+    warning = truncation_warning(output_limit) if getattr(result, "truncated", False) is True else ""
+
     if cleanup_error is not None:
         stdout = result.output if result.success else ""
         stderr = "" if result.success else (result.output or result.error or "")
+        if warning:
+            if stderr and not stderr.endswith("\n"):
+                stderr += "\n"
+            stderr += warning
         return AttachResult(
             1,
             stdout,
@@ -193,18 +236,25 @@ async def run_attach_code(
         )
 
     if result.success:
-        return AttachResult(0, stdout=result.output)
+        return AttachResult(0, stdout=result.output, stderr=warning)
 
     stderr = result.output or result.error or "code failed"
     if not stderr.endswith("\n"):
         stderr += "\n"
+    stderr += warning
     stderr += f"Error code: {ERROR_EXECUTION_FAILED}\n"
     return AttachResult(1, stderr=stderr)
 
 
-def run_attach_code_sync(cdp_url: str, code: str, *, deadline: float = DEFAULT_ATTACH_TIMEOUT) -> AttachResult:
+def run_attach_code_sync(
+    cdp_url: str,
+    code: str,
+    *,
+    deadline: float = DEFAULT_ATTACH_TIMEOUT,
+    max_output_chars: int | None = None,
+) -> AttachResult:
     """Synchronous wrapper used by the CLI and tests."""
-    return asyncio.run(run_attach_code(cdp_url, code, deadline=deadline))
+    return asyncio.run(run_attach_code(cdp_url, code, deadline=deadline, max_output_chars=max_output_chars))
 
 
 def write_result(result: AttachResult, *, stdout: Any = None, stderr: Any = None) -> int:

@@ -18,6 +18,7 @@ from openbrowser.code_use.attach import (
     ERROR_INVALID_REQUEST,
     ERROR_TIMEOUT,
     AttachResult,
+    resolve_output_limit,
     run_attach_code,
     validate_cdp_url,
 )
@@ -98,6 +99,11 @@ class FakeSession:
 
 class FakeExecutor:
     result = ExecutionResult(True, "ok")
+    instances: ClassVar[list[FakeExecutor]] = []
+
+    def __init__(self, max_output_chars=None):
+        self.max_output_chars = max_output_chars
+        FakeExecutor.instances.append(self)
 
     def set_namespace(self, namespace):
         self.namespace = namespace
@@ -258,3 +264,157 @@ def test_run_attach_code_preflight_failure_is_typed_without_session(monkeypatch)
     assert ERROR_CONNECT_FAILED in result.stderr
     assert "connection refused" in result.stderr
     session_cls.assert_not_called()
+
+
+def test_attach_command_defaults_max_output_to_none():
+    fake = AsyncMock(return_value=AttachResult(0, stdout="ok"))
+    runner = CliRunner()
+    with patch("openbrowser.code_use.attach.run_attach_code", fake):
+        result = runner.invoke(
+            main,
+            ["attach", "--cdp-url", "http://localhost:9222", "-c", "print('ok')"],
+        )
+    assert result.exit_code == 0
+    assert fake.await_args.kwargs["max_output_chars"] is None
+
+
+def test_attach_command_passes_max_output_to_runner():
+    fake = AsyncMock(return_value=AttachResult(0, stdout="ok"))
+    runner = CliRunner()
+    with patch("openbrowser.code_use.attach.run_attach_code", fake):
+        result = runner.invoke(
+            main,
+            ["attach", "--cdp-url", "http://localhost:9222", "-c", "print('ok')", "--max-output", "0"],
+        )
+    assert result.exit_code == 0
+    assert fake.await_args.kwargs["max_output_chars"] == 0
+
+
+def test_attach_command_rejects_negative_max_output():
+    runner = CliRunner()
+    result = runner.invoke(
+        main,
+        ["attach", "--cdp-url", "http://localhost:9222", "-c", "print('ok')", "--max-output", "-1"],
+    )
+    assert result.exit_code == 2
+    assert "max-output" in result.output
+    assert "x>=0" in result.output
+
+
+@pytest.mark.parametrize(
+    ("explicit", "env", "expected"),
+    [
+        (None, None, 0),
+        (0, None, 0),
+        (0, "500", 0),
+        (250, "500", 250),
+        (None, "500", 500),
+        (None, "0", 0),
+        (None, "-5", 0),
+        (None, "not-a-number", 0),
+        (None, "", 0),
+    ],
+)
+def test_resolve_output_limit_precedence(explicit, env, expected):
+    env_map = {} if env is None else {"OPENBROWSER_MAX_OUTPUT": env}
+    assert resolve_output_limit(explicit, env=env_map) == expected
+
+
+def test_run_attach_code_defaults_to_no_output_cap(monkeypatch):
+    monkeypatch.delenv("OPENBROWSER_MAX_OUTPUT", raising=False)
+    FakeExecutor.instances.clear()
+    p1, p2, p3, p4, p5, p6, _ = _patched()
+    with p1, p2, p3, p4, p5, p6:
+        result = asyncio.run(run_attach_code("http://localhost:9222", "print('ok')", deadline=5))
+
+    assert result.exit_code == 0
+    assert FakeExecutor.instances[-1].max_output_chars == 0
+
+
+def test_run_attach_code_honors_positive_env_output_cap(monkeypatch):
+    monkeypatch.setenv("OPENBROWSER_MAX_OUTPUT", "250")
+    FakeExecutor.instances.clear()
+    p1, p2, p3, p4, p5, p6, _ = _patched()
+    with p1, p2, p3, p4, p5, p6:
+        asyncio.run(run_attach_code("http://localhost:9222", "print('ok')", deadline=5))
+
+    assert FakeExecutor.instances[-1].max_output_chars == 250
+
+
+def test_run_attach_code_explicit_zero_overrides_env_cap(monkeypatch):
+    monkeypatch.setenv("OPENBROWSER_MAX_OUTPUT", "250")
+    FakeExecutor.instances.clear()
+    p1, p2, p3, p4, p5, p6, _ = _patched()
+    with p1, p2, p3, p4, p5, p6:
+        asyncio.run(run_attach_code("http://localhost:9222", "print('ok')", deadline=5, max_output_chars=0))
+
+    assert FakeExecutor.instances[-1].max_output_chars == 0
+
+
+def test_run_attach_code_warns_on_stderr_when_output_is_truncated():
+    class TruncatingExecutor(FakeExecutor):
+        result = ExecutionResult(
+            True,
+            "x" * 10 + "\n... (truncated, 99 chars total)",
+            truncated=True,
+        )
+
+    p1, p2, p3, p4, p5, p6, _ = _patched(fake_executor_cls=TruncatingExecutor)
+    with p1, p2, p3, p4, p5, p6:
+        result = asyncio.run(run_attach_code("http://localhost:9222", "print('long')", deadline=5, max_output_chars=10))
+
+    assert result.exit_code == 0
+    assert result.stdout.startswith("x" * 10)
+    assert "attach_output_truncated" in result.stderr
+    assert "--max-output 0" in result.stderr
+
+
+def test_run_attach_code_keeps_error_code_last_after_truncation_warning():
+    class TruncatingFailureExecutor(FakeExecutor):
+        result = ExecutionResult(
+            False,
+            "Error: RuntimeError: boom\n... (truncated, 99 chars total)",
+            "RuntimeError: boom",
+            truncated=True,
+        )
+
+    p1, p2, p3, p4, p5, p6, _ = _patched(fake_executor_cls=TruncatingFailureExecutor)
+    with p1, p2, p3, p4, p5, p6:
+        result = asyncio.run(
+            run_attach_code("http://localhost:9222", "raise RuntimeError('boom')", deadline=5, max_output_chars=10)
+        )
+
+    assert result.exit_code == 1
+    assert "attach_output_truncated" in result.stderr
+    assert result.stderr.endswith("Error code: attach_execution_failed\n")
+
+
+@pytest.mark.parametrize("value", [-1, True, 1.5])
+def test_run_attach_code_rejects_invalid_max_output(value):
+    result = asyncio.run(run_attach_code("http://localhost:9222", "print(1)", deadline=5, max_output_chars=value))
+    assert result.exit_code == 2
+    assert ERROR_INVALID_REQUEST in result.stderr
+
+
+def test_code_executor_marks_truncated_result():
+    from openbrowser.code_use.executor import CodeExecutor
+
+    executor = CodeExecutor(max_output_chars=10)
+    executor.set_namespace({})
+    result = asyncio.run(executor.execute("print('A' * 50)"))
+
+    assert result.success is True
+    assert result.truncated is True
+    assert "truncated" in result.output
+
+
+def test_code_executor_default_keeps_long_output_untruncated():
+    from openbrowser.code_use.executor import CodeExecutor
+
+    executor = CodeExecutor(max_output_chars=0)
+    executor.set_namespace({})
+    result = asyncio.run(executor.execute("print('A' * 12000)"))
+
+    assert result.success is True
+    assert result.truncated is False
+    assert len(result.output) == 12001

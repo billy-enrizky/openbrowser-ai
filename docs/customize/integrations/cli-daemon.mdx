@@ -67,6 +67,7 @@ openbrowser-ai attach --cdp-url http://localhost:9222 -c "print(await evaluate('
 - The external browser and its page stay open after the command.
 - HTTP and HTTPS endpoints are preflighted through `/json/version`; an unreachable endpoint fails fast with `attach_connect_failed`.
 - Execution errors exit 1 with `attach_execution_failed`; a deadline exits with `attach_timeout`; cleanup failures exit with `attach_cleanup_failed`.
+- Stdout is printed without a character cap by default, so `attach ... > out.json` keeps long JSON valid. Pass `--max-output N` to cap it (0 disables the cap), or set `OPENBROWSER_MAX_OUTPUT`; the flag overrides the variable. A capped run still exits 0 on success and prints an `attach_output_truncated` warning on stderr when it truncates.
 - The command is for explicit, user-authorized CDP endpoints. It never falls back to a managed browser.
 
 ## 3. Native web search
