@@ -140,6 +140,15 @@ _JS_CODE_PATTERN = re.compile(
     r"|(?:\bconsole\.)"
 )
 
+_FRAME_NOT_FOUND_PATTERN = re.compile(r"Frame with ID '[^']*' not found in any target")
+
+_STALE_FRAME_HINT = (
+    "Hint: the frame ID may be stale. Frame IDs can change after navigation, "
+    "reload, or a target replacement. Refresh the frame list with "
+    "`frames, sessions = await browser.get_all_frames()` and pass a current "
+    "frame ID from `frames` to `browser.cdp_client_for_frame(...)`."
+)
+
 
 def looks_like_javascript(code: str) -> bool:
     """Return True when submitted code carries JavaScript-only syntax."""
@@ -154,6 +163,8 @@ def runtime_error_hint(exc: BaseException, code: str) -> str | None:
             "Await the coroutine directly, for example `await main()`, "
             "instead of calling `asyncio.run(main())`."
         )
+    if isinstance(exc, ValueError) and _FRAME_NOT_FOUND_PATTERN.search(str(exc)):
+        return _STALE_FRAME_HINT
     if isinstance(exc, SyntaxError) and looks_like_javascript(code):
         return _JS_IN_PYTHON_HINT
     return None
