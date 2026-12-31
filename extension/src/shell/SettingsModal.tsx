@@ -11,7 +11,7 @@ import {
   type KeybindingAction,
 } from "../lib/keybindings";
 import { isWasmCoreReady } from "../lib/wasm-core";
-import type { ViewId } from "./ActivityRail";
+import type { ViewId } from "./view-types";
 import { LoadingState } from "../components/ui";
 import { THEME_LABELS, THEME_PREFERENCES, type ResolvedTheme, type ThemePreference } from "../lib/theme";
 import { McpSettingsPane } from "./McpSettingsPane";
@@ -28,7 +28,6 @@ export type SettingsSectionId =
   | "diffs"
   | "keybindings"
   | "voice"
-  | "snapshots"
   | "providers"
   | "threads"
   | "browser"
@@ -55,7 +54,6 @@ const SECTIONS: SectionDef[] = [
   { id: "diffs", group: "Workspace", label: "Diffs and pull requests" },
   { id: "keybindings", group: "Workspace", label: "Keybindings" },
   { id: "voice", group: "Workspace", label: "Voice" },
-  { id: "snapshots", group: "Workspace", label: "Snapshots" },
   { id: "providers", group: "Agents", label: "Providers" },
   { id: "threads", group: "Agents", label: "Threads" },
   { id: "browser", group: "Agents", label: "Browser" },
@@ -119,14 +117,6 @@ export function SettingsModal({
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(false);
   const [settingsData, setSettingsData] = useState<Record<string, any> | null>(null);
-  const [snapshots, setSnapshots] = useState<any[]>([]);
-  const [snapshotProjects, setSnapshotProjects] = useState<any[]>([]);
-  const [snapshotProjectId, setSnapshotProjectId] = useState("");
-  const [snapshotRetentionLimit, setSnapshotRetentionLimit] = useState(20);
-  const [restoreSnapshotConfirmId, setRestoreSnapshotConfirmId] = useState<string | null>(null);
-  const [deleteSnapshotConfirmId, setDeleteSnapshotConfirmId] = useState<string | null>(null);
-  const [snapshotBusy, setSnapshotBusy] = useState<string | null>(null);
-  const snapshotBusyRef = useRef<string | null>(null);
   const [kbSaving, setKbSaving] = useState(false);
   const [savingCount, setSavingCount] = useState(0);
   const activeThemePreference: ThemePreference = themePreference ?? theme;
@@ -228,11 +218,7 @@ export function SettingsModal({
     let cancelled = false;
     loadDirtyRef.current = false;
     setLoading(true);
-    void Promise.all([
-      broker.request("settings.get").catch(() => null),
-      broker.request("snapshots.list").catch(() => ({ snapshots: [] })),
-      broker.request("project.list").catch(() => ({ projects: [] })),
-    ]).then(([settings, snapRes, projectRes]) => {
+    void broker.request("settings.get").catch(() => null).then((settings) => {
       if (cancelled) return;
       if (settings && !loadDirtyRef.current) {
         setSettingsData(settings);
@@ -243,18 +229,6 @@ export function SettingsModal({
           onPreferencesChangeRef.current?.(loadedPrefs);
           setKbDraft(resolveKeybindings(loadedPrefs.keybindings));
         }
-      }
-      if (snapRes && Array.isArray(snapRes.snapshots)) {
-        setSnapshots(snapRes.snapshots);
-        const retention = Number(snapRes.retention_limit);
-        setSnapshotRetentionLimit(Number.isFinite(retention) && retention > 0 ? retention : 20);
-      }
-      if (projectRes && Array.isArray(projectRes.projects)) {
-        const projectList = projectRes.projects;
-        setSnapshotProjects(projectList);
-        setSnapshotProjectId((current) =>
-          current && projectList.some((proj: any) => proj.id === current) ? current : (projectList[0]?.id ?? ""),
-        );
       }
       setLoading(false);
     });
@@ -276,7 +250,6 @@ export function SettingsModal({
       const confirmed = mergePreferences(confirmedPreferencesRef.current, nextPreferences);
       confirmedPreferencesRef.current = confirmed;
       commitPreferences(withPendingPatches(mergePreferences(preferencesRef.current, nextPreferences)));
-      if (nextPreferences.snapshots_enabled === false) setRestoreSnapshotConfirmId(null);
     });
   }, [open, broker]);
 
@@ -289,10 +262,6 @@ export function SettingsModal({
   if (!open) return null;
 
   const prefs = settingsData?.preferences ?? {};
-  const snapshotsEnabled = Boolean(prefs.snapshots_enabled);
-  const visibleSnapshots = snapshots.filter(
-    (snap: any) => !snap?.project_id || snap.project_id === snapshotProjectId,
-  );
 
   const patchPreference = (patch: Record<string, unknown>): Promise<void> => {
     loadDirtyRef.current = true;
@@ -300,7 +269,6 @@ export function SettingsModal({
     const seq = ++patchSeqRef.current;
     for (const key of keys) pendingPatchRef.current.set(key, { seq, value: patch[key] });
     commitPreferences({ ...preferencesRef.current, ...patch });
-    if (patch.snapshots_enabled === false) setRestoreSnapshotConfirmId(null);
     const run = async () => {
       setSavingCount((count) => count + 1);
       try {
@@ -401,108 +369,6 @@ export function SettingsModal({
       await patchPreference({ keybindings: cleaned });
     } finally {
       setKbSaving(false);
-    }
-  };
-
-  const createSettingsSnapshot = async () => {
-    if (!snapshotsEnabled) {
-      toast.error("Enable snapshots before creating one");
-      return;
-    }
-    if (!snapshotProjectId) {
-      toast.error("Select a project before creating a snapshot");
-      return;
-    }
-    if (snapshotBusyRef.current) return;
-    snapshotBusyRef.current = "create";
-    setSnapshotBusy("create");
-    try {
-      const result = await broker.request("snapshots.create", {
-        project_id: snapshotProjectId,
-        label: `Checkpoint ${new Date().toISOString()}`,
-      });
-      if (result?.retention_limit !== undefined) {
-        const retention = Number(result.retention_limit);
-        if (Number.isFinite(retention) && retention > 0) setSnapshotRetentionLimit(retention);
-      }
-      const snapRes = await broker.request("snapshots.list").catch(() => ({ snapshots: [] }));
-      const next = Array.isArray(snapRes?.snapshots) ? [...snapRes.snapshots] : [];
-      const created = result?.snapshot;
-      if (created?.snapshot_id && !next.some((snap: any) => snap.snapshot_id === created.snapshot_id)) {
-        next.unshift(created);
-      }
-      setSnapshots(next);
-      if (snapRes?.retention_limit !== undefined) {
-        const retention = Number(snapRes.retention_limit);
-        if (Number.isFinite(retention) && retention > 0) setSnapshotRetentionLimit(retention);
-      }
-      toast.success("Verified snapshot created");
-    } catch (err) {
-      toast.error(userErrorMessage(err, "Snapshot failed"));
-    } finally {
-      snapshotBusyRef.current = null;
-      setSnapshotBusy(null);
-    }
-  };
-
-  const restoreSettingsSnapshot = async (snapshotId: string) => {
-    if (!snapshotsEnabled) {
-      toast.error("Enable snapshots before restoring one");
-      return;
-    }
-    const snapshot = snapshots.find((snap: any) => String(snap.snapshot_id) === snapshotId);
-    const projectIdForAction = typeof snapshot?.project_id === "string" && snapshot.project_id
-      ? snapshot.project_id
-      : snapshotProjectId;
-    if (!projectIdForAction) {
-      toast.error("Select a project before restoring a snapshot");
-      return;
-    }
-    if (snapshotBusyRef.current) return;
-    snapshotBusyRef.current = `restore:${snapshotId}`;
-    setSnapshotBusy(`restore:${snapshotId}`);
-    try {
-      await broker.request("snapshots.restore", {
-        snapshot_id: snapshotId,
-        project_id: projectIdForAction,
-        approved: true,
-      });
-      setRestoreSnapshotConfirmId(null);
-      toast.success("Snapshot restored");
-    } catch (err) {
-      toast.error(userErrorMessage(err, "Snapshot restore failed"));
-    } finally {
-      snapshotBusyRef.current = null;
-      setSnapshotBusy(null);
-    }
-  };
-
-  const deleteSettingsSnapshot = async (snapshotId: string) => {
-    const snapshot = snapshots.find((snap: any) => String(snap.snapshot_id) === snapshotId);
-    const projectIdForAction = typeof snapshot?.project_id === "string" && snapshot.project_id
-      ? snapshot.project_id
-      : snapshotProjectId;
-    if (!projectIdForAction) {
-      toast.error("Select a project before deleting a snapshot");
-      return;
-    }
-    if (snapshotBusyRef.current) return;
-    snapshotBusyRef.current = `delete:${snapshotId}`;
-    setSnapshotBusy(`delete:${snapshotId}`);
-    try {
-      await broker.request("snapshots.delete", {
-        snapshot_id: snapshotId,
-        project_id: projectIdForAction,
-        approved: true,
-      });
-      setSnapshots((current) => current.filter((snap: any) => String(snap.snapshot_id) !== snapshotId));
-      setDeleteSnapshotConfirmId(null);
-      toast.success("Snapshot deleted");
-    } catch (err) {
-      toast.error(userErrorMessage(err, "Snapshot delete failed"));
-    } finally {
-      snapshotBusyRef.current = null;
-      setSnapshotBusy(null);
     }
   };
 
@@ -693,17 +559,17 @@ export function SettingsModal({
             {section === "chat" && (
               <div data-testid="settings-chat-pane" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                 <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 13 }}>
-                  <span>Subagents and side chats</span>
+                  <span>Workers and side chats</span>
                   <select
                     data-testid="settings-subagent-surface"
                     value={prefs.subagent_surface ?? "side-panel"}
                     onChange={(e) => void patchPreference({ subagent_surface: e.target.value })}
                   >
-                    <option value="side-panel">Side panel inspector</option>
+                    <option value="side-panel">Workers inspector</option>
                     <option value="inline">Inline thread cards</option>
                   </select>
                   <span style={{ fontSize: 12, opacity: 0.75 }}>
-                    Workers open in the Subagents inspector or render as cards inside the thread transcript.
+                    Workers open in the Workers inspector or render as cards inside the thread transcript.
                   </span>
                 </label>
               </div>
@@ -878,7 +744,7 @@ export function SettingsModal({
                       className="button button-secondary button-sm"
                       onClick={() => onOpenInspector("Subagents")}
                     >
-                      Open Subagents inspector
+                      Open Workers inspector
                     </button>
                   </div>
                 ) : null}
@@ -957,159 +823,6 @@ export function SettingsModal({
                   >
                     Reset defaults
                   </button>
-                </div>
-              </div>
-            )}
-
-            {section === "snapshots" && (
-              <div
-                data-testid="settings-snapshots-pane"
-                className="settings-snapshots-pane"
-                aria-busy={snapshotBusy !== null ? true : undefined}
-              >
-                <label className="settings-checkbox-row">
-                  <input
-                    type="checkbox"
-                    data-testid="snapshots-enabled-toggle"
-                    checked={snapshotsEnabled}
-                    onChange={(e) => void patchPreference({ snapshots_enabled: e.target.checked })}
-                  />
-                  Enable verified project snapshots (EX33)
-                </label>
-                {!snapshotsEnabled ? (
-                  <div className="settings-disabled-notice" data-testid="settings-snapshots-disabled" role="status">
-                    Snapshots are disabled. Enable them to create or restore snapshots. Existing snapshots can still be deleted.
-                  </div>
-                ) : null}
-                <div className="settings-snapshot-controls">
-                  <select
-                    className="settings-snapshot-select"
-                    aria-label="Snapshot project"
-                    data-testid="settings-snapshot-project-select"
-                    value={snapshotProjectId}
-                    disabled={snapshotBusy !== null}
-                    onChange={(e) => {
-                      if (snapshotBusyRef.current) return;
-                      setSnapshotProjectId(e.target.value);
-                      setRestoreSnapshotConfirmId(null);
-                      setDeleteSnapshotConfirmId(null);
-                    }}
-                  >
-                    {snapshotProjects.length === 0 ? (
-                      <option value="">No projects</option>
-                    ) : (
-                      snapshotProjects.map((proj: any) => (
-                        <option key={proj.id} value={proj.id}>
-                          {proj.name}
-                        </option>
-                      ))
-                    )}
-                  </select>
-                  <button
-                    type="button"
-                    data-testid="settings-create-snapshot"
-                    disabled={!snapshotsEnabled || !snapshotProjectId || snapshotBusy !== null}
-                    aria-busy={snapshotBusy === "create" ? true : undefined}
-                    onClick={() => void createSettingsSnapshot()}
-                  >
-                    {snapshotBusy === "create" ? <span className="spinner" aria-hidden="true" /> : null}
-                    Create snapshot
-                  </button>
-                </div>
-                <div className="settings-snapshot-retention" data-testid="settings-snapshot-retention">
-                  Retention limit: {snapshotRetentionLimit} snapshots per workspace
-                </div>
-                <div>
-                  <strong>Saved snapshots ({visibleSnapshots.length})</strong>
-                  {visibleSnapshots.length === 0 ? (
-                    <div className="settings-snapshot-empty">No saved snapshots for this workspace.</div>
-                  ) : (
-                    visibleSnapshots.map((snap: any) => {
-                      const restoreConfirming = restoreSnapshotConfirmId === snap.snapshot_id && snapshotsEnabled;
-                      const deleteConfirming = deleteSnapshotConfirmId === snap.snapshot_id;
-                      const restoreBusy = snapshotBusy === `restore:${snap.snapshot_id}`;
-                      const deleteBusy = snapshotBusy === `delete:${snap.snapshot_id}`;
-                      return (
-                        <div
-                          key={snap.snapshot_id}
-                          data-testid={`settings-snapshot-row-${snap.snapshot_id}`}
-                          className="settings-snapshot-row"
-                        >
-                          <span className="settings-snapshot-meta">
-                            {snap.label} ({snap.file_count ?? 0} files, digest {String(snap.digest_sha256 ?? "").slice(0, 12)})
-                          </span>
-                          <span className="settings-snapshot-actions">
-                            {restoreConfirming ? (
-                              <>
-                                <button
-                                  type="button"
-                                  data-testid={`settings-snapshot-restore-confirm-${snap.snapshot_id}`}
-                                  disabled={!snapshotsEnabled || snapshotBusy !== null}
-                                  aria-busy={restoreBusy ? true : undefined}
-                                  onClick={() => void restoreSettingsSnapshot(String(snap.snapshot_id))}
-                                >
-                                  {restoreBusy ? <span className="spinner" aria-hidden="true" /> : null}
-                                  Confirm restore
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={snapshotBusy !== null}
-                                  onClick={() => setRestoreSnapshotConfirmId(null)}
-                                >
-                                  Cancel
-                                </button>
-                              </>
-                            ) : (
-                              <button
-                                type="button"
-                                data-testid={`settings-snapshot-restore-${snap.snapshot_id}`}
-                                disabled={!snapshotsEnabled || snapshotBusy !== null}
-                                onClick={() => {
-                                  setRestoreSnapshotConfirmId(String(snap.snapshot_id));
-                                  setDeleteSnapshotConfirmId(null);
-                                }}
-                              >
-                                Restore
-                              </button>
-                            )}
-                            {deleteConfirming ? (
-                              <>
-                                <button
-                                  type="button"
-                                  data-testid={`settings-snapshot-delete-confirm-${snap.snapshot_id}`}
-                                  disabled={snapshotBusy !== null}
-                                  aria-busy={deleteBusy ? true : undefined}
-                                  onClick={() => void deleteSettingsSnapshot(String(snap.snapshot_id))}
-                                >
-                                  {deleteBusy ? <span className="spinner" aria-hidden="true" /> : null}
-                                  Confirm delete
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={snapshotBusy !== null}
-                                  onClick={() => setDeleteSnapshotConfirmId(null)}
-                                >
-                                  Cancel
-                                </button>
-                              </>
-                            ) : (
-                              <button
-                                type="button"
-                                data-testid={`settings-snapshot-delete-${snap.snapshot_id}`}
-                                disabled={snapshotBusy !== null}
-                                onClick={() => {
-                                  setDeleteSnapshotConfirmId(String(snap.snapshot_id));
-                                  setRestoreSnapshotConfirmId(null);
-                                }}
-                              >
-                                Delete
-                              </button>
-                            )}
-                          </span>
-                        </div>
-                      );
-                    })
-                  )}
                 </div>
               </div>
             )}
@@ -1230,7 +943,7 @@ export function SettingsModal({
               </div>
             )}
 
-            {!["connection", "appearance", "chat", "voice", "people", "usage", "mcp", "devices", "remote_connect", "keybindings", "snapshots", "diffs", "source_control", "browser", "projects", "providers", "threads", "scheduled"].includes(section) && (
+            {!["connection", "appearance", "chat", "voice", "people", "usage", "mcp", "devices", "remote_connect", "keybindings", "diffs", "source_control", "browser", "projects", "providers", "threads", "scheduled"].includes(section) && (
               <div style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 13 }}>
                 <div>
                   Control plane engine: <strong>{settingsData?.host?.engine ?? "openbrowser-broker"}</strong>

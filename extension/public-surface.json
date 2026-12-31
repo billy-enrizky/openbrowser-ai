@@ -7,7 +7,6 @@
     "required": [
       "tabs",
       "storage",
-      "sidePanel",
       "debugger",
       "nativeMessaging"
     ],

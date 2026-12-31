@@ -12,7 +12,6 @@ export default defineConfig({
     rollupOptions: {
       input: {
         workspace: resolve(import.meta.dirname, "workspace.html"),
-        sidepanel: resolve(import.meta.dirname, "sidepanel.html"),
         background: resolve(import.meta.dirname, "src/background.ts"),
       },
       output: {

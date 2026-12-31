@@ -1,10 +1,10 @@
-import { Activity, ChevronLeft, ChevronRight, Command, FolderPlus, Layers, Moon, PanelRight, Search, SlidersHorizontal, Sun } from "lucide-react";
+import { Activity, ChevronLeft, ChevronRight, Command, FolderPlus, Moon, PanelRight, Search, SlidersHorizontal, Sun } from "lucide-react";
 import { Component, useCallback, useEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type ErrorInfo, type ReactNode } from "react";
 import { Toaster, toast } from "sonner";
 import { CommandPalette, type CommandAction } from "../components/CommandPalette";
 import { StarPrompt } from "../components/StarPrompt";
 import { Button, LoadingState } from "../components/ui";
-import { activeProfileForHarness, BrokerClient, MAX_ATTACHMENT_CONTENT_CHARS, modelsForProfile, openSidePanelForWindow, selectionForProfile, usageBreakdown, userErrorMessage, type Capabilities, type Selection, type UsageBreakdown } from "../lib/protocol";
+import { activeProfileForHarness, BrokerClient, MAX_ATTACHMENT_CONTENT_CHARS, modelsForProfile, selectionForProfile, usageBreakdown, userErrorMessage, type Capabilities, type Selection, type UsageBreakdown } from "../lib/protocol";
 import { captureTab, focusTab, listTabsAndWindows, readTab, type BrowserTab } from "../lib/chrome";
 import { createAuditedTab } from "../lib/tab-actions";
 import { flushPendingTabAudits, subscribePendingTabAuditCount, tabAuditOrigin } from "../lib/tab-audit";
@@ -17,7 +17,7 @@ import { clampInspectorWidth, clampThreadSidebarWidth, INSPECTOR_DEFAULT, THREAD
 import { approvalPending, eventLabel, terminalOutputText, type Orchestrator, type Project, type Thread, type Worktree } from "../lib/workspace-types";
 import { workerCountsByThread } from "./OrchestratorPanel";
 import { initialOverlayState, overlayBlocksShortcuts, overlayIsOpen, overlayReducer, type WorkspaceOverlay } from "./overlayState";
-import { ActivityRail, type ViewId } from "./ActivityRail";
+import { isViewId, type ViewId } from "./view-types";
 import { SetupPage, SetupReminder } from "../setup/SetupPage";
 import { TOUR_STOPS, Tour } from "../setup/Tour";
 import { useSetup } from "../setup/useSetup";
@@ -26,15 +26,14 @@ import { ArtifactsView } from "./ArtifactsView";
 import { BoardsView } from "./BoardsView";
 import { BotsView } from "./BotsView";
 import { EnvironmentPopover } from "./EnvironmentPopover";
-import { NotesView } from "./NotesView";
 import { PluginsView } from "./PluginsView";
-import { ParityWorkbenchPanel } from "./ParityViews";
 import { NewThreadModal } from "./NewThreadModal";
 import { ProjectSourceSheet } from "./ProjectSourceSheet";
 import { SessionVaultView } from "./SessionVaultView";
 import { SettingsModal } from "./SettingsModal";
 import { ThreadList, type ThreadRowAction } from "./ThreadList";
 import { useThreadList } from "./useThreadList";
+import { ViewsMenu } from "./ViewsMenu";
 import { INSPECTOR_TABS, RightInspector, type InspectorTab } from "./RightInspector";
 import { AutomationsView, ConnectorsView, ImportsView, ProjectsView, SearchView, SettingsView, SkillsView, ThreadsView } from "./Views";
 
@@ -79,8 +78,6 @@ class ViewErrorBoundary extends Component<
     return this.props.children;
   }
 }
-
-const VIEW_IDS: ViewId[] = ["projects", "threads", "bots", "automations", "connectors", "artifacts", "skills", "plugins", "boards", "imports", "session-vault", "search", "notes", "settings"];
 
 async function sha256DataUrl(dataUrl: string): Promise<string> {
   const encoded = dataUrl.split(",")[1] ?? "";
@@ -162,7 +159,7 @@ function readWorkspaceUrl() {
   const inspector = params.get("inspector");
   const inspectorTab = INSPECTOR_TABS.find((tab) => inspectorSlug(tab) === inspector) ?? "Browser";
   return {
-    view: VIEW_IDS.includes(view as ViewId) ? view as ViewId : "threads",
+    view: isViewId(view) ? view : "threads",
     inspectorOpen: Boolean(inspector && INSPECTOR_TABS.some((tab) => inspectorSlug(tab) === inspector)),
     inspectorTab,
     threadId: params.get("thread"),
@@ -190,17 +187,17 @@ export function runStateEventThreadMatches(payload: Record<string, unknown>, act
 export function statusTokenLabel(usage: UsageBreakdown | undefined): string {
   if (!usage) return "unavailable";
   if (usage.input !== undefined && usage.output !== undefined) {
-    return `input ${usage.input.toLocaleString()}, output ${usage.output.toLocaleString()}`;
+    return `input ${usage.input.toLocaleString()} tokens / output ${usage.output.toLocaleString()} tokens`;
   }
-  if (usage.total !== undefined) return `total ${usage.total.toLocaleString()} (input/output not reported)`;
-  if (usage.input !== undefined) return `input ${usage.input.toLocaleString()} (output not reported)`;
-  if (usage.output !== undefined) return `output ${usage.output.toLocaleString()} (input not reported)`;
+  if (usage.total !== undefined) return `total ${usage.total.toLocaleString()} tokens (input and output not reported)`;
+  if (usage.input !== undefined) return `input ${usage.input.toLocaleString()} tokens (output not reported)`;
+  if (usage.output !== undefined) return `output ${usage.output.toLocaleString()} tokens (input not reported)`;
   return "unavailable";
 }
 
-export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker: externalBroker }: { surface?: "workspace" | "sidepanel"; brokerNamespace?: string; broker?: BrokerClient } = {}) {
+export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { brokerNamespace?: string; broker?: BrokerClient } = {}) {
   const brokerRef = useRef<BrokerClient | null>(externalBroker ?? null);
-  if (!brokerRef.current) brokerRef.current = new BrokerClient(brokerNamespace ?? surface);
+  if (!brokerRef.current) brokerRef.current = new BrokerClient(brokerNamespace ?? "workspace");
   const broker = brokerRef.current;
   const store = useWorkspaceStore();
   const setup = useSetup(broker);
@@ -247,7 +244,6 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
     [],
   );
   const closeOverlay = useCallback(() => dispatchOverlay({ type: "close" }), []);
-  const [workbenchOpen, setWorkbenchOpen] = useState(false);
   const [wasmEngine, setWasmEngine] = useState<string>("loading");
   const [themePreference, setThemePreference] = useState<ThemePreference>("system");
   const [prefersLight, setPrefersLight] = useState<boolean>(() => {
@@ -257,7 +253,6 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
   const theme: ResolvedTheme = resolveTheme(themePreference, prefersLight);
   const themeStoredRef = useRef(false);
   const setTheme = useCallback((next: ThemePreference) => setThemePreference(next), []);
-  const [windowId, setWindowId] = useState<number | undefined>(undefined);
   const [runState, setRunState] = useState<{ status: string; runId?: string; usage?: UsageBreakdown }>({ status: "idle" });
   const [stoppingRun, setStoppingRun] = useState(false);
   const [firstAnswer, setFirstAnswer] = useState(false);
@@ -266,11 +261,10 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
 
   const activeThread = useMemo(() => threads.find((thread) => thread.thread_id === activeThreadId) ?? null, [threads, activeThreadId]);
   const workerCounts = useMemo(() => workerCountsByThread(orchestrators), [orchestrators]);
-  const activeThreadWorkers = activeThreadId ? workerCounts.get(activeThreadId) ?? 0 : 0;
   const preferences = store.preferences;
   const keybindings = useMemo(() => resolveKeybindings(preferences.keybindings), [preferences.keybindings]);
   const density = preferences.density === "compact" ? "compact" : "comfortable";
-  const toastLeft = 48 + (threadListOpen ? threadListWidth : 0) + 16;
+  const toastLeft = (threadListOpen ? threadListWidth : 0) + 16;
 
   const activeThreadIdRef = useRef<string | null>(activeThreadId);
   activeThreadIdRef.current = activeThreadId;
@@ -744,7 +738,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
           setThemePreference(stored["openbrowser.theme"]);
         }
         prefsHydratedRef.current = true;
-        // A narrow viewport (small window or side panel) draws the thread list as an overlay drawer,
+        // A narrow viewport draws the thread list as an overlay drawer,
         // so it always starts closed instead of covering the page with a wide-layout preference.
         if (typeof stored["openbrowser.threadListOpen"] === "boolean" && window.innerWidth >= 900) setThreadListOpen(stored["openbrowser.threadListOpen"]);
         else setThreadListOpen(window.innerWidth >= 900);
@@ -835,26 +829,6 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
     };
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    const refreshWindow = () => {
-      void chrome.windows
-        .getCurrent()
-        .then((current) => {
-          if (active) setWindowId(current.id);
-        })
-        .catch(() => {
-          if (active) setWindowId(undefined);
-        });
-    };
-    refreshWindow();
-    window.addEventListener("focus", refreshWindow);
-    return () => {
-      active = false;
-      window.removeEventListener("focus", refreshWindow);
-    };
   }, []);
 
   const createThread = async (
@@ -1014,14 +988,6 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
     }
   };
 
-  const openSidePanel = () => {
-    void openSidePanelForWindow(windowId).catch((error) => {
-      const message = userErrorMessage(error, "Could not open the side panel");
-      useWorkspaceStore.getState().appendLog(`Side panel failed: ${message}`);
-      toast.error(message);
-    });
-  };
-
   const commandActions: CommandAction[] = [
     { id: "new-thread", label: "New thread", shortcut: formatKeybinding(keybindings.newThread), run: openNewThread },
     { id: "new-terminal", label: "Open terminal inspector", shortcut: formatKeybinding(keybindings.newTerminal), run: () => openInspector("Terminal") },
@@ -1040,14 +1006,11 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
     { id: "imports", label: "Go to Imports", run: () => navigate("imports") },
     { id: "session-vault", label: "Go to Session Vault", shortcut: formatKeybinding(keybindings.openSessionVault), run: () => navigate("session-vault") },
     { id: "search", label: "Search workspace", shortcut: formatKeybinding(keybindings.searchWorkspace), run: () => navigate("search") },
-    { id: "notes", label: "Go to Notes and Snapshots", run: () => navigate("notes") },
     { id: "settings", label: "Open settings", shortcut: formatKeybinding(keybindings.openSettings), run: () => openOverlay("settings") },
     { id: "add-project-source", label: "Add project source", run: () => openOverlay("project-source") },
-    { id: "parity-workbench", label: workbenchOpen ? "Hide parity workbench" : "Show parity workbench (Workers, Notes, Ports)", run: () => setWorkbenchOpen((v) => !v) },
     { id: "inspector", label: inspectorOpen ? "Hide inspector" : "Show inspector", run: toggleInspector },
     { id: "threads-panel", label: threadListOpen ? "Hide thread list" : "Show thread list", run: () => setThreadListOpen(!threadListOpen) },
     { id: "theme", label: theme === "dark" ? "Switch to light theme" : "Switch to dark theme", run: () => setTheme(nextThemePreference(theme)) },
-    { id: "side-panel", label: "Open side panel", run: openSidePanel },
     ...projects.slice(0, 40).map((item) => ({
       id: `project-${item.id || item.path}`,
       label: `Open project: ${item.name || item.path}`,
@@ -1201,7 +1164,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
           <LoadingState>Loading OpenBrowser</LoadingState>
         </div>
       ) : setupVisible ? (
-        <SetupPage setup={setupPage} onNavigate={navigate} onStartChat={() => void startFirstChat()} />
+        <SetupPage setup={setupPage} onStartChat={() => void startFirstChat()} />
       ) : (
         <>
           {showStar ? <StarPrompt broker={broker} onDismiss={() => void dismissStar()} /> : null}
@@ -1235,9 +1198,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
           <Button variant="ghost" size="icon" aria-label="Add project source" title="Add project source" data-testid="topbar-add-project" onClick={() => openOverlay("project-source")}>
             <FolderPlus size={15} />
           </Button>
-          <Button variant="ghost" size="icon" aria-label="Parity workbench" title="Workers, Notes, Ports" data-testid="topbar-workbench" onClick={() => setWorkbenchOpen((v) => !v)}>
-            <Layers size={15} />
-          </Button>
+          <ViewsMenu active={activeView} onNavigate={navigate} />
           <Button variant="ghost" size="icon" aria-label="Open settings" title="Settings (Ctrl ,)" data-testid="topbar-settings-modal" onClick={() => openOverlay("settings")}>
             <SlidersHorizontal size={15} />
           </Button>
@@ -1249,10 +1210,6 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
           </Button>
           <Button variant="ghost" size="icon" aria-label="Toggle theme" title="Toggle theme" onClick={() => setTheme(nextThemePreference(theme))}>{theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}</Button>
           <Button variant="ghost" size="icon" aria-label={inspectorOpen ? "Hide inspector" : "Show inspector"} title={inspectorOpen ? "Hide inspector" : "Show inspector"} onClick={toggleInspector}><PanelRight size={15} /></Button>
-          <Button data-testid="open-side-panel" className="topbar-side-panel" variant="ghost" size="icon" aria-label="Open side panel" title="Open side panel" onClick={openSidePanel}>
-            <PanelRight size={15} />
-            <span className="sr-only">Open side panel</span>
-          </Button>
         </div>
       </header>
       <div
@@ -1261,7 +1218,6 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
         data-thread-list={threadListOpen ? "open" : "closed"}
         data-inspector={inspectorOpen ? "open" : "closed"}
       >
-        <ActivityRail active={activeView} onChange={navigate} />
         <ThreadList
           broker={broker}
           threads={threads}
@@ -1299,7 +1255,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
               />
             ) : null}
             {activeView === "threads" && showReminder ? <SetupReminder onResume={() => void setup.resume()} /> : null}
-            {activeView === "threads" && !showReminder ? <ThreadsView key={activeThreadId ?? "none"} broker={broker} thread={activeThread} onNeedsSetup={needsSetup} onRefresh={refreshThreads} onRunTerminal={() => openInspector("Terminal")} onOpenWorkers={() => openInspector("Subagents")} onOpenBrowser={() => openInspector("Browser")} onRunChange={(run) => setRunState({ status: run.status, runId: run.run_id, usage: usageBreakdown(run.usage) })} orchestratedWorkers={activeThreadWorkers} /> : null}
+            {activeView === "threads" && !showReminder ? <ThreadsView key={activeThreadId ?? "none"} broker={broker} thread={activeThread} onNeedsSetup={needsSetup} onRefresh={refreshThreads} onRunTerminal={() => openInspector("Terminal")} onOpenWorkers={() => openInspector("Subagents")} onOpenBrowser={() => openInspector("Browser")} onRunChange={(run) => setRunState({ status: run.status, runId: run.run_id, usage: usageBreakdown(run.usage) })} /> : null}
             {activeView === "bots" ? <BotsView broker={broker} project={project} onOpenThread={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }} onOpenView={navigate} onOpenExplorer={() => openInspector("Files")} /> : null}
             {activeView === "automations" ? <AutomationsView broker={broker} /> : null}
             {activeView === "connectors" ? <ConnectorsView broker={broker} /> : null}
@@ -1310,13 +1266,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
             {activeView === "imports" ? <ImportsView broker={broker} /> : null}
             {activeView === "session-vault" ? <SessionVaultView broker={broker} onOpenThread={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }} /> : null}
             {activeView === "search" ? <SearchView broker={broker} query={searchQuery} onQueryChange={updateSearchQuery} onOpenThread={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }} /> : null}
-            {activeView === "notes" ? <NotesView broker={broker} onOpenSettings={() => openOverlay("settings")} /> : null}
             {activeView === "settings" ? <SettingsView broker={broker} theme={theme} themePreference={themePreference} setTheme={setTheme} /> : null}
-            {workbenchOpen ? (
-              <div style={{ padding: "12px 16px", borderTop: "1px solid var(--border)" }}>
-                <ParityWorkbenchPanel broker={broker} />
-              </div>
-            ) : null}
           </ViewErrorBoundary>
         </main>
         <ViewErrorBoundary label="inspector" resetKey={inspectorTab}>
@@ -1332,7 +1282,7 @@ export function WorkspaceShell({ surface = "workspace", brokerNamespace, broker:
         <span className="statusbar-optional">Effort: {store.selection?.effort_id ?? "default"}</span>
         <span className="statusbar-optional">Mode: {store.selection?.permission_mode ?? "none"}</span>
         <span className="statusbar-run" data-testid="run-status">Run: {store.terminal ? (store.stop ? "stopped" : "terminal-running") : runState.status}</span>
-        <span className="statusbar-usage" data-testid="token-usage">Tokens: {statusTokenLabel(runState.usage)}</span>
+        <span className="statusbar-usage" data-testid="token-usage">Usage: {statusTokenLabel(runState.usage)}</span>
         <span className="statusbar-optional">Memory: {store.host ? `${Math.round(store.host.broker_rss_bytes / 1024 / 1024)} MiB` : "unavailable"}</span>
         <span className="statusbar-spacer" aria-hidden="true" />
         <Button variant="ghost" size="sm" onClick={() => void stopActiveTerminal()} loading={stoppingRun} disabled={!store.terminal && (!runState.runId || ["idle", "completed", "failed", "stopped"].includes(runState.status))}>Stop</Button>

@@ -3,7 +3,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrokerClient } from "../lib/protocol";
 import { EnvironmentPopover } from "./EnvironmentPopover";
-import { ParityWorkbenchPanel } from "./ParityViews";
 import { ProjectSourceSheet } from "./ProjectSourceSheet";
 import { DiffPanel, PullRequestPanel } from "./RightInspector";
 import { SettingsModal } from "./SettingsModal";
@@ -172,7 +171,6 @@ describe("Parity modals and workbench surfaces", () => {
             diff_layout: "split",
             remote_opt_in: false,
             max_parallel_workers: 4,
-            snapshots_enabled: true,
           },
           usage: { measured_runs: 2, billing_api_status: "unavailable_no_provider_billing_api" },
         };
@@ -666,453 +664,6 @@ describe("Parity modals and workbench surfaces", () => {
     trigger.remove();
   });
 
-  it("keeps Boards and Session Vault out of the workbench after moving them to rail destinations", async () => {
-    const broker = makeMockBroker(async () => ({}));
-    await act(async () => {
-      root.render(<ParityWorkbenchPanel broker={broker} />);
-    });
-    expect(container.querySelector("[data-testid=parity-tab-orchestrator]")).not.toBeNull();
-    expect(container.querySelector("[data-testid=parity-tab-notes]")).not.toBeNull();
-    expect(container.querySelector("[data-testid=parity-tab-ports]")).not.toBeNull();
-    expect(container.querySelector("[data-testid=parity-tab-board]")).toBeNull();
-    expect(container.querySelector("[data-testid=parity-tab-vault]")).toBeNull();
-    expect(container.querySelector("[data-testid=parity-tab-artifacts]")).toBeNull();
-    expect(container.querySelector("[data-testid=parity-tab-plugins]")).toBeNull();
-  });
-
-  it("requires an explicit second confirmation before restoring a snapshot (EX33)", async () => {
-    const broker = makeMockBroker(async (method) => {
-      if (method === "settings.get") return { preferences: { snapshots_enabled: true } };
-      if (method === "notes.list") return { notes: [] };
-      if (method === "project.list") {
-        return { projects: [{ id: "proj-1", name: "openbrowser", path: "/tmp/openbrowser" }] };
-      }
-      if (method === "snapshots.list") {
-        return {
-          snapshots: [
-            {
-              snapshot_id: "snap-1",
-              project_id: "proj-1",
-              label: "Before edit",
-              digest_sha256: "1234567890abcdef",
-              file_count: 1,
-            },
-          ],
-          retention_limit: 20,
-        };
-      }
-      if (method === "snapshots.restore") return { restored_files: 1 };
-      return {};
-    });
-
-    await act(async () => {
-      root.render(<ParityWorkbenchPanel broker={broker} />);
-    });
-    await act(async () => {
-      (container.querySelector("[data-testid=parity-tab-notes]") as HTMLButtonElement).click();
-    });
-    expect((container.querySelector("[data-testid=snapshot-project-select]") as HTMLSelectElement).value).toBe("proj-1");
-    expect(container.textContent).toContain("1 files");
-    expect(container.textContent).toContain("Notes (0)");
-    expect(container.textContent).toContain("Verified snapshots (1)");
-    await act(async () => {
-      (container.querySelector("[data-testid=snapshot-restore-snap-1]") as HTMLButtonElement).click();
-    });
-    expect(broker.request).not.toHaveBeenCalledWith("snapshots.restore", expect.anything());
-    await act(async () => {
-      (container.querySelector("[data-testid=snapshot-restore-confirm-snap-1]") as HTMLButtonElement).click();
-    });
-    expect(broker.request).toHaveBeenCalledWith("snapshots.restore", {
-      snapshot_id: "snap-1",
-      project_id: "proj-1",
-      approved: true,
-    });
-  });
-
-  it("saves notes with the selected project and confirms note and snapshot deletion in the parity pane", async () => {
-    const notes: any[] = [
-      { note_id: "note-1", project_id: "proj-1", title: "Existing note", body: "Existing body" },
-    ];
-    const snapshots: any[] = [
-      {
-        snapshot_id: "snap-1",
-        project_id: "proj-1",
-        label: "Before edit",
-        digest_sha256: "1234567890abcdef",
-        file_count: 1,
-      },
-    ];
-    const broker = makeMockBroker(async (method, params) => {
-      if (method === "settings.get") return { preferences: { snapshots_enabled: true } };
-      if (method === "notes.list") return { notes: [...notes] };
-      if (method === "snapshots.list") return { snapshots: [...snapshots], retention_limit: 20 };
-      if (method === "project.list") return { projects: [{ id: "proj-1", name: "openbrowser" }] };
-      if (method === "notes.save") {
-        const saved = {
-          note_id: "note-2",
-          project_id: params?.project_id,
-          title: params?.title,
-          body: params?.body,
-        };
-        notes.unshift(saved);
-        return { note: saved };
-      }
-      if (method === "notes.delete") {
-        const payload = params as any;
-        const index = notes.findIndex((note) => note.note_id === payload.note_id);
-        if (index >= 0) notes.splice(index, 1);
-        return { deleted: true };
-      }
-      if (method === "snapshots.delete") return { deleted: true };
-      return {};
-    });
-
-    await act(async () => {
-      root.render(<ParityWorkbenchPanel broker={broker} />);
-    });
-    await act(async () => {
-      (container.querySelector("[data-testid=parity-tab-notes]") as HTMLButtonElement).click();
-    });
-    expect(container.textContent).toContain("Notes (1)");
-    expect(container.textContent).toContain("Verified snapshots (1)");
-
-    await act(async () => {
-      setNativeValue(container.querySelector("[data-testid=parity-note-title]") as HTMLInputElement, "Quick note");
-      setNativeValue(container.querySelector("[data-testid=parity-note-body]") as HTMLInputElement, "Small detail");
-    });
-    await act(async () => {
-      (container.querySelector("[data-testid=parity-note-save]") as HTMLButtonElement).click();
-    });
-    expect(broker.request).toHaveBeenCalledWith("notes.save", {
-      project_id: "proj-1",
-      title: "Quick note",
-      body: "Small detail",
-    });
-    expect(container.querySelector("[data-testid=parity-note-row-note-2]")?.textContent).toContain("Quick note");
-
-    await act(async () => {
-      (container.querySelector("[data-testid=parity-note-delete-note-1]") as HTMLButtonElement).click();
-    });
-    expect(broker.request).not.toHaveBeenCalledWith("notes.delete", expect.anything());
-    await act(async () => {
-      (container.querySelector("[data-testid=parity-note-delete-confirm-note-1]") as HTMLButtonElement).click();
-    });
-    expect(broker.request).toHaveBeenCalledWith("notes.delete", {
-      note_id: "note-1",
-      project_id: "proj-1",
-      approved: true,
-    });
-
-    await act(async () => {
-      (container.querySelector("[data-testid=snapshot-delete-snap-1]") as HTMLButtonElement).click();
-    });
-    expect(broker.request).not.toHaveBeenCalledWith("snapshots.delete", expect.anything());
-    await act(async () => {
-      (container.querySelector("[data-testid=snapshot-delete-confirm-snap-1]") as HTMLButtonElement).click();
-    });
-    expect(broker.request).toHaveBeenCalledWith("snapshots.delete", {
-      snapshot_id: "snap-1",
-      project_id: "proj-1",
-      approved: true,
-    });
-  });
-
-  it("creates a settings snapshot for the selected project and restores only after explicit confirmation (EX33)", async () => {
-    const broker = makeMockBroker(async (method) => {
-      if (method === "settings.get") return { preferences: { snapshots_enabled: true }, usage: {} };
-      if (method === "remote.hosts.list") return { remote_opt_in: false, hosts: [], devices: [] };
-      if (method === "project.list") {
-        return {
-          projects: [
-            { id: "proj-1", name: "openbrowser" },
-            { id: "proj-2", name: "other" },
-          ],
-        };
-      }
-      if (method === "snapshots.list") {
-        return {
-          snapshots: [
-            {
-              snapshot_id: "snap-1",
-              project_id: "proj-1",
-              label: "Before edit",
-              digest_sha256: "1234567890abcdef",
-              file_count: 2,
-            },
-          ],
-          retention_limit: 12,
-        };
-      }
-      if (method === "snapshots.create") return { snapshot: { snapshot_id: "snap-2", project_id: "proj-2" } };
-      if (method === "snapshots.restore") return { restored_files: 2 };
-      return {};
-    });
-
-    await act(async () => {
-      root.render(<SettingsModal open onClose={vi.fn()} broker={broker} theme="dark" onThemeChange={vi.fn()} />);
-    });
-    await act(async () => {
-      (container.querySelector("[data-testid=settings-section-snapshots]") as HTMLButtonElement).click();
-    });
-    const select = container.querySelector("[data-testid=settings-snapshot-project-select]") as HTMLSelectElement;
-    expect(select.value).toBe("proj-1");
-    expect(container.textContent).toContain("2 files");
-    expect(container.textContent).toContain("digest 1234567890ab");
-    expect(container.querySelector("[data-testid=settings-snapshot-retention]")?.textContent).toContain("12");
-    await act(async () => {
-      (container.querySelector("[data-testid=settings-snapshot-restore-snap-1]") as HTMLButtonElement).click();
-    });
-    expect(broker.request).not.toHaveBeenCalledWith("snapshots.restore", expect.anything());
-    await act(async () => {
-      (container.querySelector("[data-testid=settings-snapshot-restore-confirm-snap-1]") as HTMLButtonElement).click();
-    });
-    expect(broker.request).toHaveBeenCalledWith("snapshots.restore", {
-      snapshot_id: "snap-1",
-      project_id: "proj-1",
-      approved: true,
-    });
-
-    await act(async () => {
-      setNativeValue(select, "proj-2");
-    });
-    expect(container.querySelector("[data-testid=settings-snapshot-row-snap-1]")).toBeNull();
-    expect(container.textContent).toContain("No saved snapshots for this workspace.");
-    await act(async () => {
-      (container.querySelector("[data-testid=settings-create-snapshot]") as HTMLButtonElement).click();
-    });
-    expect(broker.request).toHaveBeenCalledWith(
-      "snapshots.create",
-      expect.objectContaining({ project_id: "proj-2" }),
-    );
-    expect(container.querySelector("[data-testid=settings-snapshot-row-snap-2]")).not.toBeNull();
-  });
-
-  it("keeps settings snapshot mutations single-flight with a targeted spinner and aria-busy", async () => {
-    let resolveCreate!: (value: unknown) => void;
-    const createPromise = new Promise((resolve) => {
-      resolveCreate = resolve;
-    });
-    const broker = makeMockBroker(async (method) => {
-      if (method === "settings.get") return { preferences: { snapshots_enabled: true }, usage: {} };
-      if (method === "remote.hosts.list") return { remote_opt_in: false, hosts: [], devices: [] };
-      if (method === "project.list") {
-        return {
-          projects: [
-            { id: "proj-1", name: "openbrowser" },
-            { id: "proj-2", name: "other" },
-          ],
-        };
-      }
-      if (method === "snapshots.list") {
-        return {
-          snapshots: [
-            {
-              snapshot_id: "snap-1",
-              project_id: "proj-1",
-              label: "Before edit",
-              digest_sha256: "1234567890abcdef",
-              file_count: 2,
-            },
-          ],
-          retention_limit: 12,
-        };
-      }
-      if (method === "snapshots.create") return createPromise;
-      if (method === "snapshots.restore") return { restored_files: 1 };
-      return {};
-    });
-
-    await act(async () => {
-      root.render(<SettingsModal open onClose={vi.fn()} broker={broker} theme="dark" onThemeChange={vi.fn()} />);
-    });
-    await act(async () => {
-      (container.querySelector("[data-testid=settings-section-snapshots]") as HTMLButtonElement).click();
-    });
-    await act(async () => {
-      (container.querySelector("[data-testid=settings-snapshot-restore-snap-1]") as HTMLButtonElement).click();
-    });
-    expect(container.querySelector("[data-testid=settings-snapshot-restore-confirm-snap-1]")).not.toBeNull();
-
-    await act(async () => {
-      (container.querySelector("[data-testid=settings-create-snapshot]") as HTMLButtonElement).click();
-    });
-    await act(async () => {
-      (container.querySelector("[data-testid=settings-create-snapshot]") as HTMLButtonElement).click();
-      (container.querySelector("[data-testid=settings-snapshot-restore-confirm-snap-1]") as HTMLButtonElement).click();
-    });
-
-    const createButton = container.querySelector("[data-testid=settings-create-snapshot]") as HTMLButtonElement;
-    const select = container.querySelector("[data-testid=settings-snapshot-project-select]") as HTMLSelectElement;
-    const pane = container.querySelector("[data-testid=settings-snapshots-pane]") as HTMLDivElement;
-    expect(broker.request.mock.calls.filter(([method]) => method === "snapshots.create")).toHaveLength(1);
-    expect(broker.request).not.toHaveBeenCalledWith("snapshots.restore", expect.anything());
-    expect(broker.request).toHaveBeenCalledWith("snapshots.create", expect.objectContaining({ project_id: "proj-1" }));
-    expect(createButton.disabled).toBe(true);
-    expect(createButton.getAttribute("aria-busy")).toBe("true");
-    expect(createButton.querySelector(".spinner")).not.toBeNull();
-    expect(pane.getAttribute("aria-busy")).toBe("true");
-    expect(select.disabled).toBe(true);
-    expect((container.querySelector("[data-testid=settings-snapshot-restore-confirm-snap-1]") as HTMLButtonElement).disabled).toBe(true);
-    expect((container.querySelector("[data-testid=settings-snapshot-delete-snap-1]") as HTMLButtonElement).disabled).toBe(true);
-
-    await act(async () => {
-      setNativeValue(select, "proj-2");
-    });
-    expect(select.value).toBe("proj-1");
-
-    await act(async () => {
-      resolveCreate({
-        snapshot: {
-          snapshot_id: "snap-2",
-          project_id: "proj-1",
-          label: "Checkpoint",
-          file_count: 2,
-          digest_sha256: "abcdef1234567890",
-        },
-      });
-      await createPromise;
-    });
-    await settle();
-
-    const settledCreate = container.querySelector("[data-testid=settings-create-snapshot]") as HTMLButtonElement;
-    expect(settledCreate.disabled).toBe(false);
-    expect(settledCreate.hasAttribute("aria-busy")).toBe(false);
-    expect(settledCreate.querySelector(".spinner")).toBeNull();
-    expect((container.querySelector("[data-testid=settings-snapshots-pane]") as HTMLDivElement).hasAttribute("aria-busy")).toBe(false);
-    expect((container.querySelector("[data-testid=settings-snapshot-project-select]") as HTMLSelectElement).disabled).toBe(false);
-    expect(container.querySelector("[data-testid=settings-snapshot-row-snap-2]")).not.toBeNull();
-  });
-
-  it("keeps parity notes mutations single-flight and locks the snapshot project select", async () => {
-    let resolveSave!: (value: unknown) => void;
-    const savePromise = new Promise((resolve) => {
-      resolveSave = resolve;
-    });
-    const broker = makeMockBroker(async (method) => {
-      if (method === "settings.get") return { preferences: { snapshots_enabled: true } };
-      if (method === "notes.list") return { notes: [] };
-      if (method === "snapshots.list") return { snapshots: [], retention_limit: 20 };
-      if (method === "project.list") {
-        return {
-          projects: [
-            { id: "proj-1", name: "openbrowser" },
-            { id: "proj-2", name: "other" },
-          ],
-        };
-      }
-      if (method === "notes.save") return savePromise;
-      if (method === "snapshots.create") return { snapshot: { snapshot_id: "snap-1", project_id: "proj-1" } };
-      return {};
-    });
-
-    await act(async () => {
-      root.render(<ParityWorkbenchPanel broker={broker} />);
-    });
-    await act(async () => {
-      (container.querySelector("[data-testid=parity-tab-notes]") as HTMLButtonElement).click();
-    });
-    await settle();
-
-    await act(async () => {
-      setNativeValue(container.querySelector("[data-testid=parity-note-title]") as HTMLInputElement, "Single flight");
-    });
-    await act(async () => {
-      (container.querySelector("[data-testid=parity-note-save]") as HTMLButtonElement).click();
-    });
-    await act(async () => {
-      (container.querySelector("[data-testid=parity-note-save]") as HTMLButtonElement).click();
-      (container.querySelector("[data-testid=parity-snapshot-create]") as HTMLButtonElement).click();
-    });
-
-    const saveButton = container.querySelector("[data-testid=parity-note-save]") as HTMLButtonElement;
-    const select = container.querySelector("[data-testid=snapshot-project-select]") as HTMLSelectElement;
-    const pane = container.querySelector("[data-testid=parity-notes-pane]") as HTMLDivElement;
-    expect(broker.request.mock.calls.filter(([method]) => method === "notes.save")).toHaveLength(1);
-    expect(broker.request).not.toHaveBeenCalledWith("snapshots.create", expect.anything());
-    expect(saveButton.disabled).toBe(true);
-    expect(saveButton.getAttribute("aria-busy")).toBe("true");
-    expect(saveButton.querySelector(".spinner")).not.toBeNull();
-    expect(pane.getAttribute("aria-busy")).toBe("true");
-    expect(select.disabled).toBe(true);
-
-    await act(async () => {
-      setNativeValue(select, "proj-2");
-    });
-    expect(select.value).toBe("proj-1");
-
-    await act(async () => {
-      resolveSave({
-        note: { note_id: "note-1", project_id: "proj-1", title: "Single flight", body: "" },
-      });
-      await savePromise;
-    });
-    await settle();
-
-    const settled = container.querySelector("[data-testid=parity-note-save]") as HTMLButtonElement;
-    expect(settled.disabled).toBe(false);
-    expect(settled.hasAttribute("aria-busy")).toBe(false);
-    expect(settled.querySelector(".spinner")).toBeNull();
-    expect((container.querySelector("[data-testid=parity-notes-pane]") as HTMLDivElement).hasAttribute("aria-busy")).toBe(false);
-    expect((container.querySelector("[data-testid=snapshot-project-select]") as HTMLSelectElement).disabled).toBe(false);
-    expect(container.querySelector("[data-testid=parity-note-row-note-1]")?.textContent).toContain("Single flight");
-  });
-
-  it("shows disabled snapshot controls, reacts to the toggle immediately, and keeps delete available", async () => {
-    let resolvePatch!: (value: unknown) => void;
-    const patchPromise = new Promise((resolve) => {
-      resolvePatch = resolve;
-    });
-    const broker = makeMockBroker(async (method) => {
-      if (method === "settings.get") return { preferences: { snapshots_enabled: false }, usage: {} };
-      if (method === "remote.hosts.list") return { remote_opt_in: false, hosts: [], devices: [] };
-      if (method === "project.list") return { projects: [{ id: "proj-1", name: "openbrowser" }] };
-      if (method === "snapshots.list") {
-        return {
-          snapshots: [
-            {
-              snapshot_id: "snap-1",
-              project_id: "proj-1",
-              label: "Before edit",
-              digest_sha256: "1234567890abcdef",
-              file_count: 1,
-            },
-          ],
-          retention_limit: 5,
-        };
-      }
-      if (method === "settings.patch") return patchPromise;
-      return {};
-    });
-
-    await act(async () => {
-      root.render(<SettingsModal open onClose={vi.fn()} broker={broker} theme="dark" onThemeChange={vi.fn()} />);
-    });
-    await act(async () => {
-      (container.querySelector("[data-testid=settings-section-snapshots]") as HTMLButtonElement).click();
-    });
-
-    expect(container.querySelector("[data-testid=settings-snapshots-disabled]")?.textContent).toContain("Snapshots are disabled");
-    expect(container.querySelector("[data-testid=settings-snapshot-retention]")?.textContent).toContain("5");
-    expect((container.querySelector("[data-testid=settings-create-snapshot]") as HTMLButtonElement).disabled).toBe(true);
-    expect((container.querySelector("[data-testid=settings-snapshot-restore-snap-1]") as HTMLButtonElement).disabled).toBe(true);
-    expect((container.querySelector("[data-testid=settings-snapshot-delete-snap-1]") as HTMLButtonElement).disabled).toBe(false);
-
-    const toggle = container.querySelector("[data-testid=snapshots-enabled-toggle]") as HTMLInputElement;
-    await act(async () => {
-      toggle.click();
-    });
-    expect(toggle.checked).toBe(true);
-    expect(container.querySelector("[data-testid=settings-snapshots-disabled]")).toBeNull();
-    expect((container.querySelector("[data-testid=settings-create-snapshot]") as HTMLButtonElement).disabled).toBe(false);
-    expect((container.querySelector("[data-testid=settings-snapshot-restore-snap-1]") as HTMLButtonElement).disabled).toBe(false);
-
-    await act(async () => {
-      resolvePatch({ preferences: { snapshots_enabled: true } });
-      await patchPromise;
-    });
-    expect(broker.request).toHaveBeenCalledWith("settings.patch", { snapshots_enabled: true });
-  });
-
   it("cascades new-thread defaults from harness through profile, model, effort, and fallback model", async () => {
     const codexHarness: HarnessCapability = {
       ...testHarness,
@@ -1168,8 +719,6 @@ describe("Parity modals and workbench surfaces", () => {
           usage: {},
         };
       }
-      if (method === "snapshots.list") return { snapshots: [], retention_limit: 20 };
-      if (method === "project.list") return { projects: [] };
       if (method === "settings.patch") {
         patchCalls.push((params ?? {}) as Record<string, unknown>);
         return { preferences: { ...params } };
@@ -1260,8 +809,6 @@ describe("Parity modals and workbench surfaces", () => {
         if (method === "settings.get") {
           return { preferences: { max_parallel_workers: 4, default_permission_mode: "supervised" }, usage: {} };
         }
-        if (method === "snapshots.list") return { snapshots: [], retention_limit: 20 };
-        if (method === "project.list") return { projects: [] };
         if (method === "settings.patch") {
           patchCalls.push(params ?? {});
           return await new Promise((resolve) => {
@@ -1338,8 +885,6 @@ describe("Parity modals and workbench surfaces", () => {
       if (method === "settings.get") {
         return { preferences: { max_parallel_workers: 4, default_permission_mode: "supervised" }, usage: {} };
       }
-      if (method === "snapshots.list") return { snapshots: [], retention_limit: 20 };
-      if (method === "project.list") return { projects: [] };
       if (method === "settings.patch") {
         patchCalls.push(params ?? {});
         return await new Promise((resolve, reject) => {
@@ -1384,53 +929,6 @@ describe("Parity modals and workbench surfaces", () => {
     await settle();
     expect(permissionSelect().value).toBe("supervised");
     expect(workersInput().value).toBe("6");
-  });
-
-  it("requires confirmation before deleting a snapshot in Settings and sends the project id", async () => {
-    const snapshots: any[] = [
-      {
-        snapshot_id: "snap-1",
-        project_id: "proj-1",
-        label: "Before edit",
-        digest_sha256: "1234567890abcdef",
-        file_count: 1,
-      },
-    ];
-    const broker = makeMockBroker(async (method, params) => {
-      if (method === "settings.get") return { preferences: { snapshots_enabled: true }, usage: {} };
-      if (method === "remote.hosts.list") return { remote_opt_in: false, hosts: [], devices: [] };
-      if (method === "project.list") return { projects: [{ id: "proj-1", name: "openbrowser" }] };
-      if (method === "snapshots.list") return { snapshots: [...snapshots], retention_limit: 20 };
-      if (method === "snapshots.delete") {
-        const payload = params as any;
-        const index = snapshots.findIndex((snapshot) => snapshot.snapshot_id === payload.snapshot_id);
-        if (index >= 0) snapshots.splice(index, 1);
-        return { deleted: true, snapshot_id: payload.snapshot_id, project_id: payload.project_id };
-      }
-      return {};
-    });
-
-    await act(async () => {
-      root.render(<SettingsModal open onClose={vi.fn()} broker={broker} theme="dark" onThemeChange={vi.fn()} />);
-    });
-    await act(async () => {
-      (container.querySelector("[data-testid=settings-section-snapshots]") as HTMLButtonElement).click();
-    });
-    await act(async () => {
-      (container.querySelector("[data-testid=settings-snapshot-delete-snap-1]") as HTMLButtonElement).click();
-    });
-    expect(broker.request).not.toHaveBeenCalledWith("snapshots.delete", expect.anything());
-    await act(async () => {
-      (container.querySelector("[data-testid=settings-snapshot-delete-confirm-snap-1]") as HTMLButtonElement).click();
-    });
-    await settle();
-
-    expect(broker.request).toHaveBeenCalledWith("snapshots.delete", {
-      snapshot_id: "snap-1",
-      project_id: "proj-1",
-      approved: true,
-    });
-    expect(container.querySelector("[data-testid=settings-snapshot-row-snap-1]")).toBeNull();
   });
 
   it("gates worktree Git actions on an owned worktree, requires approval, and sends project and worktree ids (T3-GAP-08)", async () => {
@@ -2423,7 +1921,7 @@ describe("Parity modals and workbench surfaces", () => {
     expect(broker.request).toHaveBeenCalledWith("run.stop", { run_id: "r-1" });
   });
 
-  it("renders live workers inline or as a Subagents inspector link from the stored Chat preference (T3-SET-04)", async () => {
+  it("renders live workers inline or as a Workers inspector link from the stored Chat preference (T3-SET-04)", async () => {
     const runWithWorkers: AgentRun = {
       ...activeRunFixture,
       subagents: [

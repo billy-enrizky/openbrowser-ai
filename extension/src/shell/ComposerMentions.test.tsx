@@ -802,7 +802,7 @@ describe("composer @ tab mentions and run defaults", () => {
     });
     await settle();
     const totalChip = container.querySelector("[data-testid=composer-usage]")?.textContent ?? "";
-    expect(totalChip).toContain("Total 318,799 tokens (input/output split not reported)");
+    expect(totalChip).toContain("Total 318,799 tokens (input and output not reported)");
 
     await act(async () => {
       root.unmount();
@@ -821,7 +821,7 @@ describe("composer @ tab mentions and run defaults", () => {
     });
     await settle();
     const splitChip = container.querySelector("[data-testid=composer-usage]")?.textContent ?? "";
-    expect(splitChip).toContain("Input 318,799 / Output 1,234 tokens");
+    expect(splitChip).toContain("Input 318,799 tokens / Output 1,234 tokens");
   });
 });
 

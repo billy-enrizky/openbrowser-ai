@@ -1,3 +1,5 @@
+import { diagramKindForLang, type DiagramKind } from "./diagrams";
+
 export type RichInline =
   | { type: "text"; text: string }
   | { type: "strong"; text: string }
@@ -77,6 +79,7 @@ export type RichBlock =
   | { type: "math"; tex: string }
   | { type: "chart"; spec: RichChartSpec }
   | { type: "ui"; spec: RichUiSpec }
+  | { type: "diagram"; kind: DiagramKind; source: string }
   | { type: "table"; header: string[]; rows: string[][]; align: TableAlign[]; truncated: boolean }
   | { type: "quote"; text: string }
   | { type: "rule" };
@@ -737,6 +740,11 @@ export function parseRichText(text: string): RichBlock[] {
           blocks.push({ type: "math", tex: raw.trim() });
           continue;
         }
+      }
+      const diagramKind = diagramKindForLang(lang);
+      if (diagramKind && raw.trim()) {
+        blocks.push({ type: "diagram", kind: diagramKind, source: raw });
+        continue;
       }
       blocks.push({ type: "code", lang: lang === "text" ? "" : lang, text: raw });
       continue;

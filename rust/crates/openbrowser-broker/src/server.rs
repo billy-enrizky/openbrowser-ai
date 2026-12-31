@@ -3202,6 +3202,9 @@ fn apply_parser_events(
 
 fn process_exit_message(exit_code: Option<i32>) -> String {
     match exit_code {
+        Some(code) if cfg!(unix) && code < 0 => {
+            format!("process was terminated by signal {}", -code)
+        }
         Some(code) => format!("process exited with code {code}"),
         None => "process terminated without an exit code".to_string(),
     }
@@ -3209,6 +3212,9 @@ fn process_exit_message(exit_code: Option<i32>) -> String {
 
 fn worker_exit_message(exit_code: Option<i32>) -> String {
     match exit_code {
+        Some(code) if cfg!(unix) && code < 0 => {
+            format!("worker was terminated by signal {}", -code)
+        }
         Some(code) => format!("worker exited with code {code}"),
         None => "worker exited without an exit code".to_string(),
     }
@@ -7164,6 +7170,49 @@ async fn dispatch_rpc(
             let _ = s.emit_event("editor.file_saved", res.clone());
             Ok(res)
         }
+        "project.create" => {
+            let mut s = state.lock().await;
+            let content = payload["content"].as_str().unwrap_or("");
+            if s.redactor.redact_text(content) != content {
+                return Err((
+                    "hidden_keys".into(),
+                    "OpenBrowser hides a key in this text. Change it in another program.".into(),
+                ));
+            }
+            let res = s
+                .projects
+                .create_file(
+                    project_ref(&payload),
+                    worktree_ref(&payload),
+                    payload["path"].as_str().unwrap_or(""),
+                    payload["content"].as_str().unwrap_or(""),
+                    payload
+                        .get("approved")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                )
+                .map_err(map_err)?;
+            let _ = s.emit_event("editor.file_created", res.clone());
+            Ok(res)
+        }
+        "project.delete" => {
+            let mut s = state.lock().await;
+            let res = s
+                .projects
+                .delete_file(
+                    project_ref(&payload),
+                    worktree_ref(&payload),
+                    payload["path"].as_str().unwrap_or(""),
+                    payload["base_sha256"].as_str().unwrap_or(""),
+                    payload
+                        .get("approved")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                )
+                .map_err(map_err)?;
+            let _ = s.emit_event("editor.file_deleted", res.clone());
+            Ok(res)
+        }
         "project.diff" => {
             let s = state.lock().await;
             s.projects
@@ -9531,6 +9580,34 @@ mod run_finalize_tests {
         let out = finalize_run_record(&failed_run(), Some(&missing), "failed");
         assert_eq!(out["error"], "process terminated without an exit code");
         assert!(!out["error"].as_str().unwrap().contains("Some("));
+
+        let sighed = terminal_record(Some(-1), false, "failed");
+        let out = finalize_run_record(&failed_run(), Some(&sighed), "failed");
+        if cfg!(unix) {
+            assert_eq!(out["error"], "process was terminated by signal 1");
+        } else {
+            assert_eq!(out["error"], "process exited with code -1");
+        }
+        assert!(!out["error"].as_str().unwrap().contains("Some("));
+    }
+
+    #[test]
+    fn worker_signal_exit_uses_signal_wording() {
+        if cfg!(unix) {
+            assert_eq!(
+                worker_exit_message(Some(-15)),
+                "worker was terminated by signal 15"
+            );
+        } else {
+            assert_eq!(
+                worker_exit_message(Some(-15)),
+                "worker exited with code -15"
+            );
+        }
+        assert_eq!(
+            worker_exit_message(None),
+            "worker exited without an exit code"
+        );
     }
 
     #[test]

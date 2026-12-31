@@ -17,6 +17,7 @@ import {
 } from "../lib/rich-text";
 import { ChartBlock } from "./ChartBlock";
 import { ExternalLink } from "./ExternalLink";
+import { DiagramBlock } from "./DiagramBlock";
 
 export interface RichTextProps {
   text: string;
@@ -594,6 +595,9 @@ function renderBlock(block: RichBlock, index: number, context: RenderContext): R
   }
   if (block.type === "ui") {
     return <InteractiveBlock key={key} spec={block.spec} context={context} blockIndex={index} />;
+  }
+  if (block.type === "diagram") {
+    return <DiagramBlock key={key} kind={block.kind} source={block.source} />;
   }
   if (block.type === "table") {
     return (

@@ -3,7 +3,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrokerClient, HarnessCapability } from "../lib/protocol";
 import { modelsForProfile, selectionForProfile } from "../lib/protocol";
-import { ActivityRail } from "./ActivityRail";
 import { AutomationsView, ConnectorsView, ImportsView, ProjectsView, SearchView, SettingsView, SkillsView } from "./Views";
 
 function makeBroker(handler: (method: string, params?: Record<string, unknown>) => Promise<any>, status = "connected"): BrokerClient {
@@ -95,7 +94,7 @@ describe("Workspace views schema resilience", () => {
     expect(container.querySelector("[data-testid=project-source-validate]")).toBeNull();
   });
 
-  it("removes Home from ActivityRail and supports Choose Project via file manager picker without manual validation", async () => {
+  it("supports Choose Project via file manager picker without manual validation", async () => {
     const onSelectProject = vi.fn();
     const broker = makeBroker(async (method, params) => {
       if (method === "project.list") return { projects: [] };
@@ -119,17 +118,9 @@ describe("Workspace views schema resilience", () => {
     });
 
     await act(async () => {
-      root.render(
-        <>
-          <ActivityRail active="projects" onChange={vi.fn()} />
-          <ProjectsView broker={broker} onOpenProject={vi.fn()} onSelectProject={onSelectProject} />
-        </>,
-      );
+      root.render(<ProjectsView broker={broker} onOpenProject={vi.fn()} onSelectProject={onSelectProject} />);
     });
 
-    expect(container.querySelector('[data-view="home"]')).toBeNull();
-    expect(container.querySelector('[data-view="projects"]')).toBeNull();
-    expect(container.querySelector('[data-view="threads"]')).not.toBeNull();
     expect(container.textContent).not.toContain("Validate source");
 
     await act(async () => {

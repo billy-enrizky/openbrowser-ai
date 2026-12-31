@@ -115,16 +115,27 @@ function setupPage() {
   return container.querySelector("[data-testid=setup-page]") as HTMLElement | null;
 }
 
-function railButton(view: string) {
-  return container.querySelector(`.activity-rail [data-view="${view}"]`) as HTMLButtonElement | null;
+async function openWorkspaceView(view: string) {
+  const trigger = container.querySelector("[data-testid=workspace-views-menu]") as HTMLButtonElement | null;
+  if (!trigger) throw new Error("workspace views menu is not rendered");
+  await act(async () => {
+    trigger.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    trigger.click();
+  });
+  await settle();
+  const item = document.querySelector(`[data-testid=view-menu-${view}]`) as HTMLElement | null;
+  if (!item) throw new Error(`workspace view ${view} is not in the menu`);
+  await act(async () => {
+    item.click();
+  });
+  await settle();
 }
 
-async function openRailView(view: string) {
-  if (!railButton(view)) {
-    (container.querySelector("[data-testid=activity-rail-more]") as HTMLButtonElement | null)?.click();
-    await settle();
-  }
-  railButton(view)?.click();
+async function finishSetupLater() {
+  await act(async () => {
+    (container.querySelector("[data-testid=setup-finish-later]") as HTMLButtonElement | null)?.click();
+  });
+  await settle();
   await settle();
 }
 
@@ -194,32 +205,26 @@ describe("WorkspaceShell setup flow", () => {
     expect(container.querySelector("[data-testid=setup-loading]")).toBeNull();
   });
 
-  it("shows the setup page on the threads view with one primary rail icon and optional views", async () => {
+  it("shows the setup page without an activity rail or optional workspace navigation", async () => {
     await connectedShell("agents");
     const page = setupPage();
     expect(page).not.toBeNull();
     expect(page?.getAttribute("data-step")).toBe("agents");
-    expect(container.querySelectorAll(".activity-rail [data-view]")).toHaveLength(1);
-    expect(container.querySelector('[data-view="projects"]')).toBeNull();
-    const more = container.querySelector("[data-testid=activity-rail-more]") as HTMLButtonElement;
-    expect(more?.getAttribute("aria-expanded")).toBe("false");
-    await act(async () => {
-      more.click();
-    });
-    expect(container.querySelectorAll(".activity-rail [data-view]")).toHaveLength(13);
+    expect(container.querySelector(".activity-rail")).toBeNull();
+    expect(container.querySelector("[data-testid=workspace-views-menu]")).toBeNull();
     expect(container.querySelector(".topbar")).toBeNull();
   });
 
-  it("an_icon_opens_its_page_and_new_thread_returns_to_the_step", async () => {
+  it("returns to onboarding when a new thread is requested before setup finishes", async () => {
     await connectedShell("agents");
     expect(setupPage()?.getAttribute("data-step")).toBe("agents");
-
-    await openRailView("search");
+    await finishSetupLater();
     expect(setupPage()).toBeNull();
+    await openWorkspaceView("search");
     expect(container.querySelector(".view-header h1")?.textContent).toBe("Search");
 
     await act(async () => {
-      buttonWithText("New thread")?.click();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "N", ctrlKey: true, shiftKey: true, bubbles: true }));
     });
     await settle();
     expect(setupPage()?.getAttribute("data-step")).toBe("agents");
@@ -230,16 +235,7 @@ describe("WorkspaceShell setup flow", () => {
       const { broker } = await connectedShell(next);
       expect(setupPage()?.getAttribute("data-step")).toBe(next);
 
-      // New thread from another page returns to the step.
-      await openRailView("search");
-      await act(async () => {
-        buttonWithText("New thread")?.click();
-      });
-      await settle();
-      expect(setupPage()?.getAttribute("data-step")).toBe(next);
-
-      // The New thread shortcut returns to the step.
-      await openRailView("search");
+      // The New thread shortcut returns to the step even while onboarding is open.
       await act(async () => {
         window.dispatchEvent(new KeyboardEvent("keydown", { key: "N", ctrlKey: true, shiftKey: true, bubbles: true }));
       });
@@ -247,10 +243,7 @@ describe("WorkspaceShell setup flow", () => {
       expect(setupPage()?.getAttribute("data-step")).toBe(next);
 
       // Finish later shows the reminder; Send returns to the step.
-      await act(async () => {
-        (container.querySelector("[data-testid=setup-finish-later]") as HTMLButtonElement | null)?.click();
-      });
-      await settle();
+      await finishSetupLater();
       expect(setupPage()).toBeNull();
       expect(container.querySelector("[data-testid=setup-todo]")).not.toBeNull();
       await act(async () => {
@@ -277,12 +270,10 @@ describe("WorkspaceShell setup flow", () => {
     broker.handlers.set("project.list", () => ({ projects: [] }));
     await mountShell(broker);
     expect(setupPage()?.getAttribute("data-step")).toBe("install");
-
-    await openRailView("search");
-    expect(setupPage()).toBeNull();
+    expect(container.querySelector("[data-testid=workspace-views-menu]")).toBeNull();
 
     await act(async () => {
-      buttonWithText("New thread")?.click();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "N", ctrlKey: true, shiftKey: true, bubbles: true }));
     });
     await settle();
     expect(setupPage()?.getAttribute("data-step")).toBe("install");

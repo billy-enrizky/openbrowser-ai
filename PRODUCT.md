@@ -13,7 +13,7 @@
 
 ## 1. Product truth
 
-OpenBrowser Agent Workspace is a full-tab Chrome extension and optional side panel for supervising local coding agents. It is an agent IDE client, and the local loopback OpenBrowser broker owns execution in this build; remote control-plane support remains a reserved protocol seam for future releases.
+OpenBrowser Agent Workspace is a full-tab Chrome extension for supervising local coding agents. It is an agent IDE client, and the local loopback OpenBrowser broker owns execution in this build; remote control-plane support remains a reserved protocol seam for future releases.
 
 ## 2. Users and job
 

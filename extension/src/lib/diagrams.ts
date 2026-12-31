@@ -1,0 +1,943 @@
+export type DiagramKind = "mermaid" | "drawio" | "excalidraw";
+
+export type DiagramNodeShape = "rect" | "round" | "diamond" | "ellipse" | "text";
+
+export interface DiagramNode {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  shape: DiagramNodeShape;
+  fill?: string;
+  stroke?: string;
+}
+
+export interface DiagramEdge {
+  id: string;
+  label: string;
+  dashed: boolean;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+export interface DiagramSpec {
+  kind: DiagramKind;
+  title: string;
+  width: number;
+  height: number;
+  nodes: DiagramNode[];
+  edges: DiagramEdge[];
+}
+
+export const DIAGRAM_LIMITS = {
+  sourceChars: 16000,
+  nodes: 60,
+  edges: 120,
+  elements: 200,
+  labelChars: 120,
+  canvas: 3200,
+} as const;
+
+const HEX_COLOR = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+
+export function sanitizeDiagramColor(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!HEX_COLOR.test(trimmed)) return undefined;
+  return trimmed;
+}
+
+export function diagramKindForLang(lang: string): DiagramKind | null {
+  switch (lang.toLowerCase()) {
+    case "mermaid":
+      return "mermaid";
+    case "drawio":
+    case "draw.io":
+    case "mxgraph":
+      return "drawio";
+    case "excalidraw":
+      return "excalidraw";
+    default:
+      return null;
+  }
+}
+
+function cleanLabel(raw: unknown, fallback = ""): string {
+  if (typeof raw !== "string") return fallback;
+  const stripped = raw
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, "")
+    .replace(/<br\s*\/?>/gi, " ")
+    .replace(/<[^>]*>/g, "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+  const value = stripped || fallback;
+  return value.length > DIAGRAM_LIMITS.labelChars
+    ? `${value.slice(0, DIAGRAM_LIMITS.labelChars - 1)}…`
+    : value;
+}
+
+function finiteNumber(value: unknown, fallback = 0): number {
+  const n = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function fitCanvas(spec: DiagramSpec): DiagramSpec {
+  const maxExtent = DIAGRAM_LIMITS.canvas;
+  const width = Math.max(1, spec.width);
+  const height = Math.max(1, spec.height);
+  const factor = Math.min(1, maxExtent / width, maxExtent / height);
+  if (factor >= 1) {
+    return { ...spec, width: Math.ceil(width), height: Math.ceil(height) };
+  }
+  const scale = (value: number) => Math.round(value * factor * 100) / 100;
+  return {
+    ...spec,
+    width: Math.ceil(width * factor),
+    height: Math.ceil(height * factor),
+    nodes: spec.nodes.map((node) => ({
+      ...node,
+      x: scale(node.x),
+      y: scale(node.y),
+      w: Math.max(8, scale(node.w)),
+      h: Math.max(8, scale(node.h)),
+    })),
+    edges: spec.edges.map((edge) => ({
+      ...edge,
+      x1: scale(edge.x1),
+      y1: scale(edge.y1),
+      x2: scale(edge.x2),
+      y2: scale(edge.y2),
+    })),
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Mermaid flowchart / stateDiagram                                    */
+/* ------------------------------------------------------------------ */
+
+interface DraftNode {
+  id: string;
+  label: string;
+  shape: DiagramNodeShape;
+  fill?: string;
+  stroke?: string;
+}
+
+interface DraftEdge {
+  from: string;
+  to: string;
+  label: string;
+  dashed: boolean;
+}
+
+function parseFlowNodeAt(
+  text: string,
+  start: number,
+): { node: DraftNode; next: number } | null {
+  const slice = text.slice(start);
+  const idMatch = /^[A-Za-z0-9_][A-Za-z0-9_-]*/.exec(slice);
+  if (!idMatch) return null;
+  const id = idMatch[0];
+  let next = start + id.length;
+  let label = id;
+  let shape: DiagramNodeShape = "rect";
+  const rest = text.slice(next);
+
+  const readWrapped = (open: string, close: string): string | null => {
+    if (!rest.startsWith(open)) return null;
+    const end = rest.indexOf(close, open.length);
+    if (end < 0) return null;
+    return rest.slice(open.length, end);
+  };
+
+  let inner: string | null = null;
+  let consumed = 0;
+  if (rest.startsWith("((")) {
+    inner = readWrapped("((", "))");
+    if (inner !== null) {
+      shape = "ellipse";
+      consumed = inner.length + 4;
+    }
+  } else if (rest.startsWith("([")) {
+    inner = readWrapped("([", "])");
+    if (inner !== null) {
+      shape = "round";
+      consumed = inner.length + 4;
+    }
+  } else if (rest.startsWith("[")) {
+    inner = readWrapped("[", "]");
+    if (inner !== null) {
+      shape = "rect";
+      consumed = inner.length + 2;
+    }
+  } else if (rest.startsWith("(")) {
+    inner = readWrapped("(", ")");
+    if (inner !== null) {
+      shape = "round";
+      consumed = inner.length + 2;
+    }
+  } else if (rest.startsWith("{")) {
+    inner = readWrapped("{", "}");
+    if (inner !== null) {
+      shape = "diamond";
+      consumed = inner.length + 2;
+    }
+  } else if (rest.startsWith(">")) {
+    inner = readWrapped(">", "]");
+    if (inner !== null) {
+      shape = "rect";
+      consumed = inner.length + 2;
+    }
+  }
+
+  if (inner !== null) {
+    let trimmed = inner.trim();
+    if (
+      trimmed.length >= 2 &&
+      ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+        (trimmed.startsWith("'") && trimmed.endsWith("'")))
+    ) {
+      trimmed = trimmed.slice(1, -1);
+    }
+    label = cleanLabel(trimmed, id);
+    next += consumed;
+  }
+  return { node: { id, label, shape }, next };
+}
+
+const ARROW_PATTERNS: Array<{ re: RegExp; dashed: boolean }> = [
+  { re: /^-\.\s*([^.\n]+?)\s*\.->/, dashed: true },
+  { re: /^-\.->\s*\|([^|\n]*)\|/, dashed: true },
+  { re: /^-\.->/, dashed: true },
+  { re: /^--\s+([^\n]+?)\s+-->/, dashed: false },
+  { re: /^==>\s*\|([^|\n]*)\|/, dashed: false },
+  { re: /^-->\s*\|([^|\n]*)\|/, dashed: false },
+  { re: /^-->/, dashed: false },
+  { re: /^==>/, dashed: false },
+  { re: /^---/, dashed: false },
+  { re: /^==/, dashed: false },
+];
+
+function matchArrow(
+  text: string,
+  start: number,
+): { label: string; dashed: boolean; next: number } | null {
+  const raw = text.slice(start);
+  const trimmedStart = raw.trimStart();
+  const skipped = raw.length - trimmedStart.length;
+  for (const pattern of ARROW_PATTERNS) {
+    const match = pattern.re.exec(trimmedStart);
+    if (match) {
+      return {
+        label: cleanLabel(match[1] ?? ""),
+        dashed: pattern.dashed,
+        next: start + skipped + match[0].length,
+      };
+    }
+  }
+  return null;
+}
+
+function parseFlowLines(lines: string[]): { nodes: DraftNode[]; edges: DraftEdge[] } | null {
+  const nodes = new Map<string, DraftNode>();
+  const edges: DraftEdge[] = [];
+  const skip = /^(%%|subgraph\b|end\b|direction\b|classDef\b|class\b|linkStyle\b|style\b|click\b)/;
+
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/;+\s*$/, "").trim();
+    if (!line || skip.test(line)) continue;
+    let cursor = 0;
+    let previous: DraftNode | null = null;
+    let pending: { label: string; dashed: boolean } | null = null;
+    let guard = 0;
+    while (cursor < line.length && guard < 400) {
+      guard += 1;
+      while (cursor < line.length && /[\s&]/.test(line[cursor])) cursor += 1;
+      if (cursor >= line.length) break;
+      const parsed = parseFlowNodeAt(line, cursor);
+      if (!parsed) return null;
+      const existing = nodes.get(parsed.node.id);
+      if (existing) {
+        if (parsed.node.label !== parsed.node.id) {
+          existing.label = parsed.node.label;
+          existing.shape = parsed.node.shape;
+        }
+      } else {
+        if (nodes.size >= DIAGRAM_LIMITS.nodes) return null;
+        nodes.set(parsed.node.id, parsed.node);
+      }
+      if (previous && pending) {
+        if (edges.length >= DIAGRAM_LIMITS.edges) return null;
+        edges.push({
+          from: previous.id,
+          to: parsed.node.id,
+          label: pending.label,
+          dashed: pending.dashed,
+        });
+      }
+      previous = nodes.get(parsed.node.id)!;
+      cursor = parsed.next;
+      const arrow = matchArrow(line, cursor);
+      if (!arrow) break;
+      pending = { label: arrow.label, dashed: arrow.dashed };
+      cursor = arrow.next;
+    }
+  }
+  return { nodes: [...nodes.values()], edges };
+}
+
+function layoutFlow(
+  kind: DiagramKind,
+  title: string,
+  drafts: DraftNode[],
+  edges: DraftEdge[],
+  direction: "TD" | "LR",
+): DiagramSpec | null {
+  if (!drafts.length) return null;
+  const index = new Map(drafts.map((node, i) => [node.id, i]));
+  const outgoing: number[][] = drafts.map(() => []);
+  const incoming: number[] = drafts.map(() => 0);
+  for (const edge of edges) {
+    const from = index.get(edge.from);
+    const to = index.get(edge.to);
+    if (from === undefined || to === undefined || from === to) continue;
+    outgoing[from].push(to);
+    incoming[to] += 1;
+  }
+  const layers = Array.from<number>({ length: drafts.length }).fill(-1);
+  const queue: number[] = [];
+  for (let i = 0; i < drafts.length; i += 1) {
+    if (incoming[i] === 0) {
+      layers[i] = 0;
+      queue.push(i);
+    }
+  }
+  if (!queue.length) {
+    layers[0] = 0;
+    queue.push(0);
+  }
+  while (queue.length) {
+    const current = queue.shift()!;
+    for (const next of outgoing[current]) {
+      if (layers[next] === -1) {
+        layers[next] = layers[current] + 1;
+        queue.push(next);
+      }
+    }
+  }
+  // Any node left unvisited (cycle reachable only through other cycles).
+  let extra = 0;
+  for (let i = 0; i < drafts.length; i += 1) {
+    if (layers[i] === -1) {
+      layers[i] = extra % 6;
+      extra += 1;
+    }
+  }
+
+  const layerCount = Math.max(...layers) + 1;
+  const columns: number[][] = Array.from({ length: layerCount }, () => []);
+  for (let i = 0; i < drafts.length; i += 1) columns[layers[i]].push(i);
+
+  const nodeW = 164;
+  const nodeH = 48;
+  const gapAlong = 56;
+  const gapAcross = 44;
+  const margin = 28;
+  const positions = Array.from({ length: drafts.length }, () => ({ x: 0, y: 0 }));
+
+  let totalW = 0;
+  let totalH = 0;
+  if (direction === "TD") {
+    const layerWidths = columns.map((column) => column.length * nodeW + Math.max(0, column.length - 1) * gapAlong);
+    totalW = Math.max(...layerWidths, 0);
+    totalH = layerCount * nodeH + Math.max(0, layerCount - 1) * gapAcross;
+    columns.forEach((column, layer) => {
+      const width = layerWidths[layer];
+      const offset = margin + (totalW - width) / 2;
+      column.forEach((nodeIndex, row) => {
+        positions[nodeIndex] = {
+          x: offset + row * (nodeW + gapAlong),
+          y: margin + layer * (nodeH + gapAcross),
+        };
+      });
+    });
+  } else {
+    const layerHeights = columns.map((column) => column.length * nodeH + Math.max(0, column.length - 1) * gapAcross);
+    totalH = Math.max(...layerHeights, 0);
+    totalW = layerCount * nodeW + Math.max(0, layerCount - 1) * gapAlong;
+    columns.forEach((column, layer) => {
+      const height = layerHeights[layer];
+      const offset = margin + (totalH - height) / 2;
+      column.forEach((nodeIndex, row) => {
+        positions[nodeIndex] = {
+          x: margin + layer * (nodeW + gapAlong),
+          y: offset + row * (nodeH + gapAcross),
+        };
+      });
+    });
+  }
+
+  const nodes: DiagramNode[] = drafts.map((draft, i) => ({
+    id: draft.id,
+    label: draft.label,
+    x: positions[i].x,
+    y: positions[i].y,
+    w: nodeW,
+    h: nodeH,
+    shape: draft.shape,
+    ...(draft.fill ? { fill: draft.fill } : {}),
+    ...(draft.stroke ? { stroke: draft.stroke } : {}),
+  }));
+
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const laidOutEdges: DiagramEdge[] = [];
+  edges.forEach((edge, i) => {
+    const from = byId.get(edge.from);
+    const to = byId.get(edge.to);
+    if (!from || !to) return;
+    if (from.id === to.id) {
+      laidOutEdges.push({
+        id: `edge-${i}`,
+        label: edge.label,
+        dashed: edge.dashed,
+        x1: from.x + from.w,
+        y1: from.y + from.h / 2,
+        x2: from.x + from.w + 20,
+        y2: from.y + from.h / 2,
+      });
+      return;
+    }
+    laidOutEdges.push({
+      id: `edge-${i}`,
+      label: edge.label,
+      dashed: edge.dashed,
+      x1: from.x + from.w / 2,
+      y1: from.y + from.h / 2,
+      x2: to.x + to.w / 2,
+      y2: to.y + to.h / 2,
+    });
+  });
+
+  return fitCanvas({
+    kind,
+    title,
+    width: totalW + margin * 2,
+    height: totalH + margin * 2,
+    nodes,
+    edges: laidOutEdges,
+  });
+}
+
+function parseMermaidFlowchart(lines: string[]): DiagramSpec | null {
+  const head = lines[0];
+  const direction: "TD" | "LR" = /\b(?:LR|RL)\b/i.test(head) ? "LR" : "TD";
+  const parsed = parseFlowLines(lines.slice(1));
+  if (!parsed) return null;
+  return layoutFlow("mermaid", "Mermaid flowchart", parsed.nodes, parsed.edges, direction);
+}
+
+function parseMermaidSequence(lines: string[]): DiagramSpec | null {
+  const participants: Array<{ id: string; label: string }> = [];
+  const order = new Map<string, number>();
+  const messages: Array<{ from: string; to: string; label: string; dashed: boolean }> = [];
+  const ensure = (id: string, label?: string) => {
+    if (order.has(id)) {
+      if (label) participants[order.get(id)!].label = label;
+      return;
+    }
+    if (participants.length >= DIAGRAM_LIMITS.nodes) return;
+    order.set(id, participants.length);
+    participants.push({ id, label: label ?? id });
+  };
+  const skip = /^(%%|autonumber\b|activate\b|deactivate\b|loop\b|alt\b|else\b|end\b|opt\b|par\b|and\b|rect\b|critical\b|break\b|box\b|note\b)/i;
+  const messageRe = /^([A-Za-z0-9_]+)\s*(-->>|->>|-->|->|--x|-x|--\)|-\))\s*([A-Za-z0-9_]+)\s*:\s*(.*)$/;
+
+  for (const raw of lines) {
+    const line = raw.trim().replace(/;+\s*$/, "");
+    if (!line || skip.test(line)) continue;
+    const participant = /^(?:participant|actor)\s+([A-Za-z0-9_]+)(?:\s+as\s+(.+))?$/i.exec(line);
+    if (participant) {
+      ensure(participant[1], participant[2] ? cleanLabel(participant[2], participant[1]) : undefined);
+      continue;
+    }
+    const message = messageRe.exec(line);
+    if (message) {
+      const from = message[1];
+      const to = message[3];
+      ensure(from);
+      ensure(to);
+      if (messages.length >= DIAGRAM_LIMITS.edges) return null;
+      messages.push({
+        from,
+        to,
+        label: cleanLabel(message[4]),
+        dashed: message[2].startsWith("--"),
+      });
+    }
+  }
+  if (!participants.length) return null;
+  if (participants.length > DIAGRAM_LIMITS.nodes) return null;
+
+  const nodeW = 148;
+  const nodeH = 42;
+  const gap = 48;
+  const margin = 24;
+  const step = 46;
+  const firstMessageY = margin + nodeH + 42;
+  const width = margin * 2 + participants.length * nodeW + (participants.length - 1) * gap;
+  const nodes: DiagramNode[] = participants.map((participant, i) => ({
+    id: participant.id,
+    label: participant.label,
+    x: margin + i * (nodeW + gap),
+    y: margin,
+    w: nodeW,
+    h: nodeH,
+    shape: "round",
+  }));
+  const center = new Map(participants.map((participant, i) => [participant.id, margin + i * (nodeW + gap) + nodeW / 2]));
+  const edges: DiagramEdge[] = messages.map((message, i) => {
+    const y = firstMessageY + i * step;
+    const x1 = center.get(message.from) ?? margin;
+    const x2 = center.get(message.to) ?? margin;
+    return {
+      id: `message-${i}`,
+      label: message.label,
+      dashed: message.dashed,
+      x1,
+      y1: y,
+      x2: message.from === message.to ? x1 + 44 : x2,
+      y2: y,
+    };
+  });
+  const height = firstMessageY + messages.length * step + margin;
+
+  // Lifelines are drawn as thin dashed edges with no label would be noisy; keep participants + messages.
+  return fitCanvas({
+    kind: "mermaid",
+    title: "Mermaid sequence diagram",
+    width,
+    height,
+    nodes,
+    edges,
+  });
+}
+
+function parseMermaidState(lines: string[]): DiagramSpec | null {
+  const drafts = new Map<string, DraftNode>();
+  const edges: DraftEdge[] = [];
+  const addState = (id: string, label?: string, shape: DiagramNodeShape = "round") => {
+    const existing = drafts.get(id);
+    if (existing) {
+      if (label) existing.label = label;
+      return;
+    }
+    if (drafts.size >= DIAGRAM_LIMITS.nodes) return;
+    drafts.set(id, { id, label: label ?? id, shape });
+  };
+  const transition = /^(\[\*\]|[A-Za-z0-9_]+)\s*-->\s*(\[\*\]|[A-Za-z0-9_]+)(?:\s*:\s*(.*))?$/;
+  const skip = /^(%%|direction\b|classDef\b|class\b|note\b|end\b|state\s+\S+\s*\{)/;
+  for (const raw of lines) {
+    const line = raw.trim().replace(/;+\s*$/, "");
+    if (!line || skip.test(line)) continue;
+    const transitionMatch = transition.exec(line);
+    if (transitionMatch) {
+      const from = transitionMatch[1] === "[*]" ? "__start" : transitionMatch[1];
+      const to = transitionMatch[2] === "[*]" ? "__end" : transitionMatch[2];
+      addState(from, from === "__start" ? "" : undefined, from === "__start" ? "ellipse" : "round");
+      addState(to, to === "__end" ? "" : undefined, to === "__end" ? "ellipse" : "round");
+      if (edges.length >= DIAGRAM_LIMITS.edges) return null;
+      edges.push({
+        from,
+        to,
+        label: cleanLabel(transitionMatch[3] ?? ""),
+        dashed: false,
+      });
+      continue;
+    }
+    const declaration = /^state\s+"([^"]+)"\s+as\s+([A-Za-z0-9_]+)/.exec(line);
+    if (declaration) {
+      addState(declaration[2], cleanLabel(declaration[1], declaration[2]));
+      continue;
+    }
+  }
+  if (!drafts.size) return null;
+  return layoutFlow("mermaid", "Mermaid state diagram", [...drafts.values()], edges, "TD");
+}
+
+function parseMermaid(source: string): DiagramSpec | null {
+  const lines = source
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (!lines.length) return null;
+  if (/^(?:flowchart|graph)\b/i.test(lines[0])) return parseMermaidFlowchart(lines);
+  if (/^sequenceDiagram\b/.test(lines[0])) return parseMermaidSequence(lines.slice(1));
+  if (/^stateDiagram(?:-v2)?\b/.test(lines[0])) return parseMermaidState(lines.slice(1));
+  return null;
+}
+
+/* ------------------------------------------------------------------ */
+/* draw.io / mxGraph XML                                              */
+/* ------------------------------------------------------------------ */
+
+function parseStyle(style: string): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const part of style.split(";")) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq < 0) {
+      map.set(trimmed, "1");
+    } else {
+      map.set(trimmed.slice(0, eq).trim(), trimmed.slice(eq + 1).trim());
+    }
+  }
+  return map;
+}
+
+function parseDrawio(source: string): DiagramSpec | null {
+  if (/<!DOCTYPE|<!ENTITY/i.test(source)) return null;
+  if (typeof DOMParser === "undefined") return null;
+  let doc: Document;
+  try {
+    doc = new DOMParser().parseFromString(source, "application/xml");
+  } catch {
+    return null;
+  }
+  if (!doc || doc.getElementsByTagName("parsererror").length > 0) return null;
+
+  const cells = Array.from(doc.getElementsByTagName("mxCell")).slice(0, DIAGRAM_LIMITS.elements);
+  if (!cells.length) return null;
+
+  const drafts = new Map<string, DraftNode>();
+  const geometryById = new Map<string, { x: number; y: number; w: number; h: number }>();
+  const rawEdges: Array<{ id: string; from: string; to: string; label: string; dashed: boolean }> = [];
+
+  for (const cell of cells) {
+    const id = cell.getAttribute("id");
+    if (!id) continue;
+    let value = cell.getAttribute("value") ?? "";
+    const wrapper = cell.parentElement;
+    if (
+      wrapper &&
+      wrapper !== doc.documentElement &&
+      wrapper.tagName.toLowerCase() !== "root" &&
+      wrapper.getAttribute("label") &&
+      !value
+    ) {
+      value = wrapper.getAttribute("label") ?? "";
+    }
+    const style = parseStyle(cell.getAttribute("style") ?? "");
+    const isVertex = cell.getAttribute("vertex") === "1";
+    const isEdge = cell.getAttribute("edge") === "1";
+
+    if (isVertex) {
+      if (drafts.size >= DIAGRAM_LIMITS.nodes) return null;
+      const geometry = Array.from(cell.children).find((child) => child.tagName === "mxGeometry");
+      const x = finiteNumber(geometry?.getAttribute("x"), 0);
+      const y = finiteNumber(geometry?.getAttribute("y"), 0);
+      const w = clamp(finiteNumber(geometry?.getAttribute("width"), 120), 16, 900);
+      const h = clamp(finiteNumber(geometry?.getAttribute("height"), 56), 16, 900);
+      if (Math.abs(x) > DIAGRAM_LIMITS.canvas || Math.abs(y) > DIAGRAM_LIMITS.canvas) return null;
+      let shape: DiagramNodeShape = "rect";
+      if (style.has("ellipse") || style.get("shape") === "ellipse") shape = "ellipse";
+      else if (style.has("rhombus") || style.get("shape") === "rhombus") shape = "diamond";
+      else if (style.get("rounded") === "1" || style.get("shape") === "round") shape = "round";
+      else if (style.get("text") === "1") shape = "text";
+      const fill = sanitizeDiagramColor(style.get("fillColor"));
+      const stroke = sanitizeDiagramColor(style.get("strokeColor"));
+      drafts.set(id, {
+        id,
+        label: cleanLabel(value),
+        shape,
+        ...(fill ? { fill } : {}),
+        ...(stroke ? { stroke } : {}),
+      });
+      // Geometry is attached to drafts through a side map.
+      geometryById.set(id, { x, y, w, h });
+      continue;
+    }
+
+    if (isEdge) {
+      const from = cell.getAttribute("source");
+      const to = cell.getAttribute("target");
+      if (!from || !to) continue;
+      if (rawEdges.length >= DIAGRAM_LIMITS.edges) return null;
+      rawEdges.push({
+        id,
+        from,
+        to,
+        label: cleanLabel(value),
+        dashed: style.get("dashed") === "1" || Boolean(style.get("dashPattern")),
+      });
+    }
+  }
+
+  const draftsList = [...drafts.values()];
+  if (!draftsList.length) return null;
+
+  let minX = Infinity;
+  let minY = Infinity;
+  for (const draft of draftsList) {
+    const g = geometryById.get(draft.id)!;
+    minX = Math.min(minX, g.x);
+    minY = Math.min(minY, g.y);
+  }
+  const shiftX = 24 - minX;
+  const shiftY = 24 - minY;
+  let maxX = 0;
+  let maxY = 0;
+
+  const nodes: DiagramNode[] = draftsList.map((draft) => {
+    const g = geometryById.get(draft.id)!;
+    const x = clamp(g.x + shiftX, 0, DIAGRAM_LIMITS.canvas - g.w);
+    const y = clamp(g.y + shiftY, 0, DIAGRAM_LIMITS.canvas - g.h);
+    maxX = Math.max(maxX, x + g.w);
+    maxY = Math.max(maxY, y + g.h);
+    return {
+      id: draft.id,
+      label: draft.label,
+      x,
+      y,
+      w: g.w,
+      h: g.h,
+      shape: draft.shape,
+      ...(draft.fill ? { fill: draft.fill } : {}),
+      ...(draft.stroke ? { stroke: draft.stroke } : {}),
+    };
+  });
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+
+  const edges: DiagramEdge[] = [];
+  rawEdges.forEach((edge, i) => {
+    const from = byId.get(edge.from);
+    const to = byId.get(edge.to);
+    if (!from || !to) return;
+    edges.push({
+      id: `edge-${edge.id || i}`,
+      label: edge.label,
+      dashed: edge.dashed,
+      x1: from.x + from.w / 2,
+      y1: from.y + from.h / 2,
+      x2: to.x + to.w / 2,
+      y2: to.y + to.h / 2,
+    });
+  });
+
+  return fitCanvas({
+    kind: "drawio",
+    title: "draw.io diagram",
+    width: maxX + 24,
+    height: maxY + 24,
+    nodes,
+    edges,
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Excalidraw JSON                                                    */
+/* ------------------------------------------------------------------ */
+
+interface ExcalidrawElement {
+  id?: unknown;
+  type?: unknown;
+  x?: unknown;
+  y?: unknown;
+  width?: unknown;
+  height?: unknown;
+  text?: unknown;
+  strokeColor?: unknown;
+  backgroundColor?: unknown;
+  strokeStyle?: unknown;
+  isDeleted?: unknown;
+  containerId?: unknown;
+  points?: unknown;
+  startBinding?: unknown;
+  endBinding?: unknown;
+  roundness?: unknown;
+}
+
+function parseExcalidraw(source: string): DiagramSpec | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(source);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object") return null;
+  const record = parsed as { elements?: unknown };
+  if (!Array.isArray(record.elements)) return null;
+  if (record.elements.length > DIAGRAM_LIMITS.elements) return null;
+
+  const elements = record.elements as ExcalidrawElement[];
+  const live = elements.filter((element) => element && typeof element === "object" && element.isDeleted !== true);
+
+  const shapeTypes = new Set(["rectangle", "ellipse", "diamond"]);
+  const drafts = new Map<string, DraftNode>();
+  const geometryById = new Map<string, { x: number; y: number; w: number; h: number }>();
+  const labelsByContainer = new Map<string, string>();
+  const rawEdges: Array<{ id: string; from?: string; to?: string; x1: number; y1: number; x2: number; y2: number; label: string; dashed: boolean }> = [];
+
+  for (const element of live) {
+    const id = typeof element.id === "string" ? element.id : "";
+    if (!id) continue;
+    const type = typeof element.type === "string" ? element.type : "";
+    const x = finiteNumber(element.x, NaN);
+    const y = finiteNumber(element.y, NaN);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    if (Math.abs(x) > DIAGRAM_LIMITS.canvas || Math.abs(y) > DIAGRAM_LIMITS.canvas) return null;
+
+    if (shapeTypes.has(type)) {
+      if (drafts.size >= DIAGRAM_LIMITS.nodes) return null;
+      const w = clamp(finiteNumber(element.width, 120), 8, 900);
+      const h = clamp(finiteNumber(element.height, 56), 8, 900);
+      const shape: DiagramNodeShape =
+        type === "ellipse" ? "ellipse" : type === "diamond" ? "diamond" : element.roundness ? "round" : "rect";
+      const fill = sanitizeDiagramColor(element.backgroundColor);
+      const stroke = sanitizeDiagramColor(element.strokeColor);
+      drafts.set(id, {
+        id,
+        label: "",
+        shape,
+        ...(fill ? { fill } : {}),
+        ...(stroke ? { stroke } : {}),
+      });
+      geometryById.set(id, { x, y, w, h });
+      continue;
+    }
+
+    if (type === "text") {
+      const text = cleanLabel(element.text);
+      if (!text) continue;
+      const container = typeof element.containerId === "string" ? element.containerId : "";
+      if (container) {
+        labelsByContainer.set(container, text);
+        continue;
+      }
+      if (drafts.size >= DIAGRAM_LIMITS.nodes) return null;
+      const w = clamp(finiteNumber(element.width, 120), 24, 900);
+      const h = clamp(finiteNumber(element.height, 28), 16, 300);
+      drafts.set(id, { id, label: text, shape: "text" });
+      geometryById.set(id, { x, y, w, h });
+      continue;
+    }
+
+    if (type === "arrow" || type === "line") {
+      const points = Array.isArray(element.points)
+        ? (element.points as Array<[unknown, unknown]>).filter(
+            (point) => Array.isArray(point) && point.length >= 2,
+          )
+        : [];
+      const first = points[0] ?? [0, 0];
+      const last = points[points.length - 1] ?? [0, 0];
+      const startBinding =
+        element.startBinding && typeof element.startBinding === "object"
+          ? (element.startBinding as { elementId?: unknown }).elementId
+          : undefined;
+      const endBinding =
+        element.endBinding && typeof element.endBinding === "object"
+          ? (element.endBinding as { elementId?: unknown }).elementId
+          : undefined;
+      if (rawEdges.length >= DIAGRAM_LIMITS.edges) return null;
+      rawEdges.push({
+        id,
+        from: typeof startBinding === "string" ? startBinding : undefined,
+        to: typeof endBinding === "string" ? endBinding : undefined,
+        x1: x + finiteNumber(first[0], 0),
+        y1: y + finiteNumber(first[1], 0),
+        x2: x + finiteNumber(last[0], 0),
+        y2: y + finiteNumber(last[1], 0),
+        label: labelsByContainer.get(id) ?? "",
+        dashed: element.strokeStyle === "dashed" || element.strokeStyle === "dotted",
+      });
+    }
+  }
+
+  if (!drafts.size) return null;
+
+  const draftsList = [...drafts.values()];
+  let minX = Infinity;
+  let minY = Infinity;
+  for (const draft of draftsList) {
+    const g = geometryById.get(draft.id)!;
+    minX = Math.min(minX, g.x);
+    minY = Math.min(minY, g.y);
+  }
+  const shiftX = 24 - Math.min(0, minX);
+  const shiftY = 24 - Math.min(0, minY);
+  let maxX = 0;
+  let maxY = 0;
+  const nodes: DiagramNode[] = draftsList.map((draft) => {
+    const g = geometryById.get(draft.id)!;
+    const x = clamp(g.x + shiftX, 0, DIAGRAM_LIMITS.canvas - g.w);
+    const y = clamp(g.y + shiftY, 0, DIAGRAM_LIMITS.canvas - g.h);
+    maxX = Math.max(maxX, x + g.w);
+    maxY = Math.max(maxY, y + g.h);
+    return {
+      id: draft.id,
+      label: draft.label || labelsByContainer.get(draft.id) || "",
+      x,
+      y,
+      w: g.w,
+      h: g.h,
+      shape: draft.shape,
+      ...(draft.fill ? { fill: draft.fill } : {}),
+      ...(draft.stroke ? { stroke: draft.stroke } : {}),
+    };
+  });
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+
+  const edges: DiagramEdge[] = [];
+  rawEdges.forEach((edge, i) => {
+    const from = edge.from ? byId.get(edge.from) : undefined;
+    const to = edge.to ? byId.get(edge.to) : undefined;
+    const x1 = from ? from.x + from.w / 2 : clamp(edge.x1 + shiftX, 0, DIAGRAM_LIMITS.canvas);
+    const y1 = from ? from.y + from.h / 2 : clamp(edge.y1 + shiftY, 0, DIAGRAM_LIMITS.canvas);
+    const x2 = to ? to.x + to.w / 2 : clamp(edge.x2 + shiftX, 0, DIAGRAM_LIMITS.canvas);
+    const y2 = to ? to.y + to.h / 2 : clamp(edge.y2 + shiftY, 0, DIAGRAM_LIMITS.canvas);
+    maxX = Math.max(maxX, x1, x2);
+    maxY = Math.max(maxY, y1, y2);
+    edges.push({
+      id: `edge-${edge.id || i}`,
+      label: edge.label,
+      dashed: edge.dashed,
+      x1,
+      y1,
+      x2,
+      y2,
+    });
+  });
+
+  return fitCanvas({
+    kind: "excalidraw",
+    title: "Excalidraw diagram",
+    width: maxX + 24,
+    height: maxY + 24,
+    nodes,
+    edges,
+  });
+}
+
+export function parseDiagram(kind: DiagramKind, source: string): DiagramSpec | null {
+  if (typeof source !== "string") return null;
+  if (!source.trim()) return null;
+  if (source.length > DIAGRAM_LIMITS.sourceChars) return null;
+  if (kind === "mermaid") return parseMermaid(source);
+  if (kind === "drawio") return parseDrawio(source);
+  if (kind === "excalidraw") return parseExcalidraw(source);
+  return null;
+}
