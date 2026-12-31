@@ -1,7 +1,7 @@
 """Console entry point for openbrowser.
 
 The CLI keeps its fast paths before heavy imports so `--mcp`, `-c`, HTTP-only
-scrapes, and daemon commands do not load the agent stack. This wrapper executes
+scrapes, `map`/`crawl`, and daemon commands do not load the agent stack. This wrapper executes
 `openbrowser.cli` as `__main__`, preserving that ordering without making a
 normal library import of `openbrowser.cli` execute a command.
 """
@@ -1270,6 +1270,249 @@ def _execute_scrape_fast_path(argv: list[str]) -> bool:
     return True
 
 
+_MAP_VALUE_OPTIONS = {
+    "--max-urls": "max_urls",
+    "--include": "include",
+    "--exclude": "exclude",
+    "--timeout-ms": "timeout_ms",
+    "--output": "output",
+}
+_CRAWL_VALUE_OPTIONS = {
+    "--max-pages": "max_pages",
+    "--max-depth": "max_depth",
+    "--format": "output_format",
+    "--selector": "selector",
+    "--include": "include",
+    "--exclude": "exclude",
+    "--concurrency": "concurrency",
+    "--timeout-ms": "timeout_ms",
+    "--output": "output",
+}
+_CRAWL_FORMATS = {"markdown", "text", "html", "links"}
+
+
+def _parse_map_crawl_value(
+    args: list[str],
+    index: int,
+    separator: bool,
+    inline_value: str,
+) -> tuple[str, int] | None:
+    """Consume one value option shared by the map and crawl parsers."""
+    if separator:
+        return inline_value, index + 1
+    if index + 1 >= len(args):
+        return None
+    return args[index + 1], index + 2
+
+
+def _parse_map_args(args: list[str]) -> dict | None:
+    """Parse a complete `map` invocation, or return None for Click.
+
+    Only canonical long options, `-o` attached or separated values, and one
+    positional URL are accepted. Help, unknown or malformed options, duplicate
+    value options, missing or extra positionals, and out-of-range integers
+    return None so Click owns validation and its exact error text.
+    """
+    values: dict[str, str] = {}
+    url: str | None = None
+    no_sitemap = False
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--":
+            return None
+        if arg.startswith("-") and arg != "-":
+            if arg == "-o":
+                parsed = _parse_map_crawl_value(args, index, False, "")
+                if parsed is None:
+                    return None
+                value, index = parsed
+                if "output" in values:
+                    return None
+                values["output"] = value
+                continue
+            if arg.startswith("-o") and not arg.startswith("--"):
+                # Click's short option consumes the rest of the token and keeps
+                # a leading '=' in the value (`-o=x` means output `=x`).
+                if "output" in values:
+                    return None
+                values["output"] = arg[2:]
+                index += 1
+                continue
+            name, separator, inline_value = arg.partition("=")
+            if name in _MAP_VALUE_OPTIONS:
+                parsed = _parse_map_crawl_value(args, index, bool(separator), inline_value)
+                if parsed is None:
+                    return None
+                value, index = parsed
+                key = _MAP_VALUE_OPTIONS[name]
+                if key in values:
+                    return None
+                values[key] = value
+                continue
+            if arg == "--no-sitemap":
+                no_sitemap = True
+                index += 1
+                continue
+            return None
+        if url is not None:
+            return None
+        url = arg
+        index += 1
+    if url is None:
+        return None
+    try:
+        max_urls = int(values.get("max_urls", "100"))
+        timeout_ms = int(values["timeout_ms"]) if "timeout_ms" in values else None
+    except (TypeError, ValueError):
+        return None
+    if max_urls < 1:
+        return None
+    return {
+        "url": url,
+        "max_urls": max_urls,
+        "include": values.get("include"),
+        "exclude": values.get("exclude"),
+        "use_sitemap": not no_sitemap,
+        "timeout_ms": timeout_ms,
+        "output": values.get("output"),
+    }
+
+
+def _parse_crawl_args(args: list[str]) -> dict | None:
+    """Parse a complete `crawl` invocation, or return None for Click.
+
+    The accepted surface mirrors `openbrowser-ai crawl`; any form outside the
+    canonical subset falls back to Click unchanged.
+    """
+    values: dict[str, str] = {}
+    url: str | None = None
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--":
+            return None
+        if arg.startswith("-") and arg != "-":
+            if arg == "-o":
+                parsed = _parse_map_crawl_value(args, index, False, "")
+                if parsed is None:
+                    return None
+                value, index = parsed
+                if "output" in values:
+                    return None
+                values["output"] = value
+                continue
+            if arg.startswith("-o") and not arg.startswith("--"):
+                if "output" in values:
+                    return None
+                values["output"] = arg[2:]
+                index += 1
+                continue
+            name, separator, inline_value = arg.partition("=")
+            if name in _CRAWL_VALUE_OPTIONS:
+                parsed = _parse_map_crawl_value(args, index, bool(separator), inline_value)
+                if parsed is None:
+                    return None
+                value, index = parsed
+                key = _CRAWL_VALUE_OPTIONS[name]
+                if key in values:
+                    return None
+                values[key] = value
+                continue
+            return None
+        if url is not None:
+            return None
+        url = arg
+        index += 1
+    if url is None:
+        return None
+    output_format = values.get("output_format", "markdown")
+    if output_format not in _CRAWL_FORMATS:
+        return None
+    try:
+        max_pages = int(values.get("max_pages", "10"))
+        max_depth = int(values.get("max_depth", "2"))
+        concurrency = int(values.get("concurrency", "4"))
+        timeout_ms = int(values["timeout_ms"]) if "timeout_ms" in values else None
+    except (TypeError, ValueError):
+        return None
+    if max_pages < 1 or max_depth < 0 or concurrency < 1:
+        return None
+    return {
+        "url": url,
+        "max_pages": max_pages,
+        "max_depth": max_depth,
+        "format": output_format,
+        "selector": values.get("selector"),
+        "include": values.get("include"),
+        "exclude": values.get("exclude"),
+        "concurrency": concurrency,
+        "timeout_ms": timeout_ms,
+        "output": values.get("output"),
+    }
+
+
+def _map_crawl_fast_path(argv: list[str]) -> bool:
+    """Run `map` or `crawl` without importing the Click command tree."""
+    if not argv or argv[0] not in {"map", "crawl"}:
+        return False
+    command = argv[0]
+    parsed = _parse_map_args(argv[1:]) if command == "map" else _parse_crawl_args(argv[1:])
+    if parsed is None:
+        return False
+    _load_dotenv_if_present()
+    import asyncio
+    import json
+
+    if command == "map":
+        from openbrowser.scrape.crawl import map_urls
+
+        try:
+            result = asyncio.run(
+                map_urls(
+                    parsed["url"],
+                    max_urls=parsed["max_urls"],
+                    include=parsed["include"],
+                    exclude=parsed["exclude"],
+                    use_sitemap=parsed["use_sitemap"],
+                    timeout_ms=parsed["timeout_ms"],
+                )
+            )
+        except Exception as error:
+            _emit_text(f"Map failed: {type(error).__name__}: {error}", err=True)
+            raise SystemExit(1) from error
+    else:
+        from openbrowser.scrape.crawl import crawl_site
+
+        try:
+            result = asyncio.run(
+                crawl_site(
+                    parsed["url"],
+                    max_pages=parsed["max_pages"],
+                    max_depth=parsed["max_depth"],
+                    format=parsed["format"],
+                    selector=parsed["selector"],
+                    include=parsed["include"],
+                    exclude=parsed["exclude"],
+                    concurrency=parsed["concurrency"],
+                    timeout_ms=parsed["timeout_ms"],
+                )
+            )
+        except Exception as error:
+            _emit_text(f"Crawl failed: {type(error).__name__}: {error}", err=True)
+            raise SystemExit(1) from error
+    rendered = json.dumps(result, indent=2, ensure_ascii=False)
+    output = parsed["output"]
+    if output:
+        from pathlib import Path
+
+        Path(output).write_text(rendered + "\n", encoding="utf-8")
+        _emit_text(f"Wrote {command} output to {output}", err=True)
+    else:
+        _emit_text(rendered)
+    return True
+
+
 _WEB_SEARCH_VALUE_OPTIONS = {
     "--output",
     "--max-results",
@@ -1609,6 +1852,8 @@ def cli() -> None:
     if _attach_fast_path(sys.argv):
         return
     if _execute_scrape_fast_path(sys.argv[1:]):
+        return
+    if _map_crawl_fast_path(sys.argv[1:]):
         return
     if _unknown_command_fast_path(sys.argv):
         return
