@@ -1133,6 +1133,86 @@ async fn a_lost_session_starts_fresh_and_the_answer_still_arrives() {
 }
 
 #[tokio::test]
+async fn a_lost_session_retry_keeps_the_mention_context() {
+    let home = Home::new(&[
+        json!({"type": "thread.started", "thread_id": "session-one"}),
+        says("Answer after a fresh start."),
+        json!({"type": "turn.completed"}),
+    ]);
+    home.fail_on_resume();
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let thread = new_thread(&mut ws).await;
+
+    let first = start(&mut ws, &thread, "first message").await;
+    let first_run = end(&mut ws, &first).await;
+    assert_eq!(first_run["status"], "completed", "{first_run}");
+    assert_eq!(first_run["harness_session_id"], "session-one");
+
+    let mut request = request(&mut ws, &thread, "read @tab:42").await;
+    request["mention_context"] = json!([{
+        "tab_id": 42,
+        "scope": "in-scope",
+        "title": "Guide",
+        "url": "https://docs.example.com",
+        "text": "Visible page text",
+        "truncated": false
+    }]);
+    let failed = ok(&mut ws, "run.start", request).await["run_id"].clone();
+    let answer = wait_until(20, "the answer arrives", async || {
+        let detail = ok(&mut ws, "thread.get", json!({"thread_id": thread})).await;
+        detail["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|message| {
+                message["role"] == "assistant"
+                    && message["content"] == "Answer after a fresh start."
+                    && message["metadata"]["run_id"] != first_run["run_id"]
+            })
+            .cloned()
+    })
+    .await;
+    let second = answer["metadata"]["run_id"].clone();
+    assert_ne!(second, failed, "{answer}");
+    let retry_run = end(&mut ws, &second).await;
+    assert_eq!(retry_run["status"], "completed", "{retry_run}");
+    assert_eq!(retry_run["session_retry"], true);
+    assert_eq!(retry_run["retry_of_run_id"], failed, "{retry_run}");
+
+    let prompt = home.prompt_for("codex");
+    assert!(
+        prompt.contains("New message from the user:\nread @tab:42"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("Tab 42 (in scope for this message):"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("Title: Guide"), "{prompt}");
+    assert!(prompt.contains("URL: https://docs.example.com"), "{prompt}");
+    assert!(prompt.contains("Visible page text"), "{prompt}");
+    assert!(!prompt.contains("no page context is included"), "{prompt}");
+
+    let summary = retry_run["mention_context"]
+        .as_array()
+        .expect("the retry run keeps a mention summary");
+    assert_eq!(summary.len(), 1, "{retry_run}");
+    assert_eq!(summary[0]["tab_id"], 42);
+    assert_eq!(summary[0]["scope"], "in-scope");
+    assert_eq!(
+        summary[0]["text_chars"],
+        json!("Visible page text".chars().count())
+    );
+    assert_eq!(summary[0]["truncated"], false);
+    assert!(
+        !retry_run.to_string().contains("Visible page text"),
+        "{retry_run}"
+    );
+}
+
+#[tokio::test]
 async fn helpers_and_side_chats_do_not_continue_the_main_session() {
     let home = Home::new(&[
         json!({"type": "thread.started", "thread_id": "main-session"}),
