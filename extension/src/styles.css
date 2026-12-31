@@ -9303,6 +9303,48 @@ body {
   pointer-events: none;
   user-select: none;
 }
+.rich-diagram-pie-slice {
+  stroke: var(--surface);
+  stroke-width: 1.5;
+}
+.rich-diagram-pie-slice:hover {
+  opacity: 0.9;
+}
+.rich-diagram-pie-title {
+  fill: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  pointer-events: none;
+  user-select: none;
+}
+.rich-diagram-pie-percent {
+  fill: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  paint-order: stroke;
+  stroke: var(--surface);
+  stroke-width: 2.5px;
+  stroke-linejoin: round;
+  pointer-events: none;
+  user-select: none;
+}
+.rich-diagram-pie-swatch {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+.rich-diagram-pie-legend-label {
+  fill: var(--text);
+  font-size: 12px;
+  pointer-events: none;
+  user-select: none;
+}
+.rich-diagram-pie-legend-value {
+  fill: var(--muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  user-select: none;
+}
 .rich-diagram-edge-label {
   fill: var(--muted);
   font-size: 10.5px;

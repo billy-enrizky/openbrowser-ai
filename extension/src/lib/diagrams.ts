@@ -28,6 +28,24 @@ export interface DiagramEdge {
   y2: number;
 }
 
+export interface DiagramPieSlice {
+  label: string;
+  value: number;
+  percent: number;
+  startAngle: number;
+  endAngle: number;
+  color: string;
+}
+
+export interface DiagramPie {
+  title: string;
+  showData: boolean;
+  cx: number;
+  cy: number;
+  radius: number;
+  slices: DiagramPieSlice[];
+}
+
 export interface DiagramSpec {
   kind: DiagramKind;
   title: string;
@@ -35,6 +53,7 @@ export interface DiagramSpec {
   height: number;
   nodes: DiagramNode[];
   edges: DiagramEdge[];
+  pie?: DiagramPie;
 }
 
 export const DIAGRAM_LIMITS = {
@@ -42,9 +61,21 @@ export const DIAGRAM_LIMITS = {
   nodes: 60,
   edges: 120,
   elements: 200,
+  pieSlices: 24,
   labelChars: 120,
   canvas: 3200,
 } as const;
+
+const PIE_PALETTE = [
+  "#4f8fe8",
+  "#3fa76b",
+  "#c58a2a",
+  "#b05fc4",
+  "#d45f57",
+  "#2b9cb0",
+  "#8a8a2e",
+  "#6f6fd0",
+] as const;
 
 const HEX_COLOR = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 
@@ -126,6 +157,16 @@ function fitCanvas(spec: DiagramSpec): DiagramSpec {
       x2: scale(edge.x2),
       y2: scale(edge.y2),
     })),
+    ...(spec.pie
+      ? {
+          pie: {
+            ...spec.pie,
+            cx: scale(spec.pie.cx),
+            cy: scale(spec.pie.cy),
+            radius: Math.max(8, scale(spec.pie.radius)),
+          },
+        }
+      : {}),
   };
 }
 
@@ -923,6 +964,82 @@ function parseMermaidEr(lines: string[]): DiagramSpec | null {
   return layoutEntityDiagram("Mermaid ER diagram", [...drafts.values()], edges);
 }
 
+function parseMermaidPie(lines: string[]): DiagramSpec | null {
+  const header = lines[0].trim();
+  let tail = header.replace(/^pie\b/i, "").trim();
+  let showData = false;
+  let title = "";
+  if (/^showData\b/i.test(tail)) {
+    showData = true;
+    tail = tail.replace(/^showData\b/i, "").trim();
+  }
+  if (/^title\b/i.test(tail)) {
+    title = cleanLabel(tail.replace(/^title\b/i, ""));
+    tail = "";
+  }
+  if (tail) return null;
+
+  const drafts: Array<{ label: string; value: number }> = [];
+  for (const raw of lines.slice(1)) {
+    const line = raw.trim().replace(/;+\s*$/, "");
+    if (!line || line.startsWith("%%")) continue;
+    if (/^showData\b/i.test(line)) {
+      showData = true;
+      continue;
+    }
+    if (/^title\b/i.test(line)) {
+      if (!title) title = cleanLabel(line.replace(/^title\b/i, ""));
+      continue;
+    }
+    const match = /^(?:"([^"]*)"|([^:]+?))\s*:\s*(-?\d+(?:\.\d+)?)$/.exec(line);
+    if (!match) continue;
+    const value = Number(match[3]);
+    if (!Number.isFinite(value) || value <= 0) continue;
+    if (drafts.length >= DIAGRAM_LIMITS.pieSlices) return null;
+    drafts.push({
+      label: cleanLabel(match[1] ?? match[2] ?? "", `Slice ${drafts.length + 1}`),
+      value,
+    });
+  }
+  if (!drafts.length) return null;
+  const total = drafts.reduce((sum, draft) => sum + draft.value, 0);
+  if (!(total > 0)) return null;
+
+  const rowHeight = 28;
+  const margin = 24;
+  const radius = 104;
+  const titleBand = title ? 30 : 0;
+  const width = 720;
+  const height = Math.max(252, titleBand + margin * 2 + drafts.length * rowHeight);
+  const cx = margin + radius + 16;
+  const cy = titleBand + (height - titleBand) / 2;
+  let angle = -Math.PI / 2;
+  const slices: DiagramPieSlice[] = drafts.map((draft, index) => {
+    const fraction = draft.value / total;
+    const startAngle = angle;
+    const endAngle = angle + fraction * Math.PI * 2;
+    angle = endAngle;
+    return {
+      label: draft.label,
+      value: draft.value,
+      percent: Math.round(fraction * 1000) / 10,
+      startAngle,
+      endAngle,
+      color: PIE_PALETTE[index % PIE_PALETTE.length],
+    };
+  });
+
+  return fitCanvas({
+    kind: "mermaid",
+    title: "Mermaid pie chart",
+    width,
+    height,
+    nodes: [],
+    edges: [],
+    pie: { title, showData, cx, cy, radius, slices },
+  });
+}
+
 function parseMermaid(source: string): DiagramSpec | null {
   const lines = source
     .split(/\r?\n/)
@@ -934,6 +1051,7 @@ function parseMermaid(source: string): DiagramSpec | null {
   if (/^stateDiagram(?:-v2)?\b/.test(lines[0])) return parseMermaidState(lines.slice(1));
   if (/^classDiagram\b/.test(lines[0])) return parseMermaidClass(lines.slice(1));
   if (/^erDiagram\b/.test(lines[0])) return parseMermaidEr(lines.slice(1));
+  if (/^pie\b/i.test(lines[0])) return parseMermaidPie(lines);
   return null;
 }
 

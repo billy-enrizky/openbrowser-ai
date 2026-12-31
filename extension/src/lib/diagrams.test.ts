@@ -269,6 +269,65 @@ describe("mermaid parsing", () => {
     expect(detail.join(" ")).not.toContain("<script");
   });
 
+  it("parses pie charts with slices, percentages, angles, colors, and showData", () => {
+    const source = [
+      "pie showData title Pets adopted",
+      '  "Dogs" : 50',
+      '  "Cats" : 30',
+      '  "Rats" : 20',
+      "  %% comment",
+    ].join("\n");
+    const spec = parseDiagram("mermaid", source);
+    expect(spec).not.toBeNull();
+    expect(spec!.title).toBe("Mermaid pie chart");
+    expect(spec!.nodes).toHaveLength(0);
+    expect(spec!.edges).toHaveLength(0);
+    const pie = spec!.pie!;
+    expect(pie.title).toBe("Pets adopted");
+    expect(pie.showData).toBe(true);
+    expect(pie.slices.map((slice) => [slice.label, slice.value, slice.percent])).toEqual([
+      ["Dogs", 50, 50],
+      ["Cats", 30, 30],
+      ["Rats", 20, 20],
+    ]);
+    expect(pie.slices[0].startAngle).toBeCloseTo(-Math.PI / 2, 5);
+    expect(pie.slices[2].endAngle).toBeCloseTo(Math.PI * 1.5, 5);
+    expect(new Set(pie.slices.map((slice) => slice.color)).size).toBe(3);
+    expect(pie.radius).toBeGreaterThan(0);
+    expect(pie.cx - pie.radius).toBeGreaterThanOrEqual(0);
+    expect(pie.cx + pie.radius).toBeLessThanOrEqual(spec!.width);
+    expect(spec!.width).toBeLessThanOrEqual(DIAGRAM_LIMITS.canvas);
+    expect(spec!.height).toBeLessThanOrEqual(DIAGRAM_LIMITS.canvas);
+  });
+
+  it("supports plain pie headers, fractional values, and unquoted labels", () => {
+    const spec = parseDiagram("mermaid", ["pie", '"Only": 12.5', "Other : 3.5"].join("\n"));
+    expect(spec).not.toBeNull();
+    const pie = spec!.pie!;
+    expect(pie.title).toBe("");
+    expect(pie.showData).toBe(false);
+    expect(pie.slices.map((slice) => slice.label)).toEqual(["Only", "Other"]);
+    expect(pie.slices[0].value).toBe(12.5);
+    expect(pie.slices.map((slice) => slice.percent)).toEqual([78.1, 21.9]);
+    expect(pie.slices[1].endAngle).toBeCloseTo(Math.PI * 1.5, 5);
+  });
+
+  it("rejects empty pie charts and caps the slice count", () => {
+    expect(parseDiagram("mermaid", "pie")).toBeNull();
+    expect(parseDiagram("mermaid", 'pie title Empty\n  "None" : 0')).toBeNull();
+    const slices = Array.from({ length: DIAGRAM_LIMITS.pieSlices + 1 }, (_, i) => `  "S${i}" : 1`);
+    expect(parseDiagram("mermaid", ["pie", ...slices].join("\n"))).toBeNull();
+    const capped = Array.from({ length: DIAGRAM_LIMITS.pieSlices }, (_, i) => `  "S${i}" : 1`);
+    expect(parseDiagram("mermaid", ["pie", ...capped].join("\n"))?.pie?.slices).toHaveLength(DIAGRAM_LIMITS.pieSlices);
+  });
+
+  it("strips hostile markup from pie labels", () => {
+    const spec = parseDiagram("mermaid", ["pie", '  "<script>window.__pwned=1</script>Dogs" : 5'].join("\n"));
+    expect(spec).not.toBeNull();
+    expect(spec!.pie!.slices[0].label).toBe("Dogs");
+    expect(spec!.pie!.slices[0].label).not.toContain("<script");
+  });
+
   it("strips tags and caps long labels", () => {
     const long = "x".repeat(400);
     const spec = parseDiagram("mermaid", `flowchart TD\n  A["<script>alert(1)</script>${long}"]`);
