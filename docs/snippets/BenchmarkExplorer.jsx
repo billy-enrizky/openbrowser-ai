@@ -2,19 +2,28 @@ import { benchmarkData } from "/snippets/benchmark-data.jsx";
 
 const LANES = benchmarkData.lanes;
 
+function formatNonZero(value, minimumDecimals) {
+  if (value === 0) return value.toFixed(minimumDecimals);
+  for (let decimals = minimumDecimals; decimals <= 12; decimals += 1) {
+    const formatted = value.toFixed(decimals);
+    if (Number(formatted) !== 0) return formatted;
+  }
+  return value.toExponential(3);
+}
+
 function formatValue(value, kind) {
   if (typeof value !== "number" || !Number.isFinite(value)) return "n/a";
-  if (kind === "seconds") return value.toFixed(3);
-  if (kind === "mib") return value.toFixed(1);
+  if (kind === "seconds") return formatNonZero(value, 3);
+  if (kind === "mib") return formatNonZero(value, 1);
   if (kind === "count") return Math.round(value).toLocaleString("en-US");
-  if (value === 0) return value.toFixed(2);
-  if (value >= 100) return value.toFixed(0);
-  if (value >= 10) return value.toFixed(1);
-  if (value >= 1) return value.toFixed(2);
-  if (value >= 0.1) return value.toFixed(3);
-  if (value >= 0.01) return value.toFixed(4);
-  if (value >= 0.001) return value.toFixed(5);
-  return value.toFixed(6);
+  if (value === 0) return "0.00";
+  if (value >= 100) return formatNonZero(value, 0);
+  if (value >= 10) return formatNonZero(value, 1);
+  if (value >= 1) return formatNonZero(value, 2);
+  if (value >= 0.1) return formatNonZero(value, 3);
+  if (value >= 0.01) return formatNonZero(value, 4);
+  if (value >= 0.001) return formatNonZero(value, 5);
+  return formatNonZero(value, 6);
 }
 
 function geometricMean(values) {
@@ -135,6 +144,7 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
   }, [lane, metric]);
 
   const rankedArms = useMemo(() => {
+    const armOrder = new Map(lane.arms.map((arm, index) => [arm.id, index]));
     return lane.arms
       .map((arm) => ({
         ...arm,
@@ -144,15 +154,16 @@ export function BenchmarkExplorer({ defaultLane = "cold", only = null } = {}) {
         ),
       }))
       .filter((arm) => arm.mean !== null)
-      .sort((left, right) => left.mean - right.mean);
+      .sort((left, right) => left.mean - right.mean || armOrder.get(left.id) - armOrder.get(right.id));
   }, [lane, metric, summary]);
 
   const taskRows = useMemo(() => {
+    const armOrder = new Map(lane.arms.map((arm, index) => [arm.id, index]));
     return lane.tasks.map((task) => {
       const rows = lane.arms
         .map((arm) => ({ arm, value: metric.rows[task.id]?.[arm.id] }))
         .filter((row) => typeof row.value === "number" && Number.isFinite(row.value))
-        .sort((left, right) => left.value - right.value);
+        .sort((left, right) => left.value - right.value || armOrder.get(left.arm.id) - armOrder.get(right.arm.id));
       return {
         task,
         rows,
