@@ -500,6 +500,89 @@ describe("mermaid parsing", () => {
     expect(spec!.gantt!.sections.join(" ")).not.toContain("<");
   });
 
+  it("parses mermaid timelines with sections, periods, and multiple events", () => {
+    const spec = parseDiagram(
+      "mermaid",
+      [
+        "timeline",
+        '  title "Release history"',
+        "  section 2025",
+        "    Q1 : Kickoff : Draft plan",
+        "    Q2 : Beta",
+        "  section 2026",
+        "    Q1 : Launch",
+      ].join("\n"),
+    );
+    expect(spec).not.toBeNull();
+    expect(spec!.title).toBe("Mermaid timeline");
+    const timeline = spec!.timeline!;
+    expect(timeline.title).toBe("Release history");
+    expect(timeline.sections).toEqual(["2025", "2026"]);
+    expect(timeline.periods.map((period) => [period.label, period.section, period.events])).toEqual([
+      ["Q1", "2025", ["Kickoff", "Draft plan"]],
+      ["Q2", "2025", ["Beta"]],
+      ["Q1", "2026", ["Launch"]],
+    ]);
+    expect(new Set(timeline.periods.map((period) => period.color)).size).toBe(3);
+    expect(spec!.nodes).toHaveLength(0);
+    expect(spec!.edges).toHaveLength(0);
+  });
+
+  it("parses ungrouped timelines and assigns the Other section when sections mix", () => {
+    const spec = parseDiagram(
+      "mermaid",
+      ["timeline", "  2002 : LinkedIn", "  2004 : Facebook : Google", "  section Later", "  2020 : Remote work"].join(
+        "\n",
+      ),
+    );
+    expect(spec).not.toBeNull();
+    const timeline = spec!.timeline!;
+    expect(timeline.sections).toEqual(["Later", "Other"]);
+    expect(timeline.periods.map((period) => [period.label, period.section, period.events.length])).toEqual([
+      ["2002", "Other", 1],
+      ["2004", "Other", 2],
+      ["2020", "Later", 1],
+    ]);
+  });
+
+  it("rejects invalid timeline input and caps periods, sections, and events per period", () => {
+    expect(parseDiagram("mermaid", "timeline")).toBeNull();
+    expect(parseDiagram("mermaid", ["timeline", "  no colon here"].join("\n"))).toBeNull();
+    expect(parseDiagram("mermaid", ["timeline", "  2002 :"].join("\n"))).toBeNull();
+    expect(parseDiagram("mermaid", ["timeline", "   : LinkedIn"].join("\n"))).toBeNull();
+    const tooManyEvents = `  2002 : ${Array.from(
+      { length: DIAGRAM_LIMITS.timelineEventsPerPeriod + 1 },
+      (_, index) => `E${index}`,
+    ).join(" : ")}`;
+    expect(parseDiagram("mermaid", ["timeline", tooManyEvents].join("\n"))).toBeNull();
+    const manyPeriods = Array.from({ length: DIAGRAM_LIMITS.timelinePeriods + 1 }, (_, index) => `  P${index} : E`);
+    expect(parseDiagram("mermaid", ["timeline", ...manyPeriods].join("\n"))).toBeNull();
+    const allowed = manyPeriods.slice(0, DIAGRAM_LIMITS.timelinePeriods);
+    expect(parseDiagram("mermaid", ["timeline", ...allowed].join("\n"))?.timeline?.periods).toHaveLength(
+      DIAGRAM_LIMITS.timelinePeriods,
+    );
+    const sections = Array.from({ length: DIAGRAM_LIMITS.timelineSections + 1 }, (_, index) => `  section S${index}`);
+    expect(parseDiagram("mermaid", ["timeline", ...sections, "  P1 : E"].join("\n"))).toBeNull();
+  });
+
+  it("strips hostile markup from timeline labels", () => {
+    const spec = parseDiagram(
+      "mermaid",
+      [
+        "timeline",
+        '  title "<script>window.__pwned=1</script>History"',
+        "  section <img src=x onerror=alert(1)>Era",
+        "  <b>Q1</b> : <i>Event</i>",
+      ].join("\n"),
+    );
+    expect(spec).not.toBeNull();
+    expect(spec!.timeline!.title).toBe("History");
+    expect(spec!.timeline!.sections[0]).toBe("Era");
+    expect(spec!.timeline!.periods[0].label).toBe("Q1");
+    expect(spec!.timeline!.periods[0].events[0]).toBe("Event");
+    expect(spec!.timeline!.periods[0].label).not.toContain("<");
+  });
+
   it("strips tags and caps long labels", () => {
     const long = "x".repeat(400);
     const spec = parseDiagram("mermaid", `flowchart TD\n  A["<script>alert(1)</script>${long}"]`);

@@ -3,6 +3,7 @@ import {
   DIAGRAM_LIMITS,
   DIAGRAM_PALETTE,
   GANTT_METRICS,
+  TIMELINE_METRICS,
   parseDiagram,
   type DiagramEdge,
   type DiagramGantt,
@@ -12,6 +13,8 @@ import {
   type DiagramPie,
   type DiagramPieSlice,
   type DiagramSpec,
+  type DiagramTimeline,
+  type DiagramTimelinePeriod,
   type DiagramXYChart,
   type DiagramXYSeries,
 } from "../lib/diagrams";
@@ -695,6 +698,143 @@ function DiagramGanttView({ chart, width, height }: { chart: DiagramGantt; width
   );
 }
 
+function shortTimelineLabel(value: string, max: number): string {
+  return value.length > max ? `${value.slice(0, max - 1)}…` : value;
+}
+
+function DiagramTimelineView({
+  timeline,
+  width,
+  height,
+}: {
+  timeline: DiagramTimeline;
+  width: number;
+  height: number;
+}) {
+  const { top, bottom, axisX, labelGap, eventIndent, eventLineHeight, periodGap, sectionHeight } = TIMELINE_METRICS;
+  const groups = (timeline.sections.length > 0 ? timeline.sections : [""])
+    .map((section) => ({
+      name: section,
+      periods: timeline.periods.filter((period) => period.section === section),
+    }))
+    .filter((group) => group.periods.length > 0);
+  const showHeaders = groups.some((group) => group.name.length > 0);
+  const totalEvents = timeline.periods.reduce((sum, period) => sum + period.events.length, 0);
+
+  type TimelineRow =
+    | { kind: "section"; name: string; y: number }
+    | { kind: "period"; period: DiagramTimelinePeriod; index: number; y: number };
+
+  const rows: TimelineRow[] = [];
+  let cursor = top;
+  let periodIndex = 0;
+  for (const group of groups) {
+    if (showHeaders) {
+      rows.push({ kind: "section", name: group.name, y: cursor });
+      cursor += sectionHeight;
+    }
+    for (const period of group.periods) {
+      rows.push({ kind: "period", period, index: periodIndex, y: cursor });
+      periodIndex += 1;
+      cursor += Math.max(1, period.events.length) * eventLineHeight + periodGap;
+    }
+  }
+
+  return (
+    <g
+      className="rich-diagram-timeline"
+      data-timeline-periods={timeline.periods.length}
+      data-timeline-events={totalEvents}
+      data-timeline-sections={timeline.sections.length}
+    >
+      {timeline.title ? (
+        <text className="rich-diagram-timeline-title" x={width / 2} y={18} textAnchor="middle" aria-hidden="true">
+          {shortTimelineLabel(timeline.title, 64)}
+        </text>
+      ) : null}
+      <line
+        className="rich-diagram-timeline-axis"
+        x1={axisX}
+        y1={top - 8}
+        x2={axisX}
+        y2={height - bottom + 4}
+      />
+      <g className="rich-diagram-timeline-rows">
+        {rows.map((row) => {
+          if (row.kind === "section") {
+            return (
+              <text
+                key={`timeline-section-${row.name}`}
+                className="rich-diagram-timeline-section"
+                x={12}
+                y={row.y + sectionHeight / 2}
+                dominantBaseline="central"
+                aria-hidden="true"
+              >
+                {shortTimelineLabel(row.name, 48)}
+              </text>
+            );
+          }
+          const { period, index } = row;
+          const centerY = row.y + eventLineHeight / 2;
+          return (
+            <g
+              key={`timeline-period-${index}`}
+              className="rich-diagram-timeline-row"
+              data-period-index={index}
+              data-period-label={period.label}
+            >
+              <circle className="rich-diagram-timeline-marker" cx={axisX} cy={centerY} r={5} fill={period.color}>
+                <title>{`${period.label}: ${period.events.join(", ")}`}</title>
+              </circle>
+              <text
+                className="rich-diagram-timeline-label"
+                x={axisX - labelGap}
+                y={centerY}
+                textAnchor="end"
+                dominantBaseline="central"
+                fill={period.color}
+              >
+                {shortTimelineLabel(period.label, 14)}
+              </text>
+              <line
+                className="rich-diagram-timeline-connector"
+                x1={axisX + 6}
+                y1={centerY}
+                x2={axisX + eventIndent - 4}
+                y2={centerY}
+                stroke={period.color}
+              />
+              {period.events.map((event, eventIndex) => {
+                const eventY = centerY + eventIndex * eventLineHeight;
+                return (
+                  <g key={`timeline-event-${index}-${eventIndex}`} className="rich-diagram-timeline-event-row">
+                    <circle
+                      className="rich-diagram-timeline-dot"
+                      cx={axisX + eventIndent + 3}
+                      cy={eventY}
+                      r={2.4}
+                      fill={period.color}
+                    />
+                    <text
+                      className="rich-diagram-timeline-event"
+                      x={axisX + eventIndent + 12}
+                      y={eventY}
+                      dominantBaseline="central"
+                    >
+                      {shortTimelineLabel(event, 84)}
+                    </text>
+                  </g>
+                );
+              })}
+            </g>
+          );
+        })}
+      </g>
+    </g>
+  );
+}
+
 function DiagramCanvas({ spec }: { spec: DiagramSpec }) {
   const idBase = useId().replace(/[^A-Za-z0-9_-]/g, "");
   const titleId = `diagram-title-${idBase}`;
@@ -709,20 +849,25 @@ function DiagramCanvas({ spec }: { spec: DiagramSpec }) {
   const xyPointCount = spec.xyChart
     ? spec.xyChart.series.reduce((sum, series) => sum + series.values.length, 0)
     : 0;
+  const timelinePeriodCount = spec.timeline ? spec.timeline.periods.length : 0;
   const title = spec.pie
     ? `${spec.title}: ${spec.pie.slices.length} ${spec.pie.slices.length === 1 ? "slice" : "slices"}`
     : spec.xyChart
       ? `${spec.title}: ${xyPointCount} ${xyPointCount === 1 ? "point" : "points"}`
       : spec.gantt
         ? `${spec.title}: ${spec.gantt.tasks.length} ${spec.gantt.tasks.length === 1 ? "task" : "tasks"}`
-        : `${spec.title}: ${spec.nodes.length} nodes, ${spec.edges.length} edges`;
+        : spec.timeline
+          ? `${spec.title}: ${timelinePeriodCount} ${timelinePeriodCount === 1 ? "period" : "periods"}`
+          : `${spec.title}: ${spec.nodes.length} nodes, ${spec.edges.length} edges`;
   const description = spec.pie
     ? `Pie chart rendered locally from a bounded ${spec.kind} source with no remote resources.`
     : spec.xyChart
       ? `Chart rendered locally from a bounded ${spec.kind} source with no remote resources.`
       : spec.gantt
         ? `Gantt chart rendered locally from a bounded ${spec.kind} source with no remote resources.`
-        : `Diagram rendered locally from a bounded ${spec.kind} source with no remote resources.`;
+        : spec.timeline
+          ? `Timeline rendered locally from a bounded ${spec.kind} source with no remote resources.`
+          : `Diagram rendered locally from a bounded ${spec.kind} source with no remote resources.`;
 
   return (
     <svg
@@ -787,6 +932,8 @@ function DiagramCanvas({ spec }: { spec: DiagramSpec }) {
         <DiagramXYChartView chart={spec.xyChart} width={spec.width} height={spec.height} />
       ) : spec.gantt ? (
         <DiagramGanttView chart={spec.gantt} width={spec.width} height={spec.height} />
+      ) : spec.timeline ? (
+        <DiagramTimelineView timeline={spec.timeline} width={spec.width} height={spec.height} />
       ) : (
         <>
           <g className="rich-diagram-edges">
@@ -870,6 +1017,11 @@ export function DiagramBlock({ kind, source }: { kind: DiagramKind; source: stri
       data-diagram-xy-series={spec.xyChart ? spec.xyChart.series.length : 0}
       data-diagram-gantt-tasks={spec.gantt ? spec.gantt.tasks.length : 0}
       data-diagram-gantt-sections={spec.gantt ? spec.gantt.sections.length : 0}
+      data-diagram-timeline-periods={spec.timeline ? spec.timeline.periods.length : 0}
+      data-diagram-timeline-events={
+        spec.timeline ? spec.timeline.periods.reduce((sum, period) => sum + period.events.length, 0) : 0
+      }
+      data-diagram-timeline-sections={spec.timeline ? spec.timeline.sections.length : 0}
     >
       <figcaption className="rich-diagram-head">
         <span className="rich-diagram-kind">{kindLabel}</span>
@@ -882,9 +1034,16 @@ export function DiagramBlock({ kind, source }: { kind: DiagramKind; source: stri
                 ? `${spec.gantt.tasks.length} ${spec.gantt.tasks.length === 1 ? "task" : "tasks"}${
                     spec.gantt.sections.length > 0 ? ` · ${spec.gantt.sections.length} sections` : ""
                   }`
-                : `${spec.nodes.length} ${spec.nodes.length === 1 ? "node" : "nodes"} · ${spec.edges.length} ${
-                    spec.edges.length === 1 ? "edge" : "edges"
-                  }`}
+                : spec.timeline
+                  ? `${spec.timeline.periods.length} ${spec.timeline.periods.length === 1 ? "period" : "periods"} · ${spec.timeline.periods.reduce(
+                      (sum, period) => sum + period.events.length,
+                      0,
+                    )} ${spec.timeline.periods.reduce((sum, period) => sum + period.events.length, 0) === 1 ? "event" : "events"}${
+                      spec.timeline.sections.length > 0 ? ` · ${spec.timeline.sections.length} sections` : ""
+                    }`
+                  : `${spec.nodes.length} ${spec.nodes.length === 1 ? "node" : "nodes"} · ${spec.edges.length} ${
+                      spec.edges.length === 1 ? "edge" : "edges"
+                    }`}
         </span>
       </figcaption>
       <DiagramCanvas spec={spec} />
