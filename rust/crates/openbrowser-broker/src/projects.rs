@@ -17,7 +17,7 @@ use std::fs;
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Read, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
 
 pub const SKIP_DIRS: [&str; 8] = [
@@ -838,6 +838,39 @@ pub fn resolve_allowlisted_editor(editor: &str, search_path: &str) -> Option<Pat
     None
 }
 
+/// Attempts for spawning an allowlisted editor before giving up on a busy binary.
+const EDITOR_SPAWN_ATTEMPTS: u32 = 200;
+/// Delay between attempts while the editor executable is briefly open for writing.
+const EDITOR_SPAWN_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// Launches an allowlisted editor without a shell.
+///
+/// Linux `execve` returns `ExecutableFileBusy` (ETXTBSY) while any process that
+/// forked during an editor update still holds the inherited write handle. That
+/// child closes it on its own `execve`, so retry briefly instead of failing.
+fn spawn_editor(executable: &Path, target_path: &Path) -> Result<Child, std::io::Error> {
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        let mut command = Command::new(executable);
+        command
+            .arg(target_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        match command.spawn() {
+            Ok(child) => return Ok(child),
+            Err(error)
+                if error.kind() == ErrorKind::ExecutableFileBusy
+                    && attempts < EDITOR_SPAWN_ATTEMPTS =>
+            {
+                std::thread::sleep(EDITOR_SPAWN_RETRY_DELAY);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 fn normalize_optional_project_ref(raw: Option<&str>) -> Option<&str> {
     raw.map(str::trim).filter(|value| !value.is_empty())
 }
@@ -1235,12 +1268,7 @@ impl ProjectManager {
         if !target_path.is_dir() {
             return Err("editor_target_missing: selected workspace path is not a directory".into());
         }
-        let mut child = Command::new(&executable)
-            .arg(&target_path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
+        let mut child = spawn_editor(&executable, &target_path)
             .map_err(|err| format!("editor_spawn_failed: {err}"))?;
         let pid = child.id();
         // Reap the launcher so a CLI editor that hands off to a GUI process never leaves a zombie.
@@ -4479,6 +4507,77 @@ mod tests {
             assert_eq!(target, wt_path_text);
         }
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn open_editor_waits_out_a_busy_editor_binary() {
+        use std::io::BufRead;
+        let root = std::env::temp_dir().join(format!("ob-editor-busy-{}", new_id()));
+        let repo = root.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        git_write_cmd(&repo, &["init", "-q", "-b", "main"]).unwrap();
+        fs::write(repo.join("README.md"), "main\n").unwrap();
+        git_write_cmd(&repo, &["add", "README.md"]).unwrap();
+        git_write_cmd(
+            &repo,
+            &[
+                "-c",
+                "user.name=OpenBrowser Test",
+                "-c",
+                "user.email=test@openbrowser.invalid",
+                "commit",
+                "-q",
+                "-m",
+                "seed",
+            ],
+        )
+        .unwrap();
+        let mut manager = ProjectManager::open(repo.clone(), &root.join("data")).unwrap();
+        add_project(&mut manager, &repo);
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let editor = bin.join("code");
+        let marker = root.join("editor-target.txt");
+        let marker_s = marker.to_string_lossy().replace('\'', "'\"'\"'");
+        fs::write(
+            &editor,
+            format!("#!/bin/sh\nprintf '%s' \"$1\" > '{}'\n", marker_s),
+        )
+        .unwrap();
+        platform::make_executable(&editor);
+        // Hold the fresh script open for writing: Linux execve answers ETXTBSY
+        // until every write handle on the file closes.
+        let mut holder = Command::new("sh")
+            .args(["-c", "exec 3>>\"$1\"; echo ready; sleep 0.2", "sh"])
+            .arg(&editor)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        std::io::BufReader::new(holder.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        assert_eq!(ready.trim(), "ready");
+        let opened = manager
+            .open_editor(Some("default"), None, "code", &bin.to_string_lossy())
+            .unwrap();
+        assert_eq!(opened["spawned"], true);
+        let mut target = String::new();
+        for _ in 0..80 {
+            if let Ok(content) = fs::read_to_string(&marker) {
+                if !content.is_empty() {
+                    target = content;
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(target, repo.real_path().unwrap().to_string_lossy());
+        holder.wait().unwrap();
         let _ = fs::remove_dir_all(&root);
     }
 
