@@ -456,3 +456,32 @@ async def test_other_runtime_errors_do_not_get_the_asyncio_hint(mock_namespace):
 
     assert result.success is False
     assert "async context" not in result.output
+
+
+@pytest.mark.asyncio
+async def test_stale_frame_value_error_gets_the_frame_hint(mock_namespace):
+    from openbrowser.code_use.executor import CodeExecutor
+
+    executor = CodeExecutor()
+    executor.set_namespace(dict(mock_namespace))
+
+    message = "Frame with ID 'STALE-FRAME-ID' not found in any target"
+    result = await executor.execute(f'raise ValueError("{message}")')
+
+    assert result.success is False
+    assert 'Hint: the frame ID may be stale.' in result.output
+    assert 'browser.get_all_frames()' in result.output
+    assert 'browser.cdp_client_for_frame(' in result.output
+
+
+@pytest.mark.asyncio
+async def test_unrelated_value_error_does_not_get_the_frame_hint(mock_namespace):
+    from openbrowser.code_use.executor import CodeExecutor
+
+    executor = CodeExecutor()
+    executor.set_namespace(dict(mock_namespace))
+
+    result = await executor.execute("raise ValueError('boom')")
+
+    assert result.success is False
+    assert 'frame ID may be stale' not in result.output
