@@ -7,9 +7,14 @@ function formatValue(value, kind) {
   if (kind === "seconds") return value.toFixed(3);
   if (kind === "mib") return value.toFixed(1);
   if (kind === "count") return Math.round(value).toLocaleString("en-US");
+  if (value === 0) return value.toFixed(2);
   if (value >= 100) return value.toFixed(0);
   if (value >= 10) return value.toFixed(1);
-  return value.toFixed(2);
+  if (value >= 1) return value.toFixed(2);
+  if (value >= 0.1) return value.toFixed(3);
+  if (value >= 0.01) return value.toFixed(4);
+  if (value >= 0.001) return value.toFixed(5);
+  return value.toFixed(6);
 }
 
 function geometricMean(values) {

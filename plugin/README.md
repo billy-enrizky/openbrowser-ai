@@ -195,9 +195,9 @@ Prefer indexed actions whenever an element index exists. Coordinate actions use 
 
 ## 4. Benchmark: Native Local Lanes
 
-Last updated: December 29, 2026.
+Last updated: December 30, 2026.
 
-The benchmark reports OpenBrowser `0.1.268`, the cohort release. This cohort measured the source candidate and its native benchmark binary (`f2e5887b`), so it has no published wheel hash. Raw artifacts preserve the measured version strings, measured source commit `5cbb5269`, and release source commit `5cbb5269`. Lane load peaks were `1.191` to `2.81` against the `4.0` threshold. Every lane ran on one host group: `x86_64`, `Linux-7.0.0-1020-azure-x86_64-with-glibc2.39`, Python `3.12.3`.
+The benchmark reports OpenBrowser `0.1.268`, the cohort release. This cohort measured the source candidate and its native benchmark binary (`f2e5887b`), so it has no published wheel hash. Raw artifacts preserve the measured version strings, measured source commit `5cbb5269`, and release source commit `5cbb5269`. Lane load peaks were `1.191` to `2.81` against the `4.0` threshold. The interactive lanes ran on `x86_64`, `Linux-7.0.0-1020-azure-x86_64-with-glibc2.39`, Python `3.12.3`. The scraping lanes ran on `x86_64`, `Linux-7.0.0-1018-aws-x86_64-with-glibc2.39`, Python `3.12.3`.
 
 Scraping lanes use OpenBrowser `0.1.268` from the same measured source. The latency lane runs the Python `scrape_page` source path at measured source commit `5cbb5269`; its artifact records the source manifest string `0.1.267`. The resource lane runs the native candidate binary (SHA-256 `f2e5887b`). Comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.11`, Playwright CLI `0.1.27`, Playwright MCP `0.0.88`, and ego lite `0.6.5.36`. The render path uses QuickJS `0.15.0`.
 
@@ -211,15 +211,15 @@ The scraping latency and resource lanes run eight arms: OpenBrowser no-render, O
 
 The OpenBrowser resource rows run in the native scrape worker. Static HTTP work stays in that process. Supported JavaScript pages run in the embedded QuickJS `0.15.0` DOM. Pages outside that API surface use the browser fallback to one pinned Playwright headless shell `159.0.8154.112`.
 
-Scraping latency uses N=5 after one warmup, interleaved, with exact oracles. All 175 measured samples passed. Each OpenBrowser mode wins 25 of 25 p50 groups and 25 of 25 p95 groups over five paired scraping comparators. On the paired sample ledger, each OpenBrowser mode wins 25 of 25 pairs against every paired-sample comparator except no-render against Firecrawl Local at 24 of 25.
+Scraping latency uses N=5 after one warmup, interleaved, with exact oracles. All 175 measured samples passed. Each OpenBrowser mode wins 25 of 25 p50 groups and 25 of 25 p95 groups over five paired scraping comparators. On the paired sample ledger, each OpenBrowser mode wins 25 of 25 pairs against every paired-sample comparator.
 
 The `asset_heavy` oracle checks 20 JavaScript-rendered headlines. The render modes load different subresources. The task measures configured render policy. It makes no claim of equal asset transfer.
 
-Scraping resources use N=5 per arm and task after one warmup. The all-arm scoreboard has 300 cells: 289 wins, 0 losses, 11 ties, 0 unknowns, and 0 validation errors. The paired scoreboard has 240 cells: 229 wins, 0 losses, and 11 ties.
+Scraping resources use N=5 per arm and task after one warmup. The all-arm scoreboard has 300 cells: 300 wins, 0 losses, 0 ties, 0 unknowns, and 0 validation errors. The paired scoreboard has 240 cells: 240 wins, 0 losses, and 0 ties.
 
-OpenBrowser service-tree RSS has a `3.973 MiB` lowest task median and a `4.594 MiB` sample maximum. OpenBrowser service-tree CPU is `0` to `10 ms` median. Firecrawl Local service-tree RSS spans a `28.809 MiB` task median to a `3,057.379 MiB` task median. Playwright MCP service-tree RSS spans `1,238.074` to `1,439.461 MiB`; Playwright CLI spans `1,248.902` to `1,431.637 MiB`. Lightpanda publishes `229.074 MiB` RSS on every task. ego lite spans `1,673.234` to `1,942.109 MiB` RSS and `562.673` to `1,114.961 ms` CPU.
+OpenBrowser service-tree RSS has a `3.973 MiB` lowest task median and a `4.590 MiB` sample maximum. OpenBrowser service-tree CPU is `0.382` to `3.277 ms` median and `3.456 ms` sample maximum. Firecrawl Local service-tree RSS spans a `28.992 MiB` task median to a `3,047.605 MiB` task median. Playwright MCP service-tree RSS spans `1,241.035` to `1,343.152 MiB`; Playwright CLI spans `1,241.324` to `1,343.508 MiB`. Lightpanda publishes `121.555` to `122.445 MiB` RSS across tasks. ego lite spans `1,673.234` to `1,942.109 MiB` RSS and `562.673` to `1,114.961 ms` CPU.
 
-CPU is a sampled lower bound. The QuickJS lane extracts text. Image, CSS, font, and media loading stay outside it. The Playwright fallback remains available for pages outside the QuickJS API surface.
+This Linux cohort reads service CPU from schedstat in nanoseconds, so sub-millisecond OpenBrowser values are not rounded to `0.00 ms`. CPU is a sampled lower bound. The QuickJS lane extracts text. Image, CSS, font, and media loading stay outside it. The Playwright fallback remains available for pages outside the QuickJS API surface.
 
 Scraping evidence is in the [scraping benchmark guide](../benchmarks/scraping/README.md). Both cohorts are on the [Benchmark Comparison](https://docs.openbrowser.me/comparison).
 

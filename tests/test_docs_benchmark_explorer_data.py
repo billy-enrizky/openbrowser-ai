@@ -279,7 +279,7 @@ def test_explorer_component_is_wired_into_the_comparison_page():
     assert "Axis tick labels thin to at most six." in page
 
 
-def test_explorer_chart_scale_handles_zero_best_without_overlapping_labels():
+def test_explorer_chart_scale_cpu_precision_and_zero_best_without_overlapping_labels():
     component = (ROOT / "docs" / "snippets" / "BenchmarkExplorer.jsx").read_text(encoding="utf-8")
     assert "barPosition(tick.value, best, worst)" in component
     assert 'scale.kind === "linear"' in component
@@ -292,16 +292,25 @@ def test_explorer_chart_scale_handles_zero_best_without_overlapping_labels():
     data = json.loads(raw[raw.index("{") : raw.rindex(";")])
     lane = next(entry for entry in data["lanes"] if entry["id"] == "scraping")
     metric = next(entry for entry in lane["metrics"] if entry["id"] == "cpu")
-    zero_best_worsts = []
-    zero_best_tasks = []
+    real_cpu_values = [metric["rows"][task["id"]][arm["id"]] for task in lane["tasks"] for arm in lane["arms"]]
+    assert all(isinstance(value, (int, float)) and math.isfinite(value) and value > 0 for value in real_cpu_values)
+    assert min(real_cpu_values) == pytest.approx(0.382)
     for task in lane["tasks"]:
-        row_values = [metric["rows"][task["id"]][arm["id"]] for arm in lane["arms"]]
-        values = [value for value in row_values if isinstance(value, (int, float)) and math.isfinite(value)]
-        if min(values) == 0:
-            zero_best_worsts.append(max(values))
-            zero_best_tasks.append(row_values)
-    assert zero_best_worsts
-    assert len(zero_best_tasks) == 5
+        firecrawl = metric["rows"][task["id"]]["firecrawl-local"]
+        openbrowser_values = [
+            metric["rows"][task["id"]][arm_id]
+            for arm_id in ("openbrowser-full", "openbrowser-lightweight", "openbrowser-no-render")
+        ]
+        assert min(openbrowser_values) < firecrawl
+
+    zero_best_tasks = [
+        [0, 20, 0, 0, 0, 563, 80, 60],
+        [0, 5, 0.1, 0.2, 0, 100, 10, 8],
+        [0, 40, 1, 2, 0, 1000, 200, 150],
+        [0, 10, 0.01, 0.02, 0, 50, 5, 4],
+        [0, 30, 0.5, 1, 0, 750, 120, 90],
+    ]
+    zero_best_worsts = [max(row) for row in zero_best_tasks]
 
     node = shutil.which("node")
     assert node is not None, "node is required to verify the docs explorer chart scale"
@@ -339,8 +348,8 @@ const zero = worsts.map((worst) => {{
     bars: [0, worst / 4, worst / 2, worst].map((value) => barPosition(value, 0, worst)),
   }};
 }});
-const ratioBest = 4.582;
-const ratioWorst = 3057.379;
+const ratioBest = 3.973;
+const ratioWorst = 3047.605;
 const ratioTicks = axisTicks(ratioBest, ratioWorst);
 const tickCases = {json.dumps(tick_cases)};
 const allTicks = tickCases.map((entry) => {{
@@ -379,12 +388,13 @@ process.stdout.write(JSON.stringify({{
   cpuMethod,
   ranked,
   zeroBestMultipliers,
+  formatPrecision: [0, 0.382, 0.0406, 0.00406, 0.000406].map((value) => formatValue(value, "ms")),
   multipliers: [
     multiplier(0, 0, "ms", "ms"),
     multiplier(20, 0, "ms", "ms"),
     multiplier(1114.961, 0, "ms", "ms"),
-    multiplier(4.582, 4.582, "ms", "ms"),
-    multiplier(9.164, 4.582, "ms", "ms"),
+    multiplier(3.973, 3.973, "ms", "ms"),
+    multiplier(7.946, 3.973, "ms", "ms"),
     multiplier(Number.NaN, 0, "ms", "ms"),
   ],
 }}));
@@ -449,20 +459,22 @@ process.stdout.write(JSON.stringify({{
             assert positions[0] == pytest.approx(4), entry
             assert positions[-1] <= 100, entry
 
-    assert result["cpuMethod"] == "arithmetic"
-    assert result["methods"]["lightpanda"] == "geometric"
-    assert result["methods"]["openbrowser-no-render"] == "arithmetic"
+    assert result["formatPrecision"] == ["0.00", "0.382", "0.0406", "0.00406", "0.000406"]
+    assert result["cpuMethod"] == "geometric"
+    assert all(method == "geometric" for method in result["methods"].values())
     assert [arm for arm, _ in result["ranked"]] == [
-        "openbrowser-no-render",
         "openbrowser-full",
         "openbrowser-lightweight",
+        "openbrowser-no-render",
         "lightpanda",
         "firecrawl-local",
         "playwright-mcp",
         "playwright-cli",
         "ego-lite",
     ]
-    assert [value for _, value in result["ranked"]] == pytest.approx([0, 2, 2, 16, 118, 208, 228, 712.635])
+    assert [value for _, value in result["ranked"]] == pytest.approx(
+        [1.521200569, 1.662714915, 1.671255075, 16.108454039, 18.011302584, 116.186069921, 133.958303014, 688.297989347]
+    )
     assert result["multipliers"] == ["0.00 ms", "+20.0 ms", "+1115 ms", "1.0x", "2.0x", "n/a"]
     assert result["zeroBestMultipliers"][0] == [
         "0.00 ms",

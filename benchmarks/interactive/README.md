@@ -48,11 +48,11 @@
 
 Deterministic local benchmark for scripted interactive browser tasks. No LLM, no cloud browser, no AWS, and no external network. Every task is scored by a server-side oracle.
 
-Cohort last updated: December 29, 2026.
+Cohort last updated: December 30, 2026.
 
 Versions compared: OpenBrowser `0.1.268`, agent-browser CLI `0.45.1`, browser-use CLI `1.0.12`, Chrome DevTools MCP `1.17.0`, Playwright CLI `0.1.27`, Playwright MCP `0.0.88`, and ego lite `0.6.5.36`. Every Chromium harness arm measured in this cohort uses Chrome for Testing `159.0.8154.112`. Sections 2.5 through 2.21 are retained historical sweeps and retained checks on older builds. Sections 2.1 through 2.4 carry the current 0.1.268 public tables and methodology.
 
-The benchmark runs the measured 0.1.268 source candidate and its native benchmark binary (`f2e5887b`); this cohort has no published wheel hash. Raw artifacts preserve the measured version strings, measured source commit `5cbb5269`, and release source commit `5cbb5269`. Lane load peaks were `1.796` (cold), `2.81` (cold resources), `1.191` (warm), `1.19` (warm resources), `2.121` (scrape latency), and `2.657` (scrape resources) against the `4.0` threshold. Every lane ran on one host group: `x86_64`, `Linux-7.0.0-1020-azure-x86_64-with-glibc2.39`, Python `3.12.3`.
+The benchmark runs the measured 0.1.268 source candidate and its native benchmark binary (`f2e5887b`); this cohort has no published wheel hash. Raw artifacts preserve the measured version strings, measured source commit `5cbb5269`, and release source commit `5cbb5269`. Lane load peaks were `1.796` (cold), `2.81` (cold resources), `1.191` (warm), `1.19` (warm resources), `1.352` (scrape latency), and `1.352` (scrape resources) against the `4.0` threshold. Interactive lanes ran on `x86_64`, `Linux-7.0.0-1020-azure-x86_64-with-glibc2.39`, Python `3.12.3`. Scraping lanes ran on `x86_64`, `Linux-7.0.0-1018-aws-x86_64-with-glibc2.39`, Python `3.12.3`.
 
 The current cohort runs eight interfaces: agent-browser CLI, browser-use CLI, Chrome DevTools MCP, OpenBrowser CLI, OpenBrowser MCP, Playwright CLI, Playwright MCP, and ego lite `0.6.5.36`. The Chromium harness arms use one pinned browser, Chrome for Testing `159.0.8154.112`.
 
@@ -66,11 +66,11 @@ The current cohort runs eight interfaces: agent-browser CLI, browser-use CLI, Ch
 - Each sample uses an isolated HOME. The host Playwright cache is exposed to every arm. Lean MCP transport is the default.
 - No AWS or cloud browser is used.
 
-Each cohort records its own host load in the section that reports it. The current 0.1.268 cohort recorded cold-lane load `1.144`, `1.791`, and `1.149` before the lane and `1.796`, `1.715`, and `1.456` after, and reached a cold-resource peak of `2.81` against the `4.0` threshold. The cohort ran on `x86_64`, `Linux-7.0.0-1020-azure-x86_64-with-glibc2.39`, Python `3.12.3`.
+Each cohort records its own host load in the section that reports it. The current 0.1.268 cohort recorded cold-lane load `1.144`, `1.791`, and `1.149` before the lane and `1.796`, `1.715`, and `1.456` after, and reached a cold-resource peak of `2.81` against the `4.0` threshold. Interactive lanes ran on `x86_64`, `Linux-7.0.0-1020-azure-x86_64-with-glibc2.39`, Python `3.12.3`. Scraping lanes ran on `x86_64`, `Linux-7.0.0-1018-aws-x86_64-with-glibc2.39`, Python `3.12.3`.
 
 The linked cold and warm latency summary files report every collected sample. The latency tables and latency explorer views use the scored samples. The resource tables score every collected sample. The raw JSONL keeps every sample.
 
-Cohort last updated: December 29, 2026.
+Cohort last updated: December 30, 2026.
 
 ## 2. Current results, rotated, five scored cold and warm samples
 
