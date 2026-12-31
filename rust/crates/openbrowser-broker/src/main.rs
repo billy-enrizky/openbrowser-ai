@@ -1,7 +1,6 @@
 mod accounts;
 mod auth;
 mod automations;
-mod connectors;
 mod harnesses;
 mod history;
 mod imports;

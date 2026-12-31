@@ -6,7 +6,7 @@ use futures_util::StreamExt;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use support::*;
 use tempfile::TempDir;
@@ -72,6 +72,25 @@ async fn approved_command(ws: &mut Ws, broker: &SpawnedBroker) -> Value {
     json!({"request_id": request["request_id"]})
 }
 
+/// Adds a new Git repository with one version as a project and returns its id.
+async fn add_repository(ws: &mut Ws, repo: &Path) -> Value {
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec!["config", "user.name", "Test"],
+        vec!["config", "user.email", "test@openbrowser.invalid"],
+        vec!["commit", "-q", "--allow-empty", "-m", "seed"],
+    ] {
+        let git = std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .status();
+        assert!(git.unwrap().success());
+    }
+    let source = json!({"source_kind": "local_folder", "target": repo, "confirmed": true});
+    let project = ok(ws, "project.add_source.commit", source).await;
+    project["project"]["id"].clone()
+}
+
 fn names(events: &Value) -> Vec<&str> {
     let events = events["events"].as_array().unwrap();
     events
@@ -114,17 +133,22 @@ async fn nothing_happens_when_it_cannot_be_recorded() {
     let broker = start_broker(home.path()).await;
     let mut ws = pair(&broker).await;
     let start = approved_command(&mut ws, &broker).await;
-    let webhook = json!({
-        "connector_id": "webhooks", "webhook_url": "http://127.0.0.1:9/hook", "secret": "hook-secret-value",
-    });
-    ok(&mut ws, "connector.configure", webhook.clone()).await;
+    let repo = TempDir::new().unwrap();
+    let project = add_repository(&mut ws, repo.path()).await;
+    let create = json!({"project_id": project, "name": "kept"});
+    let made = ok(&mut ws, "worktree.create", create).await["worktree"].clone();
+    let folder = PathBuf::from(made["path"].as_str().unwrap());
+    let cleanup = json!({"project_id": project, "path": folder, "operation_id": "op-1"});
     let before = [
         ok(&mut ws, "approval.list", json!({})).await,
-        ok(&mut ws, "connector.list", json!({})).await,
+        ok(&mut ws, "settings.get", json!({})).await["preferences"].clone(),
+        ok(&mut ws, "outbox.list", json!({})).await,
         ok(&mut ws, "thread.list", json!({})).await,
         ok(&mut ws, "automation.list", json!({})).await,
         ok(&mut ws, "terminal.list", json!({})).await,
     ];
+
+    let auto_show = !before[1]["auto_show_preview"].as_bool().unwrap();
 
     let journal = BrokenJournal::new(&broker);
     let selection = json!({
@@ -135,9 +159,8 @@ async fn nothing_happens_when_it_cannot_be_recorded() {
         ("selection.set", selection.clone()),
         ("terminal.request", command),
         ("terminal.start", start.clone()),
-        ("connector.clear", json!({"connector_id": "webhooks"})),
-        ("connector.configure", webhook),
-        ("connector.test_webhook", json!({"operation_id": "op-1"})),
+        ("settings.patch", json!({"auto_show_preview": auto_show})),
+        ("worktree.cleanup", cleanup.clone()),
         ("thread.create", json!({"title": "phantom"})),
         (
             "automation.create",
@@ -157,14 +180,18 @@ async fn nothing_happens_when_it_cannot_be_recorded() {
     assert_eq!(action["type"], "browser.tabs.list.error", "{action}");
     let after = [
         ok(&mut ws, "approval.list", json!({})).await,
-        ok(&mut ws, "connector.list", json!({})).await,
+        ok(&mut ws, "settings.get", json!({})).await["preferences"].clone(),
+        ok(&mut ws, "outbox.list", json!({})).await,
         ok(&mut ws, "thread.list", json!({})).await,
         ok(&mut ws, "automation.list", json!({})).await,
         ok(&mut ws, "terminal.list", json!({})).await,
     ];
     assert_eq!(before, after, "nothing changed and reading still works");
+    assert!(folder.is_dir());
 
     journal.repair();
+    let cleaned = ok(&mut ws, "worktree.cleanup", cleanup).await;
+    assert_eq!(cleaned["removed"], true, "the same request works later");
     ok(&mut ws, "selection.set", selection).await;
     let started = ok(&mut ws, "terminal.start", start).await;
     let stop = json!({"terminal_id": started["terminal_id"]});
@@ -347,23 +374,9 @@ async fn starting_a_command_twice_starts_it_once() {
 async fn a_worktree_is_cleaned_once_and_never_while_a_program_runs_in_it() {
     let home = TempDir::new().unwrap();
     let repo = TempDir::new().unwrap();
-    for args in [
-        vec!["init", "-q", "-b", "main"],
-        vec!["config", "user.name", "Test"],
-        vec!["config", "user.email", "test@openbrowser.invalid"],
-        vec!["commit", "-q", "--allow-empty", "-m", "seed"],
-    ] {
-        let git = std::process::Command::new("git")
-            .args(args)
-            .current_dir(repo.path())
-            .status();
-        assert!(git.unwrap().success());
-    }
     let broker = start_broker(home.path()).await;
     let mut ws = pair(&broker).await;
-    let source = json!({"source_kind": "local_folder", "target": repo.path(), "confirmed": true});
-    let project = ok(&mut ws, "project.add_source.commit", source).await;
-    let id = project["project"]["id"].clone();
+    let id = add_repository(&mut ws, repo.path()).await;
     let create = json!({"project_id": id, "name": "busy"});
     let made = ok(&mut ws, "worktree.create", create).await["worktree"].clone();
     let folder = PathBuf::from(made["path"].as_str().unwrap());

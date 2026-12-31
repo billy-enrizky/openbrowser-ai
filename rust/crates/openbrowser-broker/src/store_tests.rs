@@ -299,7 +299,7 @@ fn an_effect_that_was_running_when_the_broker_stopped_failed() {
     let journal = Journal::new();
     let mut events = journal.open().unwrap();
     let mut outbox = OutboxStore::rebuild(&events);
-    let start = outbox.next_start("connector.test", "test:1", json!({}));
+    let start = outbox.next_start("worktree.cleanup", "test:1", json!({}));
     let started = events
         .append("effect.started", start.unwrap().unwrap())
         .unwrap();
@@ -315,7 +315,7 @@ fn an_effect_that_was_running_when_the_broker_stopped_failed() {
     assert_eq!(saved.entries, outbox.entries);
     // A failed effect may be tried again.
     let retry = outbox
-        .next_start("connector.test", "test:1", json!({}))
+        .next_start("worktree.cleanup", "test:1", json!({}))
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -430,7 +430,7 @@ fn broker_lock_prevents_second_instance() {
 #[test]
 fn a_state_file_that_is_no_text_is_set_aside() {
     let dir = TempDir::new().unwrap();
-    let path = dir.path().join("connectors.json");
+    let path = dir.path().join("automations.json");
     let bytes = [0xff_u8, 0xfe];
     fs::write(&path, bytes).unwrap();
     let (version, data) = read_versioned(&path).unwrap();
@@ -438,7 +438,7 @@ fn a_state_file_that_is_no_text_is_set_aside() {
     assert!(data.is_none());
     assert!(!path.exists());
     assert_eq!(
-        fs::read(dir.path().join("connectors.json.damaged")).unwrap(),
+        fs::read(dir.path().join("automations.json.damaged")).unwrap(),
         bytes
     );
 }
