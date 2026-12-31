@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 import { Menu } from "@base-ui/react/menu";
 import { toast } from "sonner";
 import { ArrowLeft, ArrowRight, ArrowUp, Check, ChevronLeft, ChevronRight, CircleAlert, Copy, Ellipsis, FilePlus2, FileText, Focus, Folder, GitBranch, GitCompareArrows, Globe, Link2, ListTree, LoaderCircle, type LucideIcon, MessageSquareText, Navigation, PanelTop, Pencil, Pin, PinOff, Plus, RefreshCw, RotateCw, Search, Sparkles, SquareTerminal, Trash2, Users, Volume2, VolumeX, Wrench, X } from "lucide-react";
@@ -26,6 +26,7 @@ import {
   renameAuditedTab,
 } from "../lib/tab-actions";
 import { listDecoratedTabs } from "../lib/tab-aliases";
+import { subscribeMarks, tabsInUse } from "../lib/agent-tab-marks";
 import { tabMentionLabel } from "../lib/tab-mentions";
 import { resolveBrowserAddress } from "../lib/browser-address";
 import { BrokerError, GIT_NETWORK_TIMEOUT_MS, GITHUB_CLI_TIMEOUT_MS, userErrorMessage, utf8ByteLength, type BrokerClient } from "../lib/protocol";
@@ -217,6 +218,7 @@ export function RightInspector({
 function BrowserPanel({ broker }: { broker: BrokerClient }) {
   const store = useWorkspaceStore();
   const browserAccess = store.preferences.agent_browser_access !== false;
+  const inUse = useSyncExternalStore(subscribeMarks, tabsInUse, tabsInUse);
   const autoShowPreview = store.preferences.auto_show_preview !== false;
   const [screenshot, setScreenshot] = useState<string | null>(null);
   const [previewVisible, setPreviewVisible] = useState(true);
@@ -700,6 +702,7 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
                         </p>
                         {workspaceTab ? <span className="browser-tab-badge browser-tab-badge-workspace">Workspace</span> : null}
                         {tab.active ? <span className="browser-tab-badge browser-tab-badge-focus">Active</span> : null}
+                        {inUse.has(tab.tab_id) ? <span className="browser-tab-badge browser-tab-badge-use" data-testid={`tab-in-use-${tab.tab_id}`}>Agent is using this tab</span> : null}
                         {tab.in_scope ? <span className="browser-tab-badge browser-tab-badge-scope">In scope</span> : null}
                         {tab.pinned ? <span className="browser-tab-badge">Pinned</span> : null}
                         {tab.muted ? <span className="browser-tab-badge">Muted</span> : null}

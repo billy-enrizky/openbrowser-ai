@@ -12,6 +12,7 @@ import { OpenSessions } from "./OpenSessions";
 import { SkillsRow } from "./SkillsRow";
 import { ShortcutsPane } from "./ShortcutsPane";
 import { AgentsPane } from "./AgentsPane";
+import { BlockedSitesPane } from "./BlockedSitesPane";
 import { SearchEngineRow } from "./SearchEngineRow";
 import { UsagePane } from "./UsagePane";
 import type { UseSetupResult } from "../setup/useSetup";
@@ -472,6 +473,7 @@ export function SettingsModal({
                 {toggle("Agents can use my tabs", prefs.agent_browser_access !== false, (next) => void patchPreference({ agent_browser_access: next }), "browser-access-toggle")}
                 {toggle("Show pictures that agents take of a tab", prefs.auto_show_preview !== false, (next) => void patchPreference({ auto_show_preview: next }), "browser-preview-toggle")}
                 <SearchEngineRow saved={prefs.search_engine} onChange={(next) => void patchPreference({ search_engine: next })} />
+                <BlockedSitesPane saved={prefs.blocked_sites} onChange={(next) => void patchPreference({ blocked_sites: next })} />
               </div>
             ) : null}
 
