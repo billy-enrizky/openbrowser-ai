@@ -104,7 +104,7 @@ describe("commands that wait for the person", () => {
 describe("the log in Settings", () => {
   it("shows the newest line first", async () => {
     await show(<ActivityLog broker={broker(() => ({ events: [{ seq: 1, event: "thread.created" }, { seq: 2, event: "approval.requested" }] }))} />);
-    expect([...container.querySelectorAll("[data-testid=logs-list] p")].map((line) => line.textContent)).toEqual(["Approval requested", expect.stringMatching(/thread/i)]);
+    expect([...container.querySelectorAll("[data-testid=logs-list] p")].map((line) => line.textContent)).toEqual(["An agent asked for permission", "Thread created"]);
   });
 
   it("says when there is nothing, and keeps the lines when a refresh fails", async () => {
