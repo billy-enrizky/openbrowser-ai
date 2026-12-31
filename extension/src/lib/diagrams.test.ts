@@ -207,6 +207,68 @@ describe("mermaid parsing", () => {
     expect(detail.join(" ")).not.toContain("<script");
   });
 
+  it("parses ER diagrams with entities, attribute rows, aliases, and cardinality-labelled relations", () => {
+    const source = [
+      "erDiagram",
+      "  CUSTOMER ||--o{ ORDER : places",
+      "  ORDER ||--|{ LINE_ITEM : contains",
+      "  CUSTOMER }|..o| ADDRESS : has",
+      "  p[Person] {",
+      "    string name PK",
+      "    int age",
+      "  }",
+      '  note for CUSTOMER "ignored note"',
+    ].join("\n");
+    const spec = parseDiagram("mermaid", source);
+    expect(spec).not.toBeNull();
+    expect(spec!.title).toBe("Mermaid ER diagram");
+    const ids = spec!.nodes.map((node) => node.id);
+    expect(ids).toEqual(expect.arrayContaining(["CUSTOMER", "ORDER", "LINE_ITEM", "ADDRESS", "p"]));
+    expect(ids).not.toContain("note");
+    const person = spec!.nodes.find((node) => node.id === "p")!;
+    expect(person.label).toBe("Person");
+    expect(person.detail).toEqual(["string name PK", "int age"]);
+    expect(person.h).toBe(32 + 2 * 14 + 8);
+
+    const places = spec!.edges.find((edge) => edge.label.startsWith("places"))!;
+    expect(places.label).toBe("places (1 to 0..n)");
+    expect(places.dashed).toBe(false);
+    expect(places.marker).toBe("none");
+    expect(spec!.edges.find((edge) => edge.label.startsWith("contains"))?.label).toBe("contains (1 to 1..n)");
+    const has = spec!.edges.find((edge) => edge.label.startsWith("has"))!;
+    expect(has.label).toBe("has (1..n to 0..1)");
+    expect(has.dashed).toBe(true);
+    expect(spec!.edges).toHaveLength(3);
+    for (const node of spec!.nodes) {
+      expect(node.x).toBeGreaterThanOrEqual(0);
+      expect(node.y).toBeGreaterThanOrEqual(0);
+      expect(node.x + node.w).toBeLessThanOrEqual(spec!.width);
+      expect(node.y + node.h).toBeLessThanOrEqual(spec!.height);
+    }
+  });
+
+  it("caps ER attribute rows and the entity node count", () => {
+    const attributes = Array.from({ length: 30 }, (_, i) => `    string col${i}`);
+    const many = Array.from({ length: 80 }, (_, i) => `  E${i}`);
+    const source = ["erDiagram", "  Big {", ...attributes, "  }", ...many].join("\n");
+    const spec = parseDiagram("mermaid", source);
+    expect(spec).not.toBeNull();
+    expect(spec!.nodes.find((node) => node.id === "Big")?.detail).toHaveLength(12);
+    expect(spec!.nodes.length).toBeLessThanOrEqual(DIAGRAM_LIMITS.nodes);
+  });
+
+  it("rejects an empty ER diagram and strips hostile attribute markup", () => {
+    expect(parseDiagram("mermaid", "erDiagram")).toBeNull();
+    const spec = parseDiagram(
+      "mermaid",
+      ["erDiagram", "  A {", "    string <script>window.__pwned=1</script>name", "  }"].join("\n"),
+    );
+    expect(spec).not.toBeNull();
+    const detail = spec!.nodes[0].detail ?? [];
+    expect(detail.join(" ")).toContain("name");
+    expect(detail.join(" ")).not.toContain("<script");
+  });
+
   it("strips tags and caps long labels", () => {
     const long = "x".repeat(400);
     const spec = parseDiagram("mermaid", `flowchart TD\n  A["<script>alert(1)</script>${long}"]`);
