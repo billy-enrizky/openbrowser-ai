@@ -670,6 +670,39 @@ describe("RichText rendering", () => {
     expect(svg?.querySelectorAll(".rich-diagram-gitgraph-ring")).toHaveLength(1);
   });
 
+  it("renders a mermaid mindmap with nested nodes and edges as a local SVG", async () => {
+    await render(
+      [
+        "```mermaid",
+        "mindmap",
+        "  root((Agent workspace))",
+        "    Research",
+        "      Sources",
+        "      Notes",
+        "    Build",
+        "      ext[Extension]",
+        "        mm{{Mindmap}}",
+        "    sh(Ship)",
+        "```",
+      ].join("\n"),
+    );
+    const figure = container.querySelector<HTMLElement>("[data-testid=rich-diagram]");
+    expect(figure).not.toBeNull();
+    expect(figure?.getAttribute("data-diagram-kind")).toBe("mermaid");
+    expect(figure?.getAttribute("data-diagram-mindmap-nodes")).toBe("8");
+    expect(figure?.getAttribute("data-diagram-mindmap-levels")).toBe("4");
+    expect(figure?.textContent).toContain("8 nodes · 4 levels");
+    const svg = figure?.querySelector("svg[role=img]");
+    expect(svg?.querySelector("title")?.textContent).toContain("Mermaid mindmap");
+    expect(svg?.textContent).toContain("Agent workspace");
+    expect(svg?.textContent).toContain("Extension");
+    expect(svg?.textContent).toContain("Mindmap");
+    expect(svg?.querySelectorAll(".rich-diagram-mindmap-node")).toHaveLength(8);
+    expect(svg?.querySelectorAll(".rich-diagram-mindmap-label")).toHaveLength(8);
+    expect(svg?.querySelectorAll(".rich-diagram-mindmap-edge")).toHaveLength(7);
+    expect(svg?.querySelectorAll(".rich-diagram-mindmap-root")).toHaveLength(1);
+  });
+
   it("renders drawio and excalidraw fences through the same safe diagram path", async () => {
     const drawio = `<mxGraphModel><root><mxCell id="a" value="Start" vertex="1" parent="1"><mxGeometry x="10" y="10" width="120" height="50" as="geometry"/></mxCell></root></mxGraphModel>`;
     await render(["```drawio", drawio, "```"].join("\n"));

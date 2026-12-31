@@ -925,6 +925,85 @@ describe("mermaid parsing", () => {
     expect(JSON.stringify(hostile)).not.toContain("<");
   });
 
+  it("parses mermaid mindmaps with indentation, shapes, and branch colors", () => {
+    const spec = parseDiagram(
+      "mermaid",
+      [
+        "mindmap",
+        "  root((Agent workspace))",
+        "    Research",
+        "      Sources",
+        "      ::icon(fa fa-book)",
+        "      Notes",
+        "    Build",
+        "      ext[Extension]",
+        "        mm{{Mindmap}}",
+        "      br)Broker(",
+        "    sh(Ship)",
+        "  %% a comment",
+      ].join("\n"),
+    );
+    expect(spec).not.toBeNull();
+    expect(spec!.title).toBe("Mermaid mindmap");
+    const mindmap = spec!.mindmap!;
+    expect(mindmap.nodes.map((node) => [node.label, node.depth, node.parent])).toEqual([
+      ["Agent workspace", 0, null],
+      ["Research", 1, 0],
+      ["Sources", 2, 1],
+      ["Notes", 2, 1],
+      ["Build", 1, 0],
+      ["Extension", 2, 4],
+      ["Mindmap", 3, 5],
+      ["Broker", 2, 4],
+      ["Ship", 1, 0],
+    ]);
+    expect(mindmap.levels).toBe(4);
+    expect(mindmap.nodes[0].color).toBe("#4f8fe8");
+    expect(mindmap.nodes[1].color).toBe("#3fa76b");
+    expect(mindmap.nodes[2].color).toBe("#3fa76b");
+    expect(mindmap.nodes[4].color).toBe("#c58a2a");
+    expect(mindmap.nodes[8].color).toBe("#b05fc4");
+    expect(mindmap.nodes[1].x).toBeLessThan(mindmap.nodes[2].x);
+    expect(mindmap.nodes[2].y).toBe(29);
+    expect(mindmap.nodes[1].y).toBe(46);
+    expect(mindmap.nodes[3].y).toBe(63);
+    expect(spec!.nodes).toHaveLength(0);
+    expect(spec!.edges).toHaveLength(0);
+    expect(spec!.width).toBe(716);
+    expect(spec!.height).toBe(214);
+    const hostile = parseDiagram(
+      "mermaid",
+      [
+        "mindmap",
+        "  root(<img src=x onerror=alert(1)>Root)",
+        "    <script>window.__pwned=1</script>Child",
+      ].join("\n"),
+    );
+    expect(hostile?.mindmap?.nodes[0].label).toBe("Root");
+    expect(hostile?.mindmap?.nodes[1].label).toBe("Child");
+    expect(JSON.stringify(hostile)).not.toContain("<");
+  });
+
+  it("rejects invalid mindmap input and caps nodes and depth", () => {
+    expect(parseDiagram("mermaid", "mindmap")).toBeNull();
+    expect(parseDiagram("mermaid", ["mindmap", "  root", "  second root"].join("\n"))).toBeNull();
+    expect(parseDiagram("mermaid", ["mindmap", "  root", "    x[]"].join("\n"))).toBeNull();
+    const many = Array.from({ length: DIAGRAM_LIMITS.mindmapNodes }, (_, index) => `    n${index}`);
+    expect(parseDiagram("mermaid", ["mindmap", "  root", ...many].join("\n"))).toBeNull();
+    expect(
+      parseDiagram("mermaid", ["mindmap", "  root", ...many.slice(0, -1)].join("\n"))?.mindmap?.nodes,
+    ).toHaveLength(DIAGRAM_LIMITS.mindmapNodes);
+    const chain = (depth: number) => {
+      const lines = ["mindmap", "  root"];
+      for (let i = 1; i <= depth; i += 1) lines.push(`${"  ".repeat(i + 1)}level ${i}`);
+      return lines.join("\n");
+    };
+    expect(parseDiagram("mermaid", chain(DIAGRAM_LIMITS.mindmapDepth + 1))).toBeNull();
+    expect(parseDiagram("mermaid", chain(DIAGRAM_LIMITS.mindmapDepth))?.mindmap?.levels).toBe(
+      DIAGRAM_LIMITS.mindmapDepth + 1,
+    );
+  });
+
   it("strips tags and caps long labels", () => {
     const long = "x".repeat(400);
     const spec = parseDiagram("mermaid", `flowchart TD\n  A["<script>alert(1)</script>${long}"]`);
