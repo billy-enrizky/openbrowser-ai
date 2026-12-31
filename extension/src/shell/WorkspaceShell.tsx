@@ -287,7 +287,6 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
   const preferences = store.preferences;
   const keybindings = useMemo(() => resolveKeybindings(preferences.keybindings), [preferences.keybindings]);
   const density = preferences.density === "compact" ? "compact" : "comfortable";
-  const toastLeft = (threadListOpen ? threadListWidth : 0) + 16;
 
   const activeThreadIdRef = useRef<string | null>(activeThreadId);
   activeThreadIdRef.current = activeThreadId;
@@ -1086,8 +1085,8 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
   });
 
   return (
-    <div className="ide-shell" data-wasm-engine={wasmEngine} data-density={density} style={{ "--ob-toast-left": `${toastLeft}px` } as CSSProperties}>
-      <Toaster position="top-left" offset={{ top: 148, left: toastLeft }} mobileOffset={{ top: 132, left: 12, right: 12 }} richColors closeButton />
+    <div className="ide-shell" data-wasm-engine={wasmEngine} data-density={density}>
+      <Toaster position="bottom-left" offset={{ bottom: 40, left: 12 }} mobileOffset={{ bottom: 40, left: 12, right: 12 }} richColors closeButton />
       <CommandPalette
         open={paletteOpen}
         onOpenChange={(open) => (open ? openOverlay("palette") : closeOverlay())}

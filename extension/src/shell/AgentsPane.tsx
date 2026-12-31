@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Button, EmptyState, Skeleton } from "../components/ui";
 import type { SetupAgent } from "../lib/workspace-types";
 import { AccountForm } from "../setup/AccountForm";
@@ -14,7 +14,7 @@ function stateText(agent: SetupAgent): string {
 }
 
 /** Install an agent, sign in to it, or change its account. The same steps as in the first setup. */
-export function AgentsPane({ setup, connected }: { setup: UseSetupResult; connected: boolean }) {
+export function AgentsPane({ setup, connected, children }: { setup: UseSetupResult; connected: boolean; children?: ReactNode }) {
   const [open, setOpen] = useState<{ id: string; what: "add" | "remove" } | null>(null);
   const [removing, setRemoving] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -94,6 +94,7 @@ export function AgentsPane({ setup, connected }: { setup: UseSetupResult; connec
           </div>
         );
       })}
+      {children}
       {setup.error ? <p className="settings-error" role="alert">{setup.error}</p> : null}
       <div className="row-actions">
         <Button size="sm" variant="secondary" loading={checking} data-testid="agents-check" onClick={check}>Check again</Button>

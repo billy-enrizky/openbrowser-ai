@@ -82,6 +82,7 @@ export function SettingsModal({
   const [loading, setLoading] = useState(false);
   const [settingsData, setSettingsData] = useState<Record<string, any> | null>(null);
   const [savingCount, setSavingCount] = useState(0);
+  const [saved, setSaved] = useState(false);
   const activeThemePreference: ThemePreference = themePreference ?? theme;
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -218,6 +219,12 @@ export function SettingsModal({
     });
   }, [open, broker]);
 
+  useEffect(() => {
+    if (!saved) return;
+    const timer = window.setTimeout(() => setSaved(false), 2000);
+    return () => window.clearTimeout(timer);
+  }, [saved]);
+
   const filteredSections = useMemo(() => {
     const q = query.trim().toLowerCase();
     return SECTIONS.filter((item) => `${item.label} ${item.words}`.toLowerCase().includes(q));
@@ -247,7 +254,7 @@ export function SettingsModal({
           confirmedPreferencesRef.current = mergePreferences(confirmedPreferencesRef.current, serverPrefs);
           commitPreferences(withPendingPatches(mergePreferences(preferencesRef.current, serverPrefs)));
         }
-        toast.success("Settings saved");
+        setSaved(true);
       } catch (err) {
         let reverted = { ...preferencesRef.current };
         for (const key of keys) {
@@ -375,7 +382,7 @@ export function SettingsModal({
           <header>
             <h2>{SECTIONS.find((item) => item.id === section)?.label}</h2>
             {loading ? <LoadingState>Loading settings</LoadingState> : null}
-            {savingCount > 0 ? <LoadingState data-testid="settings-saving">Saving</LoadingState> : null}
+            {savingCount > 0 ? <LoadingState data-testid="settings-saving">Saving</LoadingState> : saved ? <span className="settings-saved" role="status" data-testid="settings-saved">Saved</span> : null}
             <Button variant="ghost" size="icon" aria-label="Close settings" data-testid="settings-modal-close" onClick={onClose}>
               <X size={16} aria-hidden="true" />
             </Button>
@@ -428,8 +435,9 @@ export function SettingsModal({
 
             {section === "agents" ? (
               <>
-                <AgentsPane setup={setup} connected={broker.status === "connected"} />
-                <SkillsRow broker={broker} />
+                <AgentsPane setup={setup} connected={broker.status === "connected"}>
+                  <SkillsRow broker={broker} />
+                </AgentsPane>
               </>
             ) : null}
 

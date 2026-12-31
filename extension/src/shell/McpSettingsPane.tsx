@@ -20,6 +20,9 @@ import {
 } from "../lib/mcp";
 import { userErrorMessage, type BrokerClient } from "../lib/protocol";
 
+/** The file each agent reads. Other files show only when they already hold servers. */
+const MAIN_FILES = [".codex/config.toml", ".claude.json", ".cursor/mcp.json", ".config/opencode/opencode.json"];
+
 const MESSAGES: Record<string, string> = {
   conflict: "The file changed in the meantime. Nothing was saved. Try again.",
   write_without_diff: "The file changed in the meantime. Nothing was saved. Try again.",
@@ -50,7 +53,8 @@ export function McpSettingsPane({ broker }: { broker: BrokerClient }) {
     setLoading(true);
     try {
       const result = (await broker.request("mcp.inspect")) as McpInspectResult;
-      const found = [...(Array.isArray(result?.targets) ? result.targets : [])].sort(
+      const all = Array.isArray(result?.targets) ? result.targets : [];
+      const found = all.filter((item) => MAIN_FILES.includes(item.relative_path) || item.server_count > 0).sort(
         (left, right) => Number(right.exists) - Number(left.exists) || left.label.localeCompare(right.label),
       );
       setTargets(found);

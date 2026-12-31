@@ -107,9 +107,9 @@ const openCodeTarget: McpTarget = {
 };
 
 const unsafeTarget: McpTarget = {
-  harness_id: "antigravity",
-  relative_path: ".gemini/config/mcp_config.json",
-  label: "Antigravity MCP config",
+  harness_id: "cursor",
+  relative_path: ".cursor/mcp.json",
+  label: "Cursor MCP config",
   format: "json",
   servers_key: "mcpServers",
   command_style: "string_args",
@@ -197,7 +197,7 @@ describe("McpSettingsPane", () => {
     expect(row).toContain("node server.js --stdio");
     expect(row).toContain("Hidden values: API_TOKEN");
     expect(row).not.toContain("REDACTED");
-    await click(container, "mcp-target-antigravity-gemini-config-mcp-config-json");
+    await click(container, "mcp-target-cursor-cursor-mcp-json");
     expect(q(container, "mcp-target-error").textContent).toContain("cannot change this file safely");
     expect(q(container, "mcp-add-server")).toBeNull();
     await click(container, "mcp-target-claude-code-claude-json");
