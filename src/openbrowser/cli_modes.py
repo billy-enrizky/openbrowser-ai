@@ -146,9 +146,16 @@ def _is_explicit_http_scrape(args: list[str]) -> bool:
 
 def select_cli_mode(args: list[str]) -> CliMode | None:
     """Return the explicit fast-path mode for argv, or None for Click."""
-    if args and args[0] == "attach":
+    if not args:
+        # A bare invocation prints the root help (Click `invoke_without_command`
+        # with no subcommand), which the static help fast path owns.
+        return CliMode.HELP
+    if args[0] == "attach":
         # `attach` owns its -c code option and runs in-process against an
         # existing CDP browser. Do not route it through the daemon fast path.
+        # The canonical `attach --help` shape still uses the static help path.
+        if args == ["attach", "--help"]:
+            return CliMode.HELP
         return None
     prompt_values = {i + 1 for i, arg in enumerate(args[:-1]) if arg in ("-p", "--prompt")}
     template_values = {i + 1 for i, arg in enumerate(args[:-1]) if arg == "--template" and i not in prompt_values}

@@ -87,7 +87,7 @@ def test_cli_import_does_not_load_the_browser_stack():
         (['-c', '--help'], CliMode.EXECUTE_CODE),
         (['-p', '--help'], None),
         (['web-search', '--help'], CliMode.WEB_SEARCH),
-        ([], None),
+        ([], CliMode.HELP),
     ],
 )
 def test_select_cli_mode_is_explicit(args, expected):

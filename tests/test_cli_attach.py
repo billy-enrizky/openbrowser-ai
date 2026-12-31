@@ -10,7 +10,7 @@ import pytest
 from click.testing import CliRunner
 
 from openbrowser.cli import main
-from openbrowser.cli_modes import select_cli_mode
+from openbrowser.cli_modes import CliMode, select_cli_mode
 from openbrowser.code_use.attach import (
     ERROR_CLEANUP_FAILED,
     ERROR_CONNECT_FAILED,
@@ -27,7 +27,7 @@ from openbrowser.code_use.executor import ExecutionResult
 
 def test_attach_mode_is_owned_by_click_not_the_daemon_fast_path():
     assert select_cli_mode(["attach", "--cdp-url", "http://localhost:9222", "-c", "print(1)"]) is None
-    assert select_cli_mode(["attach", "--help"]) is None
+    assert select_cli_mode(["attach", "--help"]) is CliMode.HELP
 
 
 def test_attach_command_requires_cdp_url_and_code():
