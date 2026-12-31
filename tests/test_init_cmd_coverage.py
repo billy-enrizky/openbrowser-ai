@@ -104,17 +104,36 @@ class TestGetTemplateList:
     """Test _get_template_list function."""
 
     def test_get_template_list_success(self):
-        """Test successful template list retrieval."""
+        """Test successful template list retrieval when the bundle is unavailable."""
         mock_templates = {"default": {"file": "default.py", "description": "Default"}}
 
-        with patch.object(init_cmd_mod, "_fetch_template_list", return_value=mock_templates):
+        with (
+            patch.object(init_cmd_mod, "_load_bundled_templates", return_value=None),
+            patch.object(init_cmd_mod, "_fetch_template_list", return_value=mock_templates),
+        ):
             result = init_cmd_mod._get_template_list()
 
         assert result == mock_templates
 
+    def test_get_template_list_prefers_the_bundled_manifest(self):
+        """Test that the bundled manifest is returned without touching the network."""
+        bundled = {"default": {"file": "simple.py", "description": "Bundled"}}
+        files = {"simple.py": "print('bundled')\n"}
+
+        with (
+            patch.object(init_cmd_mod, "_load_bundled_templates", return_value=(bundled, files)),
+            patch.object(init_cmd_mod, "_fetch_template_list", side_effect=AssertionError("network used")),
+        ):
+            result = init_cmd_mod._get_template_list()
+
+        assert result == bundled
+
     def test_get_template_list_failure_raises(self):
         """Test that FileNotFoundError is raised when fetch fails."""
-        with patch.object(init_cmd_mod, "_fetch_template_list", return_value=None):
+        with (
+            patch.object(init_cmd_mod, "_load_bundled_templates", return_value=None),
+            patch.object(init_cmd_mod, "_fetch_template_list", return_value=None),
+        ):
             with pytest.raises(FileNotFoundError, match="Could not fetch templates"):
                 init_cmd_mod._get_template_list()
 

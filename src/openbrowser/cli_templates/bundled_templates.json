@@ -1,0 +1,43 @@
+{
+  "schema": "openbrowser-cli-templates-v1",
+  "description": "Bundled copy of examples/templates.json and every template file it names, so `openbrowser-ai init` works offline.",
+  "templates": {
+    "default": {
+      "description": "Basic agent with Google Gemini",
+      "file": "simple.py",
+      "provider_name": "Google Gemini",
+      "provider_key": "GOOGLE_API_KEY"
+    },
+    "basic_search": {
+      "description": "Simple Google search example",
+      "file": "getting_started/01_basic_search.py",
+      "provider_name": "Google Gemini",
+      "provider_key": "GOOGLE_API_KEY"
+    },
+    "form_filling": {
+      "description": "Form filling automation",
+      "file": "getting_started/02_form_filling.py",
+      "provider_name": "Google Gemini",
+      "provider_key": "GOOGLE_API_KEY"
+    },
+    "data_extraction": {
+      "description": "Extract data from web pages",
+      "file": "getting_started/03_data_extraction.py",
+      "provider_name": "Google Gemini",
+      "provider_key": "GOOGLE_API_KEY"
+    },
+    "multi_step": {
+      "description": "Multi-step task automation",
+      "file": "getting_started/04_multi_step_task.py",
+      "provider_name": "Google Gemini",
+      "provider_key": "GOOGLE_API_KEY"
+    }
+  },
+  "files": {
+    "simple.py": "\"\"\"\nSetup:\n1. Get your API key from your LLM provider\n2. Set environment variable: export GOOGLE_API_KEY=\"your-key\"\n\"\"\"\n\nfrom dotenv import load_dotenv\n\nfrom openbrowser import Agent, ChatGoogle\n\nload_dotenv()\n\nagent = Agent(\n\ttask='Find the number of stars of the following repos: openbrowser, playwright, stagehand, react, nextjs',\n\tllm=ChatGoogle(model=\"gemini-3-flash-preview\"),\n)\nagent.run_sync()\n",
+    "getting_started/01_basic_search.py": "\"\"\"\nSetup:\n1. Get your API key from your LLM provider\n2. Set environment variable: export GOOGLE_API_KEY=\"your-key\"\n\"\"\"\n\nimport asyncio\nimport os\nimport sys\n\n# Add the parent directory to the path so we can import openbrowser\nsys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))\n\nfrom dotenv import load_dotenv\n\nload_dotenv()\n\nfrom openbrowser import Agent, ChatGoogle\n\n\nasync def main():\n\tllm = ChatGoogle(model=\"gemini-3-flash-preview\")\n\ttask = \"Search Google for 'what is browser automation' and tell me the top 3 results\"\n\tagent = Agent(task=task, llm=llm)\n\tawait agent.run()\n\n\nif __name__ == '__main__':\n\tasyncio.run(main())\n",
+    "getting_started/02_form_filling.py": "\"\"\"\nGetting Started Example 2: Form Filling\n\nThis example demonstrates how to:\n- Navigate to a website with forms\n- Fill out input fields\n- Submit forms\n- Handle basic form interactions\n\nThis builds on the basic search example by showing more complex interactions.\n\nSetup:\n1. Get your API key from your LLM provider\n2. Set environment variable: export GOOGLE_API_KEY=\"your-key\"\n\"\"\"\n\nimport asyncio\nimport os\nimport sys\n\n# Add the parent directory to the path so we can import openbrowser\nsys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))\n\nfrom dotenv import load_dotenv\n\nload_dotenv()\n\nfrom openbrowser import Agent, ChatGoogle\n\n\nasync def main():\n\t# Initialize the model\n\tllm = ChatGoogle(model=\"gemini-3-flash-preview\")\n\n\t# Define a form filling task\n\ttask = \"\"\"\n    Go to https://httpbin.org/forms/post and fill out the contact form with:\n    - Customer name: John Doe\n    - Telephone: 555-123-4567\n    - Email: john.doe@example.com\n    - Size: Medium\n    - Topping: cheese\n    - Delivery time: now\n    - Comments: This is a test form submission\n    \n    Then submit the form and tell me what response you get.\n    \"\"\"\n\n\t# Create and run the agent\n\tagent = Agent(task=task, llm=llm)\n\tawait agent.run()\n\n\nif __name__ == '__main__':\n\tasyncio.run(main())\n",
+    "getting_started/03_data_extraction.py": "\"\"\"\nGetting Started Example 3: Data Extraction\n\nThis example demonstrates how to:\n- Navigate to a website with structured data\n- Extract specific information from the page\n- Process and organize the extracted data\n- Return structured results\n\nThis builds on previous examples by showing how to get valuable data from websites.\n\nSetup:\n1. Get your API key from your LLM provider\n2. Set environment variable: export GOOGLE_API_KEY=\"your-key\"\n\"\"\"\n\nimport asyncio\nimport os\nimport sys\n\n# Add the parent directory to the path so we can import openbrowser\nsys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))\n\nfrom dotenv import load_dotenv\n\nload_dotenv()\n\nfrom openbrowser import Agent, ChatGoogle\n\n\nasync def main():\n\t# Initialize the model\n\tllm = ChatGoogle(model=\"gemini-3-flash-preview\")\n\n\t# Define a data extraction task\n\ttask = \"\"\"\n    Go to https://quotes.toscrape.com/ and extract the following information:\n    - The first 5 quotes on the page\n    - The author of each quote\n    - The tags associated with each quote\n    \n    Present the information in a clear, structured format like:\n    Quote 1: \"[quote text]\" - Author: [author name] - Tags: [tag1, tag2, ...]\n    Quote 2: \"[quote text]\" - Author: [author name] - Tags: [tag1, tag2, ...]\n    etc.\n    \"\"\"\n\n\t# Create and run the agent\n\tagent = Agent(task=task, llm=llm)\n\tawait agent.run()\n\n\nif __name__ == '__main__':\n\tasyncio.run(main())\n",
+    "getting_started/04_multi_step_task.py": "\"\"\"\nGetting Started Example 4: Multi-Step Task\n\nThis example demonstrates how to:\n- Perform a complex workflow with multiple steps\n- Navigate between different pages\n- Combine search, form filling, and data extraction\n- Handle a realistic end-to-end scenario\n\nThis is the most advanced getting started example, combining all previous concepts.\n\nSetup:\n1. Get your API key from your LLM provider\n2. Set environment variable: export GOOGLE_API_KEY=\"your-key\"\n\"\"\"\n\nimport asyncio\nimport os\nimport sys\n\n# Add the parent directory to the path so we can import openbrowser\nsys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))\n\nfrom dotenv import load_dotenv\n\nload_dotenv()\n\nfrom openbrowser import Agent, ChatGoogle\n\n\nasync def main():\n\t# Initialize the model\n\tllm = ChatGoogle(model=\"gemini-3-flash-preview\")\n\n\t# Define a multi-step task\n\ttask = \"\"\"\n    I want you to research Python web scraping libraries. Here's what I need:\n    \n    1. First, search Google for \"best Python web scraping libraries 2024\"\n    2. Find a reputable article or blog post about this topic\n    3. From that article, extract the top 3 recommended libraries\n    4. For each library, visit its official website or GitHub page\n    5. Extract key information about each library:\n       - Name\n       - Brief description\n       - Main features or advantages\n       - GitHub stars (if available)\n    \n    Present your findings in a summary format comparing the three libraries.\n    \"\"\"\n\n\t# Create and run the agent\n\tagent = Agent(task=task, llm=llm)\n\tawait agent.run()\n\n\nif __name__ == '__main__':\n\tasyncio.run(main())\n"
+  }
+}
