@@ -113,6 +113,24 @@ export interface DiagramJourney {
   steps: DiagramJourneyStep[];
 }
 
+export interface DiagramQuadrantPoint {
+  label: string;
+  x: number;
+  y: number;
+  quadrant: 1 | 2 | 3 | 4;
+  color: string;
+}
+
+export interface DiagramQuadrant {
+  title: string;
+  xLow: string;
+  xHigh: string;
+  yLow: string;
+  yHigh: string;
+  quadrants: [string, string, string, string];
+  points: DiagramQuadrantPoint[];
+}
+
 export interface DiagramSpec {
   kind: DiagramKind;
   title: string;
@@ -125,6 +143,7 @@ export interface DiagramSpec {
   gantt?: DiagramGantt;
   timeline?: DiagramTimeline;
   journey?: DiagramJourney;
+  quadrant?: DiagramQuadrant;
 }
 
 export const GANTT_METRICS = {
@@ -167,6 +186,19 @@ export const JOURNEY_METRICS = {
 
 export const JOURNEY_SCORE_COLORS = ["#d45f57", "#c58a2a", "#8a8a2e", "#4f8fe8", "#3fa76b"] as const;
 
+export const QUADRANT_METRICS = {
+  width: 760,
+  height: 540,
+  top: 58,
+  bottom: 62,
+  left: 64,
+  plotWidth: 600,
+  plotHeight: 420,
+  pointRadius: 4.5,
+} as const;
+
+export const QUADRANT_COLORS = ["#3fa76b", "#c58a2a", "#d45f57", "#4f8fe8"] as const;
+
 export const DIAGRAM_LIMITS = {
   sourceChars: 16000,
   nodes: 60,
@@ -186,6 +218,7 @@ export const DIAGRAM_LIMITS = {
   journeySections: 12,
   journeyActorsPerStep: 6,
   journeyActors: 16,
+  quadrantPoints: 40,
   labelChars: 120,
   canvas: 3200,
 } as const;
@@ -1800,6 +1833,91 @@ function parseMermaidJourney(lines: string[]): DiagramSpec | null {
   });
 }
 
+function parseMermaidQuadrant(lines: string[]): DiagramSpec | null {
+  let title = "";
+  let xLow = "";
+  let xHigh = "";
+  let yLow = "";
+  let yHigh = "";
+  const quadrants: [string, string, string, string] = ["", "", "", ""];
+  const drafts: Array<{ label: string; x: number; y: number }> = [];
+
+  const parseAxis = (line: string, prefix: RegExp): { low: string; high: string } | null => {
+    const rest = line.replace(prefix, "").trim();
+    const arrow = rest.indexOf("-->");
+    if (arrow < 0) return null;
+    const low = cleanLabel(unquoteXYLabel(rest.slice(0, arrow)), "");
+    const high = cleanLabel(unquoteXYLabel(rest.slice(arrow + 3)), "");
+    if (!low || !high) return null;
+    return { low, high };
+  };
+
+  for (const raw of lines.slice(1)) {
+    const line = raw.trim().replace(/;+\s*$/, "");
+    if (!line || line.startsWith("%%")) continue;
+    if (/^title\b/i.test(line)) {
+      const value = unquoteXYLabel(line.replace(/^title\b/i, "").trim());
+      if (!value) return null;
+      title = cleanLabel(value);
+      continue;
+    }
+    if (/^x-axis\b/i.test(line)) {
+      const axis = parseAxis(line, /^x-axis\b/i);
+      if (!axis) return null;
+      xLow = axis.low;
+      xHigh = axis.high;
+      continue;
+    }
+    if (/^y-axis\b/i.test(line)) {
+      const axis = parseAxis(line, /^y-axis\b/i);
+      if (!axis) return null;
+      yLow = axis.low;
+      yHigh = axis.high;
+      continue;
+    }
+    const quadrantMatch = /^quadrant-([1-4])\b(.*)$/i.exec(line);
+    if (quadrantMatch) {
+      const label = cleanLabel(unquoteXYLabel(quadrantMatch[2]), "");
+      if (!label) return null;
+      quadrants[Number(quadrantMatch[1]) - 1] = label;
+      continue;
+    }
+    const pointMatch =
+      /^(.*)\s*:\s*\[\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*,\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*\]\s*$/.exec(
+        line,
+      );
+    if (!pointMatch) return null;
+    const label = cleanLabel(unquoteXYLabel(pointMatch[1]), "");
+    if (!label) return null;
+    const x = Number(pointMatch[2]);
+    const y = Number(pointMatch[3]);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > 1 || y < 0 || y > 1) return null;
+    if (drafts.length >= DIAGRAM_LIMITS.quadrantPoints) return null;
+    drafts.push({ label, x, y });
+  }
+  if (!drafts.length) return null;
+
+  const points: DiagramQuadrantPoint[] = drafts.map((draft) => {
+    const quadrant: 1 | 2 | 3 | 4 =
+      draft.y >= 0.5 ? (draft.x >= 0.5 ? 1 : 2) : draft.x >= 0.5 ? 4 : 3;
+    return {
+      ...draft,
+      quadrant,
+      color: QUADRANT_COLORS[quadrant - 1],
+    };
+  });
+
+  return fitCanvas({
+    kind: "mermaid",
+    title: "Mermaid quadrant chart",
+    width: QUADRANT_METRICS.width,
+    height: QUADRANT_METRICS.height,
+    nodes: [],
+    edges: [],
+    quadrant: { title, xLow, xHigh, yLow, yHigh, quadrants, points },
+  });
+}
+
 function parseMermaid(source: string): DiagramSpec | null {
   const lines = source
     .split(/\r?\n/)
@@ -1816,6 +1934,7 @@ function parseMermaid(source: string): DiagramSpec | null {
   if (/^gantt\b/i.test(lines[0])) return parseMermaidGantt(lines);
   if (/^timeline\b/i.test(lines[0])) return parseMermaidTimeline(lines);
   if (/^journey\b/i.test(lines[0])) return parseMermaidJourney(lines);
+  if (/^quadrantChart\b/i.test(lines[0])) return parseMermaidQuadrant(lines);
   return null;
 }
 

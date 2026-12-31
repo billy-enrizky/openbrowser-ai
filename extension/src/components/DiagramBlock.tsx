@@ -4,6 +4,8 @@ import {
   DIAGRAM_PALETTE,
   GANTT_METRICS,
   JOURNEY_METRICS,
+  QUADRANT_COLORS,
+  QUADRANT_METRICS,
   TIMELINE_METRICS,
   parseDiagram,
   type DiagramEdge,
@@ -15,6 +17,7 @@ import {
   type DiagramNode,
   type DiagramPie,
   type DiagramPieSlice,
+  type DiagramQuadrant,
   type DiagramSpec,
   type DiagramTimeline,
   type DiagramTimelinePeriod,
@@ -993,6 +996,195 @@ function DiagramJourneyView({
   );
 }
 
+function shortQuadrantLabel(value: string, max: number): string {
+  return value.length > max ? `${value.slice(0, max - 1)}…` : value;
+}
+
+function DiagramQuadrantView({
+  quadrant,
+  width,
+  height,
+}: {
+  quadrant: DiagramQuadrant;
+  width: number;
+  height: number;
+}) {
+  const { top, bottom, left, plotWidth, plotHeight, pointRadius } = QUADRANT_METRICS;
+  const plotRight = left + plotWidth;
+  const plotBottom = height - bottom;
+  const midX = left + plotWidth / 2;
+  const midY = top + plotHeight / 2;
+  const labelCount = quadrant.quadrants.filter(Boolean).length;
+  const cells = [
+    {
+      number: 2 as const,
+      x: left,
+      y: top,
+      color: QUADRANT_COLORS[1],
+      labelX: left + 10,
+      labelY: top + 18,
+      anchor: "start" as const,
+    },
+    {
+      number: 1 as const,
+      x: midX,
+      y: top,
+      color: QUADRANT_COLORS[0],
+      labelX: plotRight - 10,
+      labelY: top + 18,
+      anchor: "end" as const,
+    },
+    {
+      number: 3 as const,
+      x: left,
+      y: midY,
+      color: QUADRANT_COLORS[2],
+      labelX: left + 10,
+      labelY: plotBottom - 18,
+      anchor: "start" as const,
+    },
+    {
+      number: 4 as const,
+      x: midX,
+      y: midY,
+      color: QUADRANT_COLORS[3],
+      labelX: plotRight - 10,
+      labelY: plotBottom - 18,
+      anchor: "end" as const,
+    },
+  ];
+
+  return (
+    <g
+      className="rich-diagram-quadrant"
+      data-quadrant-points={quadrant.points.length}
+      data-quadrant-quadrants={labelCount}
+    >
+      {quadrant.title ? (
+        <text className="rich-diagram-quadrant-title" x={width / 2} y={20} textAnchor="middle" aria-hidden="true">
+          {shortQuadrantLabel(quadrant.title, 70)}
+        </text>
+      ) : null}
+      <g className="rich-diagram-quadrant-cells">
+        {cells.map((cell) => (
+          <rect
+            key={`quadrant-cell-${cell.number}`}
+            className="rich-diagram-quadrant-cell"
+            data-quadrant={cell.number}
+            x={cell.x}
+            y={cell.y}
+            width={plotWidth / 2}
+            height={plotHeight / 2}
+            fill={cell.color}
+          />
+        ))}
+      </g>
+      <line className="rich-diagram-quadrant-axis" x1={left} y1={top} x2={left} y2={plotBottom} />
+      <line className="rich-diagram-quadrant-axis" x1={left} y1={plotBottom} x2={plotRight} y2={plotBottom} />
+      <line className="rich-diagram-quadrant-grid" x1={midX} y1={top} x2={midX} y2={plotBottom} />
+      <line className="rich-diagram-quadrant-grid" x1={left} y1={midY} x2={plotRight} y2={midY} />
+      {quadrant.xLow ? (
+        <text
+          className="rich-diagram-quadrant-axis-label"
+          x={left}
+          y={plotBottom + 24}
+          textAnchor="start"
+          aria-hidden="true"
+        >
+          {shortQuadrantLabel(quadrant.xLow, 42)}
+        </text>
+      ) : null}
+      {quadrant.xHigh ? (
+        <text
+          className="rich-diagram-quadrant-axis-label"
+          x={plotRight}
+          y={plotBottom + 24}
+          textAnchor="end"
+          aria-hidden="true"
+        >
+          {shortQuadrantLabel(quadrant.xHigh, 42)}
+        </text>
+      ) : null}
+      {quadrant.yLow ? (
+        <text
+          className="rich-diagram-quadrant-axis-label"
+          x={left - 12}
+          y={plotBottom}
+          textAnchor="end"
+          dominantBaseline="central"
+          aria-hidden="true"
+        >
+          {shortQuadrantLabel(quadrant.yLow, 18)}
+        </text>
+      ) : null}
+      {quadrant.yHigh ? (
+        <text
+          className="rich-diagram-quadrant-axis-label"
+          x={left - 12}
+          y={top}
+          textAnchor="end"
+          dominantBaseline="central"
+          aria-hidden="true"
+        >
+          {shortQuadrantLabel(quadrant.yHigh, 18)}
+        </text>
+      ) : null}
+      {cells.map((cell) => {
+        const label = quadrant.quadrants[cell.number - 1];
+        if (!label) return null;
+        const lines = wrapLabel(label, 22, 2);
+        return (
+          <text
+            key={`quadrant-label-${cell.number}`}
+            className="rich-diagram-quadrant-label"
+            data-quadrant={cell.number}
+            x={cell.labelX}
+            y={cell.labelY}
+            textAnchor={cell.anchor}
+            aria-hidden="true"
+          >
+            {lines.map((textLine, index) => (
+              <tspan key={`quadrant-label-${cell.number}-${index}`} x={cell.labelX} dy={index === 0 ? 0 : 14}>
+                {textLine}
+              </tspan>
+            ))}
+          </text>
+        );
+      })}
+      <g className="rich-diagram-quadrant-points">
+        {quadrant.points.map((point, index) => {
+          const px = left + point.x * plotWidth;
+          const py = top + (1 - point.y) * plotHeight;
+          const onRight = point.x > 0.62;
+          const anchor = onRight ? "end" : "start";
+          const labelX = px + (onRight ? -8 : 8);
+          return (
+            <g
+              key={`quadrant-point-${index}`}
+              className="rich-diagram-quadrant-point-group"
+              data-quadrant={point.quadrant}
+            >
+              <circle className="rich-diagram-quadrant-point" cx={px} cy={py} r={pointRadius} fill={point.color}>
+                <title>{`${point.label}: (${point.x.toFixed(2)}, ${point.y.toFixed(2)}) Q${point.quadrant}`}</title>
+              </circle>
+              <text
+                className="rich-diagram-quadrant-point-label"
+                x={labelX}
+                y={py}
+                textAnchor={anchor}
+                dominantBaseline="central"
+                aria-hidden="true"
+              >
+                {shortQuadrantLabel(point.label, 24)}
+              </text>
+            </g>
+          );
+        })}
+      </g>
+    </g>
+  );
+}
+
 function DiagramCanvas({ spec }: { spec: DiagramSpec }) {
   const idBase = useId().replace(/[^A-Za-z0-9_-]/g, "");
   const titleId = `diagram-title-${idBase}`;
@@ -1018,7 +1210,9 @@ function DiagramCanvas({ spec }: { spec: DiagramSpec }) {
           ? `${spec.title}: ${timelinePeriodCount} ${timelinePeriodCount === 1 ? "period" : "periods"}`
           : spec.journey
             ? `${spec.title}: ${spec.journey.steps.length} ${spec.journey.steps.length === 1 ? "step" : "steps"}`
-            : `${spec.title}: ${spec.nodes.length} nodes, ${spec.edges.length} edges`;
+            : spec.quadrant
+              ? `${spec.title}: ${spec.quadrant.points.length} ${spec.quadrant.points.length === 1 ? "point" : "points"}`
+              : `${spec.title}: ${spec.nodes.length} nodes, ${spec.edges.length} edges`;
   const description = spec.pie
     ? `Pie chart rendered locally from a bounded ${spec.kind} source with no remote resources.`
     : spec.xyChart
@@ -1029,7 +1223,9 @@ function DiagramCanvas({ spec }: { spec: DiagramSpec }) {
           ? `Timeline rendered locally from a bounded ${spec.kind} source with no remote resources.`
           : spec.journey
             ? `User journey rendered locally from a bounded ${spec.kind} source with no remote resources.`
-            : `Diagram rendered locally from a bounded ${spec.kind} source with no remote resources.`;
+            : spec.quadrant
+              ? `Quadrant chart rendered locally from a bounded ${spec.kind} source with no remote resources.`
+              : `Diagram rendered locally from a bounded ${spec.kind} source with no remote resources.`;
 
   return (
     <svg
@@ -1098,6 +1294,8 @@ function DiagramCanvas({ spec }: { spec: DiagramSpec }) {
         <DiagramTimelineView timeline={spec.timeline} width={spec.width} height={spec.height} />
       ) : spec.journey ? (
         <DiagramJourneyView journey={spec.journey} width={spec.width} height={spec.height} />
+      ) : spec.quadrant ? (
+        <DiagramQuadrantView quadrant={spec.quadrant} width={spec.width} height={spec.height} />
       ) : (
         <>
           <g className="rich-diagram-edges">
@@ -1189,6 +1387,8 @@ export function DiagramBlock({ kind, source }: { kind: DiagramKind; source: stri
       data-diagram-journey-steps={spec.journey ? spec.journey.steps.length : 0}
       data-diagram-journey-sections={spec.journey ? spec.journey.sections.length : 0}
       data-diagram-journey-actors={spec.journey ? spec.journey.actors.length : 0}
+      data-diagram-quadrant-points={spec.quadrant ? spec.quadrant.points.length : 0}
+      data-diagram-quadrant-quadrants={spec.quadrant ? spec.quadrant.quadrants.filter(Boolean).length : 0}
     >
       <figcaption className="rich-diagram-head">
         <span className="rich-diagram-kind">{kindLabel}</span>
@@ -1212,9 +1412,13 @@ export function DiagramBlock({ kind, source }: { kind: DiagramKind; source: stri
                     ? `${spec.journey.steps.length} ${spec.journey.steps.length === 1 ? "step" : "steps"}${
                         spec.journey.sections.length > 0 ? ` · ${spec.journey.sections.length} sections` : ""
                       }${spec.journey.actors.length > 0 ? ` · ${spec.journey.actors.length} actors` : ""}`
-                    : `${spec.nodes.length} ${spec.nodes.length === 1 ? "node" : "nodes"} · ${spec.edges.length} ${
-                        spec.edges.length === 1 ? "edge" : "edges"
-                      }`}
+                    : spec.quadrant
+                      ? `${spec.quadrant.points.length} ${spec.quadrant.points.length === 1 ? "point" : "points"} · ${
+                          spec.quadrant.quadrants.filter(Boolean).length
+                        } ${spec.quadrant.quadrants.filter(Boolean).length === 1 ? "quadrant" : "quadrants"}`
+                      : `${spec.nodes.length} ${spec.nodes.length === 1 ? "node" : "nodes"} · ${spec.edges.length} ${
+                          spec.edges.length === 1 ? "edge" : "edges"
+                        }`}
         </span>
       </figcaption>
       <DiagramCanvas spec={spec} />

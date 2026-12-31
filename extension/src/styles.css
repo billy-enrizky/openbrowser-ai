@@ -9566,6 +9566,59 @@ body {
   pointer-events: none;
   user-select: none;
 }
+.rich-diagram-quadrant-title {
+  fill: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  pointer-events: none;
+  user-select: none;
+}
+.rich-diagram-quadrant-cell {
+  fill-opacity: 0.12;
+}
+.rich-diagram-quadrant-axis {
+  stroke: var(--border);
+  stroke-width: 1.5;
+}
+.rich-diagram-quadrant-grid {
+  stroke: var(--border);
+  stroke-width: 1;
+  stroke-dasharray: 4 4;
+  opacity: 0.8;
+}
+.rich-diagram-quadrant-label {
+  fill: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  pointer-events: none;
+  user-select: none;
+}
+.rich-diagram-quadrant-axis-label {
+  fill: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  pointer-events: none;
+  user-select: none;
+}
+.rich-diagram-quadrant-point {
+  stroke: var(--surface);
+  stroke-width: 1.5;
+  transition: stroke 140ms var(--ease-out), stroke-width 140ms var(--ease-out);
+}
+.rich-diagram-quadrant-point:hover {
+  stroke: var(--text);
+  stroke-width: 2.2;
+}
+.rich-diagram-quadrant-point-label {
+  fill: var(--text);
+  font-size: 11px;
+  paint-order: stroke;
+  stroke: var(--surface);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  pointer-events: none;
+  user-select: none;
+}
 .rich-diagram-edge-label {
   fill: var(--muted);
   font-size: 10.5px;
