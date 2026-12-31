@@ -5435,7 +5435,6 @@ const WORKS_WITHOUT_JOURNAL: &[&str] = &[
     "issues.list",
     "workflow_runs.list",
     "checks.list",
-    "ports.list",
     "notes.list",
     "snapshots.list",
     "artifacts.list",
@@ -7496,10 +7495,6 @@ async fn dispatch_rpc(
                 },
                 Err(err) => s.projects.cache_failure("checks", err),
             })
-        }
-        "ports.list" => {
-            let s = state.lock().await;
-            Ok(s.projects.list_local_ports())
         }
         "notes.list" => {
             let s = state.lock().await;

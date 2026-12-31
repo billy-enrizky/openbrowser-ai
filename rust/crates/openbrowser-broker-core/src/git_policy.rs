@@ -170,7 +170,7 @@ pub fn validate_git_write_action(input: &GitWriteGuardInput) -> Result<(), Strin
     }
 }
 
-/// EX31: Read-only linked items, checks, and ports cache.
+/// EX31: Read-only cache of linked items and checks.
 /// Failed refreshes keep the last good data and mark `stale = true`.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct BoundedLinksCache {

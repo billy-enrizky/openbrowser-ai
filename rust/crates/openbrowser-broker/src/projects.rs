@@ -3433,31 +3433,6 @@ impl ProjectManager {
             "digest_sha256": snap.digest_sha256,
         }))
     }
-
-    /// EX31: Bounded local listening ports discovery + links/checks cache.
-    pub fn list_local_ports(&self) -> Value {
-        let out = Command::new("lsof")
-            .args(["-nP", "-iTCP", "-sTCP:LISTEN"])
-            .output();
-        let mut ports = Vec::new();
-        if let Ok(o) = out {
-            for line in String::from_utf8_lossy(&o.stdout).lines().skip(1).take(64) {
-                let parts: Vec<&str> = line.split_whitespace().collect();
-                if parts.len() >= 9 {
-                    ports.push(json!({
-                        "command": parts[0],
-                        "pid": parts[1],
-                        "address": parts[parts.len() - 2],
-                    }));
-                }
-            }
-        }
-        json!({
-            "ports": ports,
-            "fetched_at_ms": now_ms(),
-            "stale": false,
-        })
-    }
 }
 
 #[cfg(test)]
