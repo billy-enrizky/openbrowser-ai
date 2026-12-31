@@ -200,8 +200,8 @@ a:focus-visible,
 }
 
 kbd {
-  font-family: var(--font-mono);
-  font-size: 11px;
+  font-family: inherit;
+  font-size: 12px;
   border: 1px solid var(--border);
   border-radius: 4px;
   padding: 1px 5px;
