@@ -57,6 +57,7 @@ def test_ordinary_script_argv_keeps_logging_configuration():
 def test_should_setup_logging_matrix():
     from openbrowser import _should_setup_logging
 
+    assert _should_setup_logging(["openbrowser-ai"], {}) is False
     assert _should_setup_logging(["openbrowser-ai", "-c", "print(1)"], {}) is False
     assert _should_setup_logging(["openbrowser-ai", "--mcp"], {}) is False
     assert _should_setup_logging(["openbrowser-ai", "daemon", "status"], {}) is False

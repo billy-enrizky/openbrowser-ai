@@ -18,7 +18,7 @@ import pytest
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 SUBCOMMANDS = ("attach", "crawl", "init", "install", "map", "scrape", "search", "web-search")
-CANONICAL_HELP = [["--help"], *([name, "--help"] for name in SUBCOMMANDS)]
+CANONICAL_HELP = [[], ["--help"], *([name, "--help"] for name in SUBCOMMANDS)]
 HEAVY_PROBE = (
     "import json, runpy, sys\n"
     "module = sys.argv[1]\n"
@@ -47,7 +47,7 @@ def _click_help(args: list[str], terminal_width: int = 78, program: str = "openb
     from openbrowser.cli import main as group
 
     root = click.Context(group, info_name=program, terminal_width=terminal_width)
-    if args == ["--help"]:
+    if args in ([], ["--help"]):
         return group.get_help(root) + "\n"
     name = args[0]
     if name == "init":
@@ -108,7 +108,6 @@ def test_static_help_declines_narrow_terminals():
 @pytest.mark.parametrize(
     "args",
     [
-        [],
         ["-h"],
         ["--help", "extra"],
         ["scrape", "-h"],
@@ -221,6 +220,7 @@ def test_static_help_fast_path_guards(monkeypatch):
     monkeypatch.setitem(sys.modules, "__main__", types.SimpleNamespace(__package__=None))
     monkeypatch.setattr(sys, "argv", ["openbrowser-ai"])
 
+    assert _static_help_fast_path(["openbrowser-ai"]) is True
     assert _static_help_fast_path(["openbrowser-ai", "--help"]) is True
     assert _static_help_fast_path(["openbrowser-ai", "scrape", "--help"]) is True
     assert _static_help_fast_path(["openbrowser-ai", "install", "--help"]) is True
@@ -518,7 +518,7 @@ def test_static_help_fast_path_skips_click_detection_for_non_help(monkeypatch):
 
     monkeypatch.setitem(_bound_help_module_globals(), "_click_major_minor", detect)
     assert cli_entry._static_help_fast_path(["openbrowser-ai", "scrape", "https://example.com"]) is False
-    assert cli_entry._static_help_fast_path(["openbrowser-ai"]) is False
+    assert cli_entry._static_help_fast_path(["openbrowser-ai", "attach"]) is False
     assert calls == []
 
 

@@ -459,7 +459,7 @@ def mcp_help_text(args: list[str], program: str | None = None) -> str | None:
 
 
 def _static_help_shape(args: list[str]) -> tuple[bool, str | None] | None:
-    if len(args) == 1 and args[0] == HELP_FLAG:
+    if not args or (len(args) == 1 and args[0] == HELP_FLAG):
         return True, None
     if len(args) == 2 and args[1] == HELP_FLAG:
         text = SUBCOMMAND_HELP.get(args[0])
