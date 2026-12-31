@@ -230,44 +230,26 @@ describe("Parity modals and workbench surfaces", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("refuses duplicate keybinding chords and saves a normalized chord when unique", async () => {
-    const broker = makeMockBroker(async (method) => {
-      if (method === "settings.get") return { preferences: {}, usage: {} };
-      if (method === "remote.hosts.list") return { remote_opt_in: false, hosts: [], devices: [] };
-      if (method === "mcp.inspect") return { targets: [] };
-      if (method === "settings.patch") return { preferences: {} };
-      return {};
-    });
+  it("saves a new shortcut from the Shortcuts section", async () => {
+    const broker = makeMockBroker(async (method) => (method === "settings.get" ? { preferences: {}, usage: {} } : { preferences: {} }));
+    const onClose = vi.fn();
     await act(async () => {
       root.render(
-        <SettingsModal open onClose={vi.fn()} broker={broker} theme="dark" onThemeChange={vi.fn()} />,
+        <SettingsModal open requestedSection="shortcuts" onClose={onClose} broker={broker} theme="dark" onThemeChange={vi.fn()} />,
       );
     });
     await settle();
-    await act(async () => {
-      (container.querySelector("[data-testid=settings-section-keybindings]") as HTMLButtonElement).click();
+    const keys = container.querySelector<HTMLButtonElement>("[data-testid=shortcut-newThread]")!;
+    const press = (init: KeyboardEventInit) => act(async () => {
+      keys.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
     });
-    const newThread = container.querySelector("[data-testid=keybinding-input-newThread]") as HTMLInputElement;
-    expect(newThread).not.toBeNull();
-    await act(async () => {
-      setNativeValue(newThread, "Alt+B");
-    });
-    await act(async () => {
-      (container.querySelector("[data-testid=keybindings-save]") as HTMLButtonElement).click();
-    });
+    await act(async () => keys.click());
+    await press({ key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => keys.click());
+    await press({ key: "u", ctrlKey: true });
     await settle();
-    expect(broker.request).not.toHaveBeenCalledWith("settings.patch", expect.objectContaining({ keybindings: expect.anything() }));
-
-    await act(async () => {
-      setNativeValue(newThread, "shift+mod+j");
-    });
-    await act(async () => {
-      (container.querySelector("[data-testid=keybindings-save]") as HTMLButtonElement).click();
-    });
-    await settle();
-    expect(broker.request).toHaveBeenCalledWith("settings.patch", {
-      keybindings: expect.objectContaining({ newThread: "Mod+Shift+J" }),
-    });
+    expect(broker.request).toHaveBeenCalledWith("settings.patch", { keybindings: { newThread: "Mod+U" } });
   });
 
   it("shows a saving spinner in the settings header while a preference patch is pending", async () => {

@@ -1,83 +1,134 @@
 import { describe, expect, it } from "vitest";
 import {
-  chordFromKeyboardEvent,
+  captureKeybinding,
+  checkKeybinding,
   formatKeybinding,
+  KEYBINDING_DEFAULTS,
   keybindingMatches,
-  normalizeChord,
-  normalizeKeybindings,
   resolveKeybindings,
+  type KeybindingAction,
 } from "./keybindings";
 
-function keyEvent(init: KeyboardEventInit): KeyboardEvent {
-  return new KeyboardEvent("keydown", init);
-}
+const press = (key: string, init: KeyboardEventInit = {}) => new KeyboardEvent("keydown", { key, ...init });
+const ACTIONS = Object.keys(KEYBINDING_DEFAULTS) as KeybindingAction[];
 
-describe("keybindings", () => {
-  it("normalizes and rejects malformed chords", () => {
-    expect(normalizeChord("shift+mod+n")).toBe("Mod+Shift+N");
-    expect(normalizeChord("CommandOrControl+,")).toBe("Mod+,");
-    expect(normalizeChord("Alt+Shift+K")).toBe("Alt+Shift+K");
-    expect(normalizeChord("Mod+Ctrl+N")).toBeNull();
-    expect(normalizeChord("Mod+")).toBeNull();
-    expect(normalizeChord("not-a-chord")).toBeNull();
+describe("the default shortcuts", () => {
+  it.each([true, false])("pass our own rules (Mac: %s)", (mac) => {
+    for (const action of ACTIONS) {
+      expect(checkKeybinding(KEYBINDING_DEFAULTS[action], action, KEYBINDING_DEFAULTS, mac), action).toEqual({ ok: true });
+    }
   });
 
-  it("resolves defaults and filters unknown actions and invalid overrides", () => {
-    const resolved = resolveKeybindings({ newThread: "Mod+Alt+T", unknown: "Mod+X", newTerminal: "Bad+Chord" });
-    expect(resolved.newThread).toBe("Mod+Alt+T");
-    expect(resolved.newTerminal).toBe("Alt+N");
-    expect(normalizeKeybindings({ unknown: "Mod+X" })).toEqual({});
+  it("have a few actions and no Alt key", () => {
+    expect(KEYBINDING_DEFAULTS).toEqual({
+      commandPalette: "Mod+K",
+      newThread: "Mod+Shift+O",
+      openSettings: "Mod+,",
+      toggleThreads: "Mod+B",
+      toggleTerminal: "Mod+J",
+      showShortcuts: "Mod+/",
+    });
+  });
+});
+
+describe("how a shortcut is shown", () => {
+  it("uses the symbols of a Mac keyboard in Apple's order", () => {
+    expect(formatKeybinding("Mod+Shift+O", true)).toBe("\u21e7\u2318O");
+    expect(formatKeybinding("Mod+,", true)).toBe("\u2318,");
   });
 
-  it("matches Mod on either platform modifier and preserves exact modifier checks", () => {
-    expect(keybindingMatches(keyEvent({ key: "n", metaKey: true, shiftKey: true }), "Mod+Shift+N")).toBe(true);
-    expect(keybindingMatches(keyEvent({ key: "n", ctrlKey: true, shiftKey: true }), "Mod+Shift+N")).toBe(true);
-    expect(keybindingMatches(keyEvent({ key: "n", ctrlKey: true }), "Mod+Shift+N")).toBe(false);
-    expect(keybindingMatches(keyEvent({ key: ",", ctrlKey: true }), "Mod+,")).toBe(true);
-    expect(keybindingMatches(keyEvent({ key: " ", code: "Space", altKey: true }), "Alt+Space")).toBe(true);
+  it("uses words on Windows and Linux", () => {
+    expect(formatKeybinding("Mod+Shift+O", false)).toBe("Ctrl+Shift+O");
+    expect(formatKeybinding("Mod+/", false)).toBe("Ctrl+/");
+  });
+});
+
+describe("which key press counts", () => {
+  it("wants Command on a Mac, because Control edits text there", () => {
+    expect(keybindingMatches(press("k", { metaKey: true }), "Mod+K", true)).toBe(true);
+    expect(keybindingMatches(press("k", { ctrlKey: true }), "Mod+K", true)).toBe(false);
+    expect(keybindingMatches(press("k", { metaKey: true, ctrlKey: true }), "Mod+K", true)).toBe(false);
   });
 
-  it("captures a normalized chord from a keyboard event", () => {
-    expect(chordFromKeyboardEvent(keyEvent({ key: "N", ctrlKey: true, shiftKey: true }))).toBe("Mod+Shift+N");
-    expect(chordFromKeyboardEvent(keyEvent({ key: "k", metaKey: true, altKey: true }))).toBe("Mod+Alt+K");
-    expect(chordFromKeyboardEvent(keyEvent({ key: "Tab" }))).toBeNull();
+  it("wants Ctrl on Windows and Linux", () => {
+    expect(keybindingMatches(press("k", { ctrlKey: true }), "Mod+K", false)).toBe(true);
+    expect(keybindingMatches(press("k", { metaKey: true }), "Mod+K", false)).toBe(false);
   });
 
-  it("includes dedicated Artifacts and Plugins navigation defaults and overrides", () => {
-    const resolved = resolveKeybindings({ openPlugins: "Mod+Shift+P" });
-    expect(resolved.openArtifacts).toBe("Alt+R");
-    expect(resolved.openPlugins).toBe("Mod+Shift+P");
-    expect(keybindingMatches(keyEvent({ key: "r", altKey: true }), resolved.openArtifacts)).toBe(true);
-    expect(keybindingMatches(keyEvent({ key: "p", metaKey: true, shiftKey: true }), resolved.openPlugins)).toBe(true);
+  it("compares Shift and never accepts Alt", () => {
+    expect(keybindingMatches(press("O", { ctrlKey: true, shiftKey: true }), "Mod+Shift+O", false)).toBe(true);
+    expect(keybindingMatches(press("o", { ctrlKey: true }), "Mod+Shift+O", false)).toBe(false);
+    expect(keybindingMatches(press("K", { ctrlKey: true, shiftKey: true }), "Mod+K", false)).toBe(false);
+    expect(keybindingMatches(press("k", { ctrlKey: true, altKey: true }), "Mod+K", false)).toBe(false);
   });
 
-  it("includes dedicated Boards and Session Vault navigation defaults and overrides", () => {
-    const resolved = resolveKeybindings({ openSessionVault: "Mod+Shift+V" });
-    expect(resolved.openBoards).toBe("Alt+G");
-    expect(resolved.openSessionVault).toBe("Mod+Shift+V");
-    expect(keybindingMatches(keyEvent({ key: "g", altKey: true }), resolved.openBoards)).toBe(true);
-    expect(keybindingMatches(keyEvent({ key: "v", metaKey: true, shiftKey: true }), resolved.openSessionVault)).toBe(true);
+  it("finds a sign that needs Shift on another keyboard, such as / on a German one", () => {
+    expect(keybindingMatches(press("/", { ctrlKey: true, shiftKey: true, code: "Digit7" }), "Mod+/", false)).toBe(true);
   });
 
-  it("formats platform labels without changing stored chords", () => {
-    expect(formatKeybinding("Mod+Shift+N", true)).toBe("Cmd+Shift+N");
-    expect(formatKeybinding("Mod+Shift+N", false)).toBe("Ctrl+Shift+N");
+  it("uses the place of the key when the layout has no Latin letters", () => {
+    expect(keybindingMatches(press("\u043b", { ctrlKey: true, code: "KeyK" }), "Mod+K", false)).toBe(true);
+    expect(keybindingMatches(press("q", { ctrlKey: true, code: "KeyA" }), "Mod+A", false)).toBe(false);
+  });
+});
+
+describe("choosing new keys", () => {
+  const capture = (event: KeyboardEvent, mac = true) => captureKeybinding(event, "newThread", KEYBINDING_DEFAULTS, mac);
+
+  it("waits while only modifier keys are down", () => {
+    expect(capture(press("Meta", { metaKey: true }))).toEqual({ state: "waiting" });
+    expect(capture(press("Shift", { metaKey: true, shiftKey: true }))).toEqual({ state: "waiting" });
   });
 
-  it("matches Option shortcuts on a Mac, where Option changes the typed letter", () => {
-    const press = (key: string, code: string) => new KeyboardEvent("keydown", { key, code, altKey: true });
-    expect(keybindingMatches(press("\u00e5", "KeyA"), "Alt+A")).toBe(true);
-    expect(keybindingMatches(press("\u00a1", "Digit1"), "Alt+1")).toBe(true);
-    expect(keybindingMatches(press("\u00df", "KeyS"), "Alt+A")).toBe(false);
-    expect(keybindingMatches(new KeyboardEvent("keydown", { key: "q", code: "KeyA" }), "A")).toBe(false);
+  it("takes free keys", () => {
+    expect(capture(press("u", { metaKey: true }))).toEqual({ state: "ok", chord: "Mod+U" });
+    expect(capture(press("U", { ctrlKey: true, shiftKey: true }), false)).toEqual({ state: "ok", chord: "Mod+Shift+U" });
+    expect(capture(press("?", { metaKey: true, shiftKey: true }))).toEqual({ state: "ok", chord: "Mod+?" });
   });
 
-  it("leaves letters typed with Option in a text field alone", () => {
-    const field = document.body.appendChild(document.createElement("textarea"));
-    let matched = true;
-    field.addEventListener("keydown", (event) => { matched = keybindingMatches(event, "Alt+A"); });
-    field.dispatchEvent(new KeyboardEvent("keydown", { key: "\u0105", code: "KeyA", altKey: true }));
-    field.remove();
-    expect(matched).toBe(false);
+  it("takes the keys the action already has", () => {
+    expect(capture(press("o", { metaKey: true, shiftKey: true }))).toEqual({ state: "ok", chord: "Mod+Shift+O" });
+  });
+
+  it.each([
+    ["no Command key", press("u"), "Hold \u2318 and press a letter, a number or a sign."],
+    ["Option", press("u", { metaKey: true, altKey: true }), "Hold \u2318 and press a letter, a number or a sign."],
+    ["Control on a Mac", press("u", { ctrlKey: true }), "Hold \u2318 and press a letter, a number or a sign."],
+    ["an arrow key", press("ArrowUp", { metaKey: true }), "Hold \u2318 and press a letter, a number or a sign."],
+    ["a new tab", press("t", { metaKey: true }), "Chrome uses \u2318T."],
+    ["a new Incognito window", press("N", { metaKey: true, shiftKey: true }), "Chrome uses \u21e7\u2318N."],
+    ["a tab number", press("3", { metaKey: true }), "Chrome uses \u23183."],
+    ["quit", press("q", { metaKey: true }), "Your computer uses \u2318Q."],
+    ["copy", press("c", { metaKey: true }), "Your computer uses \u2318C."],
+    ["keys of another action", press("k", { metaKey: true }), "\u2318K is already used for \u201cSearch and commands\u201d."],
+  ])("refuses %s and says why", (_name, event, reason) => {
+    expect(capture(event)).toEqual({ state: "refused", reason });
+  });
+
+  it("names the keys of Windows and Linux", () => {
+    expect(capture(press("u"), false)).toEqual({ state: "refused", reason: "Hold Ctrl and press a letter, a number or a sign." });
+    expect(capture(press("w", { ctrlKey: true }), false)).toEqual({ state: "refused", reason: "Chrome uses Ctrl+W." });
+    expect(capture(press("q", { ctrlKey: true }), false)).toEqual({ state: "ok", chord: "Mod+Q" });
+  });
+});
+
+describe("saved shortcuts", () => {
+  it("keeps a good one and drops unknown actions", () => {
+    const resolved = resolveKeybindings({ newThread: "Mod+Shift+U", openBoards: "Alt+G" });
+    expect(resolved).toEqual({ ...KEYBINDING_DEFAULTS, newThread: "Mod+Shift+U" });
+  });
+
+  it.each(["Mod+Shift+N", "Alt+N", "Mod+Alt+T", "Bad+Chord", "", 7, null, "Mod+"])("goes back to the default for %j", (saved) => {
+    expect(resolveKeybindings({ newThread: saved }).newThread).toBe(KEYBINDING_DEFAULTS.newThread);
+  });
+
+  it("goes back to the default when two actions would share keys", () => {
+    expect(resolveKeybindings({ newThread: "Mod+K" })).toEqual(KEYBINDING_DEFAULTS);
+    expect(resolveKeybindings({ newThread: "Mod+U", openSettings: "Mod+U" })).toEqual(KEYBINDING_DEFAULTS);
+  });
+
+  it("allows two actions that changed places", () => {
+    const swapped = { commandPalette: "Mod+J", toggleTerminal: "Mod+K" };
+    expect(resolveKeybindings(swapped)).toEqual({ ...KEYBINDING_DEFAULTS, ...swapped });
   });
 });

@@ -3,19 +3,13 @@ import { toast } from "sonner";
 import { X, Search } from "lucide-react";
 import type { BrokerClient, Capabilities } from "../lib/protocol";
 import { activeProfileForHarness, modelsForProfile, profilesForHarness, userErrorMessage } from "../lib/protocol";
-import {
-  KEYBINDING_DEFAULTS,
-  KEYBINDING_LABELS,
-  normalizeChord,
-  resolveKeybindings,
-  type KeybindingAction,
-} from "../lib/keybindings";
 import { isWasmCoreReady } from "../lib/wasm-core";
 import type { ViewId } from "./view-types";
 import { LoadingState } from "../components/ui";
 import { THEME_LABELS, THEME_PREFERENCES, type ResolvedTheme, type ThemePreference } from "../lib/theme";
 import { McpSettingsPane } from "./McpSettingsPane";
 import { HostsSettings } from "./HostsSettings";
+import { ShortcutsPane } from "./ShortcutsPane";
 import { ProviderAccountsPane, UsageSettingsPane } from "./SettingsPanes";
 import { RuntimeConnectionCard } from "./Views";
 import type { InspectorTab } from "./RightInspector";
@@ -26,7 +20,7 @@ export type SettingsSectionId =
   | "appearance"
   | "chat"
   | "diffs"
-  | "keybindings"
+  | "shortcuts"
   | "voice"
   | "providers"
   | "threads"
@@ -52,7 +46,7 @@ const SECTIONS: SectionDef[] = [
   { id: "appearance", group: "Workspace", label: "Appearance" },
   { id: "chat", group: "Workspace", label: "Chat" },
   { id: "diffs", group: "Workspace", label: "Diffs and pull requests" },
-  { id: "keybindings", group: "Workspace", label: "Keybindings" },
+  { id: "shortcuts", group: "Workspace", label: "Shortcuts" },
   { id: "voice", group: "Workspace", label: "Voice" },
   { id: "providers", group: "Agents", label: "Providers" },
   { id: "threads", group: "Agents", label: "Threads" },
@@ -92,6 +86,7 @@ export function SettingsModal({
   onOpenView,
   onOpenInspector,
   onShowTour,
+  requestedSection,
 }: {
   open: boolean;
   onClose: () => void;
@@ -105,6 +100,8 @@ export function SettingsModal({
   onOpenView?: (view: ViewId) => void;
   onOpenInspector?: (tab: InspectorTab) => void;
   onShowTour?: () => void;
+  /** Opens the window at this section. Without it the last section shows. */
+  requestedSection?: SettingsSectionId | null;
 }) {
   const [section, setSection] = useState<SettingsSectionId>(() => {
     try {
@@ -117,10 +114,8 @@ export function SettingsModal({
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(false);
   const [settingsData, setSettingsData] = useState<Record<string, any> | null>(null);
-  const [kbSaving, setKbSaving] = useState(false);
   const [savingCount, setSavingCount] = useState(0);
   const activeThemePreference: ThemePreference = themePreference ?? theme;
-  const [kbDraft, setKbDraft] = useState<Record<string, string>>({});
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const onCloseRef = useRef(onClose);
@@ -158,6 +153,10 @@ export function SettingsModal({
       // Ignore storage failures in restricted contexts.
     }
   }, [section]);
+
+  useEffect(() => {
+    if (open && requestedSection) setSection(requestedSection);
+  }, [open, requestedSection]);
 
   useEffect(() => {
     if (!open) return;
@@ -227,7 +226,6 @@ export function SettingsModal({
           preferencesRef.current = loadedPrefs;
           confirmedPreferencesRef.current = loadedPrefs;
           onPreferencesChangeRef.current?.(loadedPrefs);
-          setKbDraft(resolveKeybindings(loadedPrefs.keybindings));
         }
       }
       setLoading(false);
@@ -322,7 +320,6 @@ export function SettingsModal({
     }
   };
 
-  const resolvedBindings = resolveKeybindings(prefs.keybindings);
   const diffDefaults = (prefs.diff_defaults && typeof prefs.diff_defaults === "object" ? prefs.diff_defaults : {}) as Record<string, unknown>;
 
   const harnesses = capabilities?.harnesses ?? [];
@@ -344,33 +341,6 @@ export function SettingsModal({
   if (!harnessOptions.some((item) => item.id === storedDefaultHarness)) {
     harnessOptions.unshift({ id: storedDefaultHarness, label: storedDefaultHarness });
   }
-
-  const saveKeybindings = async () => {
-    if (kbSaving) return;
-    const cleaned: Record<string, string> = {};
-    const claimed = new Map<string, KeybindingAction>();
-    for (const action of Object.keys(KEYBINDING_DEFAULTS) as KeybindingAction[]) {
-      const raw = kbDraft[action] ?? resolvedBindings[action];
-      const norm = normalizeChord(raw);
-      if (!norm) {
-        toast.error(`Invalid shortcut for ${KEYBINDING_LABELS[action]}: ${raw}`);
-        return;
-      }
-      const clash = claimed.get(norm);
-      if (clash) {
-        toast.error(`${KEYBINDING_LABELS[action]} and ${KEYBINDING_LABELS[clash]} cannot both use ${norm}`);
-        return;
-      }
-      claimed.set(norm, action);
-      cleaned[action] = norm;
-    }
-    setKbSaving(true);
-    try {
-      await patchPreference({ keybindings: cleaned });
-    } finally {
-      setKbSaving(false);
-    }
-  };
 
   return (
     <div
@@ -787,45 +757,7 @@ export function SettingsModal({
               </div>
             )}
 
-            {section === "keybindings" && (
-              <div data-testid="settings-keybindings-pane" style={{ display: "flex", flexDirection: "column", gap: 8, fontSize: 13 }}>
-                {(Object.keys(KEYBINDING_DEFAULTS) as KeybindingAction[]).map((action) => (
-                  <label key={action} style={{ display: "grid", gridTemplateColumns: "1fr 160px", gap: 8, alignItems: "center" }}>
-                    <span>{KEYBINDING_LABELS[action]}</span>
-                    <input
-                      data-testid={`keybinding-input-${action}`}
-                      value={kbDraft[action] ?? resolvedBindings[action]}
-                      onChange={(e) => {
-                        loadDirtyRef.current = true;
-                        setKbDraft((prev) => ({ ...prev, [action]: e.target.value }));
-                      }}
-                      style={{ padding: "4px 8px", borderRadius: 6, border: "1px solid var(--border)", background: "transparent", color: "inherit" }}
-                    />
-                  </label>
-                ))}
-                <div style={{ display: "flex", gap: 8, paddingTop: 6 }}>
-                  <button
-                    type="button"
-                    data-testid="keybindings-save"
-                    disabled={kbSaving}
-                    onClick={() => void saveKeybindings()}
-                  >
-                    {kbSaving ? <span className="spinner" aria-hidden="true" /> : null}
-                    Save keybindings
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="keybindings-reset"
-                    onClick={() => {
-                      setKbDraft({ ...KEYBINDING_DEFAULTS });
-                      void patchPreference({ keybindings: { ...KEYBINDING_DEFAULTS } });
-                    }}
-                  >
-                    Reset defaults
-                  </button>
-                </div>
-              </div>
-            )}
+            {section === "shortcuts" && <ShortcutsPane saved={prefs.keybindings} onChange={(next) => void patchPreference({ keybindings: next })} />}
 
             {(section === "diffs" || section === "source_control") && (
               <div data-testid="settings-diffs-pane" style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 13 }}>
@@ -943,7 +875,7 @@ export function SettingsModal({
               </div>
             )}
 
-            {!["connection", "appearance", "chat", "voice", "people", "usage", "mcp", "devices", "remote_connect", "keybindings", "diffs", "source_control", "browser", "projects", "providers", "threads", "scheduled"].includes(section) && (
+            {!["connection", "appearance", "chat", "voice", "people", "usage", "mcp", "devices", "remote_connect", "shortcuts", "diffs", "source_control", "browser", "projects", "providers", "threads", "scheduled"].includes(section) && (
               <div style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 13 }}>
                 <div>
                   Control plane engine: <strong>{settingsData?.host?.engine ?? "openbrowser-broker"}</strong>

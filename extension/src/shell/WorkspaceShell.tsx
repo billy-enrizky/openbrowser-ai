@@ -10,7 +10,7 @@ import { createAuditedTab } from "../lib/tab-actions";
 import { flushPendingTabAudits, subscribePendingTabAuditCount, tabAuditOrigin } from "../lib/tab-audit";
 import { consumeUserBrowserRequestToken, safeActivityId } from "../lib/tab-activity";
 import { listDecoratedTabs } from "../lib/tab-aliases";
-import { formatKeybinding, keybindingMatches, resolveKeybindings } from "../lib/keybindings";
+import { formatKeybinding, KEYBINDING_ACTIONS, KEYBINDING_LABELS, keybindingMatches, resolveKeybindings, type KeybindingAction } from "../lib/keybindings";
 import { isThemePreference, nextThemePreference, resolveTheme, type ResolvedTheme, type ThemePreference } from "../lib/theme";
 import { initWasmCore } from "../lib/wasm-core";
 import { clampInspectorWidth, clampThreadSidebarWidth, INSPECTOR_DEFAULT, THREAD_SIDEBAR_DEFAULT, useWorkspaceStore } from "../state/store";
@@ -30,7 +30,7 @@ import { PluginsView } from "./PluginsView";
 import { NewThreadModal } from "./NewThreadModal";
 import { ProjectSourceSheet } from "./ProjectSourceSheet";
 import { SessionVaultView } from "./SessionVaultView";
-import { SettingsModal } from "./SettingsModal";
+import { SettingsModal, type SettingsSectionId } from "./SettingsModal";
 import { ThreadList, type ThreadRowAction } from "./ThreadList";
 import { useThreadList } from "./useThreadList";
 import { ViewsMenu } from "./ViewsMenu";
@@ -216,6 +216,7 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
   const [searchQuery, setSearchQuery] = useState(initialUrl.searchQuery);
   const [reviewApprovalId, setReviewApprovalId] = useState<string | null>(null);
   const [threadAction, setThreadAction] = useState<ThreadRowAction | null>(null);
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId | null>(null);
   const threadActionRef = useRef<ThreadRowAction | null>(null);
 
   const refreshApprovals = useCallback(async () => {
@@ -252,7 +253,11 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
   });
   const theme: ResolvedTheme = resolveTheme(themePreference, prefersLight);
   const themeStoredRef = useRef(false);
-  const setTheme = useCallback((next: ThemePreference) => setThemePreference(next), []);
+  const setTheme = useCallback((next: ThemePreference) => {
+    // From here on the saved settings of the local program may not replace this choice.
+    themeStoredRef.current = true;
+    setThemePreference(next);
+  }, []);
   const [runState, setRunState] = useState<{ status: string; runId?: string; usage?: UsageBreakdown }>({ status: "idle" });
   const [stoppingRun, setStoppingRun] = useState(false);
   const [firstAnswer, setFirstAnswer] = useState(false);
@@ -988,28 +993,37 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
     }
   };
 
+  const openSettings = (section?: SettingsSectionId) => {
+    setSettingsSection(section ?? null);
+    openOverlay("settings");
+  };
+  const toggleThreads = () => setThreadListOpen((open) => !open);
+  const toggleTerminal = () => (inspectorOpen && inspectorTab === "Terminal" ? closeInspector() : openInspector("Terminal"));
+  const hint = (label: string, action: KeybindingAction) => `${label} (${formatKeybinding(keybindings[action])})`;
+
   const commandActions: CommandAction[] = [
     { id: "new-thread", label: "New thread", shortcut: formatKeybinding(keybindings.newThread), run: openNewThread },
-    { id: "new-terminal", label: "Open terminal inspector", shortcut: formatKeybinding(keybindings.newTerminal), run: () => openInspector("Terminal") },
-    { id: "new-browser-tab", label: "New browser tab", shortcut: formatKeybinding(keybindings.newBrowserTab), run: createBrowserTab },
-    { id: "approve", label: "Review first pending approval", shortcut: formatKeybinding(keybindings.reviewApproval), run: reviewFirstPending },
-    { id: "stop", label: "Stop active terminal", shortcut: formatKeybinding(keybindings.stopActive), run: stopActiveTerminal },
+    { id: "new-terminal", label: KEYBINDING_LABELS.toggleTerminal, shortcut: formatKeybinding(keybindings.toggleTerminal), run: toggleTerminal },
+    { id: "new-browser-tab", label: "New browser tab", run: createBrowserTab },
+    { id: "approve", label: "Review first pending approval", run: reviewFirstPending },
+    { id: "stop", label: "Stop active terminal", run: stopActiveTerminal },
     { id: "projects", label: "Go to Projects", run: () => navigate("projects") },
     { id: "threads", label: "Go to Threads and Tasks", run: () => navigate("threads") },
     { id: "bots", label: "Go to Bots", run: () => navigate("bots") },
     { id: "automations", label: "Go to Automations and Bots", run: () => navigate("automations") },
     { id: "connectors", label: "Go to Connectors", run: () => navigate("connectors") },
-    { id: "artifacts", label: "Go to Artifacts", shortcut: formatKeybinding(keybindings.openArtifacts), run: () => navigate("artifacts") },
+    { id: "artifacts", label: "Go to Artifacts", run: () => navigate("artifacts") },
     { id: "skills", label: "Go to Skills, Extensions, Plugins", run: () => navigate("skills") },
-    { id: "plugins", label: "Go to Plugins", shortcut: formatKeybinding(keybindings.openPlugins), run: () => navigate("plugins") },
-    { id: "boards", label: "Go to Boards", shortcut: formatKeybinding(keybindings.openBoards), run: () => navigate("boards") },
+    { id: "plugins", label: "Go to Plugins", run: () => navigate("plugins") },
+    { id: "boards", label: "Go to Boards", run: () => navigate("boards") },
     { id: "imports", label: "Go to Imports", run: () => navigate("imports") },
-    { id: "session-vault", label: "Go to Session Vault", shortcut: formatKeybinding(keybindings.openSessionVault), run: () => navigate("session-vault") },
-    { id: "search", label: "Search workspace", shortcut: formatKeybinding(keybindings.searchWorkspace), run: () => navigate("search") },
-    { id: "settings", label: "Open settings", shortcut: formatKeybinding(keybindings.openSettings), run: () => openOverlay("settings") },
+    { id: "session-vault", label: "Go to Session Vault", run: () => navigate("session-vault") },
+    { id: "search", label: "Search workspace", run: () => navigate("search") },
+    { id: "settings", label: "Open settings", shortcut: formatKeybinding(keybindings.openSettings), run: () => openSettings() },
     { id: "add-project-source", label: "Add project source", run: () => openOverlay("project-source") },
     { id: "inspector", label: inspectorOpen ? "Hide inspector" : "Show inspector", run: toggleInspector },
-    { id: "threads-panel", label: threadListOpen ? "Hide thread list" : "Show thread list", run: () => setThreadListOpen(!threadListOpen) },
+    { id: "threads-panel", label: threadListOpen ? "Hide threads" : "Show threads", shortcut: formatKeybinding(keybindings.toggleThreads), run: toggleThreads },
+    { id: "shortcuts", label: KEYBINDING_LABELS.showShortcuts, shortcut: formatKeybinding(keybindings.showShortcuts), run: () => openSettings("shortcuts") },
     { id: "theme", label: theme === "dark" ? "Switch to light theme" : "Switch to dark theme", run: () => setTheme(nextThemePreference(theme)) },
     ...projects.slice(0, 40).map((item) => ({
       id: `project-${item.id || item.path}`,
@@ -1028,78 +1042,33 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
     })),
   ];
 
+  const shortcutActions: Record<KeybindingAction, () => void> = {
+    commandPalette: () => openOverlay("palette"),
+    newThread: openNewThread,
+    openSettings: () => openSettings(),
+    toggleThreads,
+    toggleTerminal,
+    showShortcuts: () => openSettings("shortcuts"),
+  };
+  const onShortcut = (event: KeyboardEvent) => {
+    const action = KEYBINDING_ACTIONS.find((item) => keybindingMatches(event, keybindings[item]));
+    if (!action) return;
+    if (paletteOpen && action === "commandPalette") {
+      event.preventDefault();
+      closeOverlay();
+      return;
+    }
+    if (overlayBlocksShortcuts(overlayState)) return;
+    event.preventDefault();
+    shortcutActions[action]();
+  };
+  const onShortcutRef = useRef(onShortcut);
+  onShortcutRef.current = onShortcut;
   useEffect(() => {
-    const listener = (event: KeyboardEvent) => {
-      if (keybindingMatches(event, keybindings.commandPalette)) {
-        if (paletteOpen) {
-          event.preventDefault();
-          closeOverlay();
-          return;
-        }
-        if (overlayBlocksShortcuts(overlayState)) return;
-        event.preventDefault();
-        openOverlay("palette");
-        return;
-      }
-      if (overlayBlocksShortcuts(overlayState)) return;
-      if (keybindingMatches(event, keybindings.newThread)) {
-        event.preventDefault();
-        openNewThread();
-        return;
-      }
-      if (keybindingMatches(event, keybindings.searchWorkspace)) {
-        event.preventDefault();
-        navigate("search");
-        return;
-      }
-      if (keybindingMatches(event, keybindings.openArtifacts)) {
-        event.preventDefault();
-        navigate("artifacts");
-        return;
-      }
-      if (keybindingMatches(event, keybindings.openPlugins)) {
-        event.preventDefault();
-        navigate("plugins");
-        return;
-      }
-      if (keybindingMatches(event, keybindings.openBoards)) {
-        event.preventDefault();
-        navigate("boards");
-        return;
-      }
-      if (keybindingMatches(event, keybindings.openSessionVault)) {
-        event.preventDefault();
-        navigate("session-vault");
-        return;
-      }
-      if (keybindingMatches(event, keybindings.openSettings)) {
-        event.preventDefault();
-        openOverlay("settings");
-        return;
-      }
-      if (keybindingMatches(event, keybindings.newBrowserTab)) {
-        event.preventDefault();
-        void createBrowserTab();
-        return;
-      }
-      if (keybindingMatches(event, keybindings.reviewApproval)) {
-        event.preventDefault();
-        void reviewFirstPending();
-        return;
-      }
-      if (keybindingMatches(event, keybindings.stopActive)) {
-        event.preventDefault();
-        void stopActiveTerminal();
-        return;
-      }
-      if (keybindingMatches(event, keybindings.newTerminal)) {
-        event.preventDefault();
-        openInspector("Terminal");
-      }
-    };
+    const listener = (event: KeyboardEvent) => onShortcutRef.current(event);
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
-  }, [broker.status, keybindings, navigate, openInspector, project, overlayState, paletteOpen, closeOverlay, openOverlay, openNewThread, reviewFirstPending, stopActiveTerminal, createBrowserTab]);
+  }, []);
 
   const finishSetup = useCallback(async () => {
     await loadCapabilities();
@@ -1122,7 +1091,6 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
         open={paletteOpen}
         onOpenChange={(open) => (open ? openOverlay("palette") : closeOverlay())}
         actions={commandActions}
-        shortcut=""
       />
       <SettingsModal
         open={settingsModalOpen}
@@ -1137,6 +1105,7 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
         onOpenView={(view) => { closeOverlay(); navigate(view); }}
         onOpenInspector={(tab) => { closeOverlay(); openInspector(tab); }}
         onShowTour={showTourAgain}
+        requestedSection={settingsSection}
       />
       <ProjectSourceSheet
         open={projectSourceOpen}
@@ -1179,7 +1148,7 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
               broker={broker}
               projectId={project ? project.id || project.path : undefined}
               worktreeId={inspectorWorktreeId || undefined}
-              onAddProjectScript={() => openOverlay("settings")}
+              onAddProjectScript={() => openSettings()}
             />
           )}
           <Button
@@ -1187,11 +1156,11 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
             variant="ghost"
             size="icon"
             aria-label={threadListOpen ? "Hide thread list" : "Show thread list"}
-            title={threadListOpen ? "Hide sidebar" : "Show sidebar"}
+            title={hint(threadListOpen ? "Hide threads" : "Show threads", "toggleThreads")}
             aria-controls="workspace-thread-list"
             aria-expanded={threadListOpen}
             data-testid="toggle-thread-list"
-            onClick={() => setThreadListOpen(!threadListOpen)}
+            onClick={toggleThreads}
           >
             {threadListOpen ? <ChevronLeft size={15} /> : <ChevronRight size={15} />}
           </Button>
@@ -1199,10 +1168,10 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
             <FolderPlus size={15} />
           </Button>
           <ViewsMenu active={activeView} onNavigate={navigate} />
-          <Button variant="ghost" size="icon" aria-label="Open settings" title="Settings (Ctrl ,)" data-testid="topbar-settings-modal" onClick={() => openOverlay("settings")}>
+          <Button variant="ghost" size="icon" aria-label="Open settings" title={hint("Settings", "openSettings")} data-testid="topbar-settings-modal" onClick={() => openSettings()}>
             <SlidersHorizontal size={15} />
           </Button>
-          <Button className="topbar-command" variant="ghost" size="icon" aria-label="Commands" title="Commands (Ctrl K)" onClick={() => dispatchOverlay({ type: "toggle-palette" })}>
+          <Button className="topbar-command" variant="ghost" size="icon" aria-label="Commands" title={hint("Search and commands", "commandPalette")} onClick={() => dispatchOverlay({ type: "toggle-palette" })}>
             <Command size={15} />
           </Button>
           <Button className="topbar-search" variant="ghost" size="icon" aria-label="Search" title="Search workspace" onClick={() => navigate("search")}>
@@ -1261,7 +1230,7 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
             {activeView === "connectors" ? <ConnectorsView broker={broker} /> : null}
             {activeView === "artifacts" ? <ArtifactsView broker={broker} /> : null}
             {activeView === "skills" ? <SkillsView broker={broker} /> : null}
-            {activeView === "plugins" ? <PluginsView broker={broker} shortcut={formatKeybinding(keybindings.openPlugins)} /> : null}
+            {activeView === "plugins" ? <PluginsView broker={broker}  /> : null}
             {activeView === "boards" ? <BoardsView broker={broker} /> : null}
             {activeView === "imports" ? <ImportsView broker={broker} /> : null}
             {activeView === "session-vault" ? <SessionVaultView broker={broker} onOpenThread={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }} /> : null}

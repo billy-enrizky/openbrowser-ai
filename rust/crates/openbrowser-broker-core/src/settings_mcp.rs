@@ -254,6 +254,9 @@ impl BrokerPreferences {
             if kb.len() > 128 {
                 return Err("keybindings map exceeds limit".into());
             }
+            // An older version saved shortcuts for screens that are gone.
+            self.keybindings
+                .retain(|action, _| KEYBINDING_ACTIONS.contains(&action.as_str()));
             for (action, chord) in kb {
                 if !KEYBINDING_ACTIONS.contains(&action.as_str()) {
                     return Err(format!("unknown keybinding action '{action}'"));
@@ -302,19 +305,13 @@ impl BrokerPreferences {
 }
 
 /// EX37: Keybinding actions accepted by `settings.patch`. Mirrors extension/src/lib/keybindings.ts.
-pub const KEYBINDING_ACTIONS: [&str; 12] = [
-    "newThread",
-    "newTerminal",
-    "newBrowserTab",
-    "reviewApproval",
-    "stopActive",
-    "searchWorkspace",
-    "openArtifacts",
-    "openPlugins",
-    "openBoards",
-    "openSessionVault",
-    "openSettings",
+pub const KEYBINDING_ACTIONS: [&str; 6] = [
     "commandPalette",
+    "newThread",
+    "openSettings",
+    "toggleThreads",
+    "toggleTerminal",
+    "showShortcuts",
 ];
 
 /// EX37: Normalizes a keybinding chord to canonical `Modifiers+Key` form.
@@ -1620,51 +1617,39 @@ mod tests {
         assert!(!prefs.keybindings.contains_key("newThread"));
         assert!(prefs.keybindings.contains_key("commandPalette"));
 
-        // The full extension defaults map must be accepted so SettingsModal save and reset never fail.
-        prefs
-            .apply_patch(&serde_json::json!({
-                "keybindings": {
-                    "newThread": "Mod+Shift+N",
-                    "newTerminal": "Alt+N",
-                    "newBrowserTab": "Alt+B",
-                    "reviewApproval": "Alt+A",
-                    "stopActive": "Alt+S",
-                    "searchWorkspace": "Mod+Shift+F",
-                    "openArtifacts": "Alt+R",
-                    "openPlugins": "Alt+P",
-                    "openBoards": "Alt+G",
-                    "openSessionVault": "Alt+V",
-                    "openSettings": "Mod+,",
-                    "commandPalette": "Mod+K"
-                }
-            }))
-            .unwrap();
-        assert_eq!(prefs.keybindings.get("openArtifacts").unwrap(), "Alt+R");
-        assert_eq!(prefs.keybindings.get("openPlugins").unwrap(), "Alt+P");
-        assert_eq!(prefs.keybindings.get("openBoards").unwrap(), "Alt+G");
-        assert_eq!(prefs.keybindings.get("openSessionVault").unwrap(), "Alt+V");
+        // Every action of the extension is accepted, so changing a shortcut never fails.
+        for action in KEYBINDING_ACTIONS {
+            prefs
+                .apply_patch(&serde_json::json!({"keybindings": {action: "Mod+Shift+U"}}))
+                .unwrap();
+        }
+        for refused in [
+            serde_json::json!({"keybindings": {"openBoards": "Mod+G"}}),
+            serde_json::json!({"keybindings": {"newThread": "Mod+Mod"}}),
+            serde_json::json!({"keybindings": {"newThread": "Mod+Ctrl+P"}}),
+            serde_json::json!({"keybindings": {"newThread": "Escape"}}),
+            serde_json::json!({"keybindings": {"newThread": 42}}),
+            serde_json::json!({"open_links_behavior": "popup"}),
+            serde_json::json!({"diff_defaults": []}),
+        ] {
+            assert!(prefs.apply_patch(&refused).is_err(), "{refused}");
+        }
+    }
 
-        assert!(prefs
-            .apply_patch(&serde_json::json!({"keybindings": {"unknownAction": "Mod+K"}}))
-            .is_err());
-        assert!(prefs
-            .apply_patch(&serde_json::json!({"keybindings": {"newThread": "Mod+Mod"}}))
-            .is_err());
-        assert!(prefs
-            .apply_patch(&serde_json::json!({"keybindings": {"newThread": "Mod+Ctrl+P"}}))
-            .is_err());
-        assert!(prefs
-            .apply_patch(&serde_json::json!({"keybindings": {"newThread": "Escape"}}))
-            .is_err());
-        assert!(prefs
-            .apply_patch(&serde_json::json!({"keybindings": {"newThread": 42}}))
-            .is_err());
-        assert!(prefs
-            .apply_patch(&serde_json::json!({"open_links_behavior": "popup"}))
-            .is_err());
-        assert!(prefs
-            .apply_patch(&serde_json::json!({"diff_defaults": []}))
-            .is_err());
+    #[test]
+    fn settings_patch_forgets_shortcuts_of_removed_actions() {
+        let mut prefs = BrokerPreferences::default();
+        prefs
+            .keybindings
+            .insert("openBoards".into(), "Alt+G".into());
+        prefs.keybindings.insert("newThread".into(), "Mod+U".into());
+        prefs
+            .apply_patch(&serde_json::json!({"keybindings": {"openSettings": "Mod+Shift+S"}}))
+            .unwrap();
+        assert_eq!(
+            prefs.keybindings.keys().collect::<Vec<_>>(),
+            ["newThread", "openSettings"]
+        );
     }
 
     #[test]

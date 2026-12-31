@@ -343,13 +343,11 @@ export function ToolActivity({
   expanded,
   onToggle,
   runId,
-  showShortcutHint = false,
 }: {
   tools: RunTool[];
   expanded?: boolean;
   onToggle?: () => void;
   runId?: string;
-  showShortcutHint?: boolean;
 }) {
   const [localExpanded, setLocalExpanded] = useState(false);
   const [expandedItems, setExpandedItems] = useState<Record<string, boolean>>({});
@@ -390,7 +388,7 @@ export function ToolActivity({
         data-testid="run-tool-toggle"
         aria-expanded={isExpanded}
         aria-controls={isExpanded ? listId : undefined}
-        title={isExpanded ? "Collapse tool calls (Ctrl+T)" : "Expand tool calls (Ctrl+T)"}
+        title={isExpanded ? "Hide the steps" : "Show the steps"}
         onClick={handleToggle}
       >
         <span className="run-tool-chevron" aria-hidden="true">
@@ -405,7 +403,6 @@ export function ToolActivity({
             <code className="run-tool-trigger-preview">{latestPreview}</code>
           </>
         ) : null}
-        {showShortcutHint ? <kbd className="run-tool-shortcut" aria-hidden="true">Ctrl+T</kbd> : null}
       </button>
       {isExpanded ? (
         <div id={listId} className="run-tool-list" role="region" aria-label="Run activity" data-testid="run-tool-list">
@@ -1217,39 +1214,9 @@ export function ThreadsView({
     return map;
   }, [runRecords, lastRun]);
 
-  const ctrlTTargetRunId = useMemo(() => {
-    if (draftRunVisible && runDraft && runDraft.tools.length > 0) return runDraft.run_id;
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-      const message = messages[index];
-      if (message.role !== "assistant" || message.kind === "attachment") continue;
-      const runId = typeof message.metadata?.run_id === "string" ? message.metadata.run_id : null;
-      if (!runId) continue;
-      const run = runFootnotes.get(runId);
-      if (run && Array.isArray(run.tools) && run.tools.length > 0) return run.run_id;
-    }
-    return null;
-  }, [draftRunVisible, runDraft, messages, runFootnotes]);
-
   const toggleToolActivity = useCallback((runId: string) => {
     setExpandedToolRuns((previous) => ({ ...previous, [runId]: !previous[runId] }));
   }, []);
-
-  useEffect(() => {
-    if (!thread) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || !event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
-      if (event.key.toLowerCase() !== "t" && event.code !== "KeyT") return;
-      const target = event.target instanceof Element ? event.target : null;
-      if (target?.closest('[role="dialog"]') || document.querySelector('[role="dialog"]')) return;
-      const focusedRunId = target?.closest<HTMLElement>("[data-tool-run-id]")?.dataset.toolRunId;
-      const targetRunId = focusedRunId || ctrlTTargetRunId;
-      if (!targetRunId) return;
-      event.preventDefault();
-      toggleToolActivity(targetRunId);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [thread?.thread_id, ctrlTTargetRunId, toggleToolActivity]);
 
   const attachFile = async (file: File) => {
     if (!thread || attaching) return;
@@ -1384,7 +1351,6 @@ export function ThreadsView({
                       runId={run.run_id}
                       expanded={Boolean(expandedToolRuns[run.run_id])}
                       onToggle={() => toggleToolActivity(run.run_id)}
-                      showShortcutHint={ctrlTTargetRunId === run.run_id}
                     />
                   ) : null}
                   <AssistantText text={message.content} broker={broker} />
@@ -1448,7 +1414,6 @@ export function ThreadsView({
                   runId={runDraft.run_id}
                   expanded={Boolean(expandedToolRuns[runDraft.run_id])}
                   onToggle={() => toggleToolActivity(runDraft.run_id)}
-                  showShortcutHint={ctrlTTargetRunId === runDraft.run_id}
                 />
                 {runDraft.text ? <AssistantText text={runDraft.text} broker={broker} /> : ACTIVE_RUN_STATUSES.has(runDraft.status) ? <div className="thinking-line"><span /><span /><span /></div> : null}
                 {runDraft.error ? <p className="run-error" role="alert"><CircleAlert size={14} /> {runDraft.error}</p> : null}
