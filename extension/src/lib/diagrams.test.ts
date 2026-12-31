@@ -1,0 +1,207 @@
+import { describe, expect, it } from "vitest";
+import {
+  DIAGRAM_LIMITS,
+  diagramKindForLang,
+  parseDiagram,
+  sanitizeDiagramColor,
+} from "./diagrams";
+
+describe("diagram parsing limits and colors", () => {
+  it("maps only supported fence languages", () => {
+    expect(diagramKindForLang("mermaid")).toBe("mermaid");
+    expect(diagramKindForLang("drawio")).toBe("drawio");
+    expect(diagramKindForLang("draw.io")).toBe("drawio");
+    expect(diagramKindForLang("excalidraw")).toBe("excalidraw");
+    expect(diagramKindForLang("svg")).toBeNull();
+    expect(diagramKindForLang("html")).toBeNull();
+  });
+
+  it("accepts only hex colors and rejects scriptable values", () => {
+    expect(sanitizeDiagramColor("#abc")).toBe("#abc");
+    expect(sanitizeDiagramColor("#112233")).toBe("#112233");
+    expect(sanitizeDiagramColor("url(javascript:alert(1))")).toBeUndefined();
+    expect(sanitizeDiagramColor("red; background:url(https://evil.example)")).toBeUndefined();
+    expect(sanitizeDiagramColor("rgb(0,0,0)")).toBeUndefined();
+    expect(sanitizeDiagramColor(42)).toBeUndefined();
+  });
+
+  it("rejects empty, oversized, and unknown diagram sources", () => {
+    expect(parseDiagram("mermaid", "")).toBeNull();
+    expect(parseDiagram("mermaid", "   ")).toBeNull();
+    expect(parseDiagram("mermaid", "pie title Pets")).toBeNull();
+    const huge = `flowchart TD\n${"A --> B\n".repeat(DIAGRAM_LIMITS.sourceChars)}`;
+    expect(huge.length).toBeGreaterThan(DIAGRAM_LIMITS.sourceChars);
+    expect(parseDiagram("mermaid", huge)).toBeNull();
+  });
+
+  it("rejects diagrams over the node and edge limits", () => {
+    const nodes = Array.from({ length: DIAGRAM_LIMITS.nodes + 2 }, (_, i) => `n${i}[Node ${i}]`).join("\n");
+    expect(parseDiagram("mermaid", `flowchart TD\n${nodes}`)).toBeNull();
+    const edges = Array.from({ length: DIAGRAM_LIMITS.edges + 2 }, (_, i) => `a --> b${i}`).join("\n");
+    expect(parseDiagram("mermaid", `flowchart LR\n${edges}`)).toBeNull();
+  });
+});
+
+describe("mermaid parsing", () => {
+  it("parses a flowchart with shapes, chained edges, labels, and layout bounds", () => {
+    const spec = parseDiagram(
+      "mermaid",
+      [
+        "flowchart TD",
+        "  A[Start here] --> B{Is it ready?}",
+        "  B -->|yes| C((Ship it))",
+        "  B -.->|no| D(Wait)",
+        "  C --> D",
+        "  %% a comment",
+      ].join("\n"),
+    );
+    expect(spec).not.toBeNull();
+    expect(spec!.kind).toBe("mermaid");
+    expect(spec!.nodes.map((node) => node.id)).toEqual(["A", "B", "C", "D"]);
+    expect(spec!.nodes.find((node) => node.id === "A")?.shape).toBe("rect");
+    expect(spec!.nodes.find((node) => node.id === "B")?.shape).toBe("diamond");
+    expect(spec!.nodes.find((node) => node.id === "C")?.shape).toBe("ellipse");
+    expect(spec!.nodes.find((node) => node.id === "D")?.shape).toBe("round");
+    expect(spec!.nodes.find((node) => node.id === "A")?.label).toBe("Start here");
+    const labelled = spec!.edges.find((edge) => edge.label === "yes");
+    expect(labelled?.dashed).toBe(false);
+    expect(spec!.edges.find((edge) => edge.label === "no")?.dashed).toBe(true);
+    // Edges point from the source node center towards the target node center.
+    const a = spec!.nodes.find((node) => node.id === "A")!;
+    const b = spec!.nodes.find((node) => node.id === "B")!;
+    const ab = spec!.edges.find((edge) => edge.label === "");
+    expect(ab?.x1).toBe(a.x + a.w / 2);
+    expect(ab?.y2).toBe(b.y + b.h / 2);
+    expect(b.y).toBeGreaterThan(a.y);
+    expect(spec!.width).toBeLessThanOrEqual(DIAGRAM_LIMITS.canvas);
+    expect(spec!.height).toBeLessThanOrEqual(DIAGRAM_LIMITS.canvas);
+  });
+
+  it("lays out left-to-right graphs and keeps cycles inside the bounded canvas", () => {
+    const spec = parseDiagram("mermaid", "flowchart LR\n  A --> B --> C\n  C --> A\n  C --> D");
+    expect(spec).not.toBeNull();
+    const byId = new Map(spec!.nodes.map((node) => [node.id, node]));
+    expect(byId.get("B")!.x).toBeGreaterThan(byId.get("A")!.x);
+    expect(byId.get("C")!.x).toBeGreaterThan(byId.get("B")!.x);
+    for (const node of spec!.nodes) {
+      expect(node.x).toBeGreaterThanOrEqual(0);
+      expect(node.y).toBeGreaterThanOrEqual(0);
+      expect(node.x + node.w).toBeLessThanOrEqual(DIAGRAM_LIMITS.canvas);
+      expect(node.y + node.h).toBeLessThanOrEqual(DIAGRAM_LIMITS.canvas);
+    }
+  });
+
+  it("parses sequence diagrams with participants and messages", () => {
+    const spec = parseDiagram(
+      "mermaid",
+      [
+        "sequenceDiagram",
+        "  participant C as Client",
+        "  participant S as Server",
+        "  C->>S: GET /tabs",
+        "  S-->>C: 200 ok",
+      ].join("\n"),
+    );
+    expect(spec).not.toBeNull();
+    expect(spec!.nodes.map((node) => node.label)).toEqual(["Client", "Server"]);
+    expect(spec!.edges.map((edge) => edge.label)).toEqual(["GET /tabs", "200 ok"]);
+    expect(spec!.edges[0].dashed).toBe(false);
+    expect(spec!.edges[1].dashed).toBe(true);
+    expect(spec!.edges[0].y1).toBeLessThan(spec!.edges[1].y1);
+  });
+
+  it("parses state diagrams including [*] start and end markers", () => {
+    const spec = parseDiagram(
+      "mermaid",
+      ["stateDiagram-v2", "  [*] --> Idle", "  Idle --> Running: start", "  Running --> [*]"].join("\n"),
+    );
+    expect(spec).not.toBeNull();
+    expect(spec!.nodes.map((node) => node.id)).toEqual(["__start", "Idle", "Running", "__end"]);
+    expect(spec!.nodes.find((node) => node.id === "__start")?.shape).toBe("ellipse");
+    expect(spec!.edges.map((edge) => edge.label)).toEqual(["", "start", ""]);
+  });
+
+  it("strips tags and caps long labels", () => {
+    const long = "x".repeat(400);
+    const spec = parseDiagram("mermaid", `flowchart TD\n  A["<script>alert(1)</script>${long}"]`);
+    expect(spec).not.toBeNull();
+    const label = spec!.nodes[0].label;
+    expect(label).not.toContain("<");
+    expect(label.length).toBeLessThanOrEqual(DIAGRAM_LIMITS.labelChars);
+  });
+});
+
+describe("draw.io parsing", () => {
+  const validXml = `<mxGraphModel><root>
+    <mxCell id="start" value="Start" style="rounded=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1"><mxGeometry x="40" y="40" width="120" height="50" as="geometry"/></mxCell>
+    <mxCell id="check" value="&lt;b&gt;Check&lt;/b&gt; it" style="rhombus;fillColor=url(javascript:alert(1));" vertex="1" parent="1"><mxGeometry x="240" y="40" width="140" height="70" as="geometry"/></mxCell>
+    <mxCell id="edge1" value="pass" style="dashed=1;" edge="1" parent="1" source="start" target="check"><mxGeometry relative="1" as="geometry"/></mxCell>
+  </root></mxGraphModel>`;
+
+  it("parses vertices, edges, labels, and safe colors", () => {
+    const spec = parseDiagram("drawio", validXml);
+    expect(spec).not.toBeNull();
+    expect(spec!.nodes).toHaveLength(2);
+    const start = spec!.nodes.find((node) => node.id === "start")!;
+    expect(start.shape).toBe("round");
+    expect(start.fill).toBe("#dae8fc");
+    const check = spec!.nodes.find((node) => node.id === "check")!;
+    expect(check.shape).toBe("diamond");
+    expect(check.label).toBe("Check it");
+    expect(check.fill).toBeUndefined();
+    expect(spec!.edges).toHaveLength(1);
+    expect(spec!.edges[0].label).toBe("pass");
+    expect(spec!.edges[0].dashed).toBe(true);
+    expect(spec!.nodes.every((node) => node.x >= 0 && node.y >= 0)).toBe(true);
+  });
+
+  it("rejects DOCTYPE, ENTITY, malformed XML, and non-diagrams", () => {
+    expect(parseDiagram("drawio", `<!DOCTYPE x [<!ENTITY e SYSTEM "file:///etc/passwd">]>${validXml}`)).toBeNull();
+    expect(parseDiagram("drawio", "<mxGraphModel><root>")).toBeNull();
+    expect(parseDiagram("drawio", "<svg><rect/></svg>")).toBeNull();
+    expect(parseDiagram("drawio", JSON.stringify({ hello: "world" }))).toBeNull();
+  });
+});
+
+describe("excalidraw parsing", () => {
+  it("parses shapes, bound labels, arrows, and skips deleted elements", () => {
+    const source = JSON.stringify({
+      type: "excalidraw",
+      elements: [
+        { id: "box1", type: "rectangle", x: 100, y: 60, width: 160, height: 80, strokeColor: "#1e1e1e", backgroundColor: "#a5d8ff", roundness: { type: 3 } },
+        { id: "label1", type: "text", x: 120, y: 80, width: 100, height: 20, text: "API", containerId: "box1" },
+        { id: "box2", type: "ellipse", x: 360, y: 60, width: 140, height: 80, strokeColor: "#1e1e1e", backgroundColor: "transparent" },
+        { id: "arrow1", type: "arrow", x: 260, y: 100, points: [[0, 0], [100, 0]], startBinding: { elementId: "box1" }, endBinding: { elementId: "box2" }, strokeStyle: "dashed" },
+        { id: "gone", type: "rectangle", x: 0, y: 0, width: 10, height: 10, isDeleted: true },
+      ],
+    });
+    const spec = parseDiagram("excalidraw", source);
+    expect(spec).not.toBeNull();
+    expect(spec!.nodes.map((node) => node.id)).toEqual(["box1", "box2"]);
+    expect(spec!.nodes[0].label).toBe("API");
+    expect(spec!.nodes[0].shape).toBe("round");
+    expect(spec!.nodes[0].fill).toBe("#a5d8ff");
+    expect(spec!.nodes[1].shape).toBe("ellipse");
+    expect(spec!.nodes[1].fill).toBeUndefined();
+    expect(spec!.edges).toHaveLength(1);
+    expect(spec!.edges[0].dashed).toBe(true);
+    // Bound arrow snaps to shape centers.
+    expect(spec!.edges[0].x1).toBe(spec!.nodes[0].x + spec!.nodes[0].w / 2);
+    expect(spec!.edges[0].x2).toBe(spec!.nodes[1].x + spec!.nodes[1].w / 2);
+  });
+
+  it("rejects malformed JSON, missing elements, and oversized documents", () => {
+    expect(parseDiagram("excalidraw", "{nope")).toBeNull();
+    expect(parseDiagram("excalidraw", "[]")).toBeNull();
+    expect(parseDiagram("excalidraw", JSON.stringify({ elements: "nope" }))).toBeNull();
+    const many = { elements: Array.from({ length: DIAGRAM_LIMITS.elements + 5 }, (_, i) => ({ id: `n${i}`, type: "rectangle", x: 0, y: 0, width: 10, height: 10 })) };
+    expect(parseDiagram("excalidraw", JSON.stringify(many))).toBeNull();
+  });
+
+  it("rejects elements outside the bounded canvas", () => {
+    const source = JSON.stringify({
+      elements: [{ id: "far", type: "rectangle", x: 99999, y: 0, width: 10, height: 10 }],
+    });
+    expect(parseDiagram("excalidraw", source)).toBeNull();
+  });
+});

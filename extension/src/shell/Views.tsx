@@ -7,7 +7,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  ChevronUp,
   CircleAlert,
   Clock3,
   FileText,
@@ -35,7 +34,7 @@ import { THEME_LABELS, THEME_PREFERENCES, type ResolvedTheme, type ThemePreferen
 import { activeProfileForHarness, defaultSelectionForHarness, GIT_NETWORK_TIMEOUT_MS, MAX_ATTACHMENT_CONTENT_CHARS, modelsForProfile, PICK_FOLDER_TIMEOUT_MS, profilesForHarness, selectionForProfile, usageBreakdown, userErrorMessage, type BrokerClient, type Capabilities, type Selection } from "../lib/protocol";
 import { useWorkspaceStore } from "../state/store";
 import { captureMentionPageSnapshot } from "../lib/chrome";
-import { activeSubagents, isActiveSubagent, mergeSubagent, mergeSubagentList, subagentStatusLabel } from "../lib/subagents";
+import { isActiveSubagent, mergeSubagent, mergeSubagentList, subagentStatusLabel } from "../lib/subagents";
 import { eventLabel, type AgentRun, type Automation, type Connector, type ImportedHarness, type ImportedSession, type ImportStatus, type Project, type RunSubagent, type Worktree, type RunTool, type SkillInventory, type Thread, type ThreadMessage, type ThreadQueueState } from "../lib/workspace-types";
 import { SessionMessages } from "./SessionMessages";
 import { HostsSettings } from "./HostsSettings";
@@ -254,36 +253,26 @@ function selectionForThread(thread: Thread, capabilities: Capabilities, fallback
   };
 }
 
-function durationFor(run: AgentRun | RunDraft | null): string {
-  if (!run || !run.started_at_ms) return "";
-  const end = run.finished_at_ms ?? Date.now();
-  const seconds = Math.max(0, Math.round((end - run.started_at_ms) / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
-}
-
-function usageLabel(usage: Record<string, unknown>): string {
+export function usageLabel(usage: Record<string, unknown>): string {
   const breakdown = usageBreakdown(usage);
   if (breakdown.input !== undefined && breakdown.output !== undefined) {
-    return `Input ${breakdown.input.toLocaleString()} / Output ${breakdown.output.toLocaleString()} tokens`;
+    return `Input ${breakdown.input.toLocaleString()} tokens / Output ${breakdown.output.toLocaleString()} tokens`;
   }
   if (breakdown.total !== undefined) {
-    return `Total ${breakdown.total.toLocaleString()} tokens (input/output split not reported)`;
+    return `Total ${breakdown.total.toLocaleString()} tokens (input and output not reported)`;
   }
   if (breakdown.input !== undefined) return `Input ${breakdown.input.toLocaleString()} tokens (output not reported)`;
   if (breakdown.output !== undefined) return `Output ${breakdown.output.toLocaleString()} tokens (input not reported)`;
   return "";
 }
 
-function turnStatusLabel(run: AgentRun | RunDraft | null): string {
+export function turnStatusLabel(run: AgentRun | RunDraft | null): string {
   if (!run) return "";
-  const duration = durationFor(run);
-  if (run.status === "completed") return duration ? `Worked for ${duration}` : "Worked";
-  if (ACTIVE_RUN_STATUSES.has(run.status)) return duration ? `Working for ${duration}` : "Working";
-  if (run.status === "stopped") return duration ? `Stopped after ${duration}` : "Stopped";
-  if (run.status === "failed") return duration ? `Failed after ${duration}` : "Failed";
-  const label = RUN_STATUS_LABEL[run.status] ?? run.status;
-  return duration ? `${label} for ${duration}` : label;
+  if (run.status === "completed") return "Worked";
+  if (ACTIVE_RUN_STATUSES.has(run.status)) return "Working";
+  if (run.status === "stopped") return "Stopped";
+  if (run.status === "failed") return "Failed";
+  return RUN_STATUS_LABEL[run.status] ?? run.status;
 }
 
 function formatToolName(tool: RunTool): string {
@@ -450,7 +439,6 @@ export function ThreadsView({
   onOpenBrowser,
   onRunChange,
   onNeedsSetup,
-  orchestratedWorkers = 0,
 }: {
   broker: BrokerClient;
   thread: Thread | null;
@@ -460,7 +448,6 @@ export function ThreadsView({
   onOpenBrowser?: () => void;
   onRunChange?: (run: AgentRun) => void;
   onNeedsSetup?: () => boolean;
-  orchestratedWorkers?: number;
 }) {
   const store = useWorkspaceStore();
   const capabilities = store.capabilities;
@@ -1321,9 +1308,6 @@ export function ThreadsView({
       ? RUN_STATUS_LABEL[lastRun.status] ?? lastRun.status
       : null;
   const threadStatus = thread.status.charAt(0).toUpperCase() + thread.status.slice(1);
-  const visibleWorkers = runDraft?.subagents ?? lastRun?.subagents ?? [];
-  const runningWorkers = activeSubagents(visibleWorkers);
-  const totalRunningWorkers = runningWorkers.length + orchestratedWorkers;
   const tabRunSource = runDraft ?? (lastRun ? draftFromRun(lastRun) : null);
   const tabRunActive = Boolean(tabRunSource && ACTIVE_RUN_STATUSES.has(tabRunSource.status));
 
@@ -1423,9 +1407,7 @@ export function ThreadsView({
                 <div className="assistant-meta">
                   <span className="working-label">
                     {ACTIVE_RUN_STATUSES.has(runDraft.status) ? <LoaderCircle size={13} className="spin" aria-hidden="true" /> : <Clock3 size={13} aria-hidden="true" />}
-                    {runDraft.timed_out
-                      ? `Timed out${durationFor(runDraft) ? ` after ${durationFor(runDraft)}` : ""}`
-                      : turnStatusLabel(runDraft)}
+                    {runDraft.timed_out ? "Timed out" : turnStatusLabel(runDraft)}
                   </span>
                   {ACTIVE_RUN_STATUSES.has(runDraft.status) ? <span className="working-hint">Esc to stop</span> : null}
                   <span className="assistant-identity">{[selectedHarness?.name, selectedModel?.name].filter(Boolean).join(" / ")}</span>
@@ -1452,12 +1434,12 @@ export function ThreadsView({
                       className="run-worker-summary"
                       data-testid="run-workers-open-inspector"
                       data-subagent-surface="side-panel"
-                      title="Subagents open in the Subagents inspector"
+                      title="Workers open in the Workers inspector"
                       onClick={onOpenWorkers}
                     >
                       <Users size={13} aria-hidden="true" />
                       <span>{runDraft.subagents.length} {runDraft.subagents.length === 1 ? "worker" : "workers"} started</span>
-                      <span className="run-worker-summary-action">Open Subagents</span>
+                      <span className="run-worker-summary-action">Open Workers</span>
                     </button>
                   )
                 ) : null}
@@ -1499,13 +1481,6 @@ export function ThreadsView({
       </div>
 
       <div className="composer-dock">
-        {totalRunningWorkers > 0 ? (
-          <button className="running-workers-pill" data-testid="running-workers-pill" type="button" onClick={onOpenWorkers} aria-label={`Show ${totalRunningWorkers} running ${totalRunningWorkers === 1 ? "worker" : "workers"}`}>
-            <Users size={13} aria-hidden="true" />
-            <span>{totalRunningWorkers} running</span>
-            <ChevronUp size={13} aria-hidden="true" />
-          </button>
-        ) : null}
       {queueState && (queueState.queue.length > 0 || queueState.paused) ? (
         <section className="thread-queue-panel" data-testid="thread-queue-panel" data-paused={queueState.paused ? "true" : "false"} aria-label="Thread queue">
           <div className="thread-queue-head">
@@ -1797,10 +1772,10 @@ export function ThreadsView({
           </div>
         </div>
         {!canRun ? <p className="composer-note">Notes only. Choose a local harness to run an agent.</p> : null}
-        {canRun && activeRun ? <p className="composer-note">Press Esc to stop the run. Runs have no automatic timeout by default.</p> : null}
+        {canRun && activeRun ? <p className="composer-note">Esc stops the run. No automatic timeout.</p> : null}
         {canRun && queuePausedWithPending ? <p className="composer-note" data-testid="queue-paused-note">Queued messages are paused after stop. Resume or cancel them before sending a new message.</p> : null}
         {canRun && selectedHarness?.experimental ? <p className="composer-note">Experimental adapter: CLI help and parser are verified; an authenticated end-to-end run is not yet verified.</p> : null}
-        {canRun && !activeRun && !selectedHarness?.experimental && !queuePausedWithPending ? <p className="composer-note">Mentioned tabs attach a bounded page snapshot to the message, including queued follow-ups, while agent browser access is on. The debugger attaches for the read and detaches after it. Attachments stay in the thread. Runs have no automatic timeout by default.</p> : null}
+        {canRun && !activeRun && !selectedHarness?.experimental && !queuePausedWithPending ? <p className="composer-note">Mentioned tabs attach a bounded snapshot while browser access is on. No automatic timeout.</p> : null}
       </div>
       <div className="composer-context" aria-label="Workspace context">
         {store.host?.name ? (

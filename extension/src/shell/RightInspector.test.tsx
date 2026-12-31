@@ -88,7 +88,7 @@ describe("RightInspector icon tab bar", () => {
       "Files",
       "Diff",
       "Pull Request",
-      "Subagents",
+      "Workers",
       "Approvals",
       "Logs",
       "Devices and Hosts",

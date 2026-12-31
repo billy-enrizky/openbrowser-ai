@@ -5,7 +5,6 @@ import {
   defaultSelectionForHarness,
   MAX_BROKER_MESSAGE_BYTES,
   brokerErrorGuidance,
-  openSidePanelForWindow,
   userErrorMessage,
   usageBreakdown,
   usageTotal,
@@ -511,7 +510,7 @@ describe("durable event cursor", () => {
   it("keeps cursors isolated by namespace", async () => {
     const storage = installStorage();
     seedPaired(storage, "workspace", 9);
-    seedPaired(storage, "sidepanel", 2);
+    seedPaired(storage, "secondary", 2);
     installScriptedSockets((message) => ({
       v: 1,
       type: "resume.ok",
@@ -519,11 +518,11 @@ describe("durable event cursor", () => {
       payload: { protocol: 1, host_id: "host-test", resume_token: "next", events: [], has_more: false },
     }));
     const workspace = new BrokerClient("workspace");
-    const sidepanel = new BrokerClient("sidepanel");
+    const secondary = new BrokerClient("secondary");
     await workspace.restore();
-    await sidepanel.restore();
+    await secondary.restore();
     expect(storage.session.get("openbrowser.broker.lastSeq.workspace")).toEqual({ host_id: "host-test", seq: 9 });
-    expect(storage.session.get("openbrowser.broker.lastSeq.sidepanel")).toEqual({ host_id: "host-test", seq: 2 });
+    expect(storage.session.get("openbrowser.broker.lastSeq.secondary")).toEqual({ host_id: "host-test", seq: 2 });
   });
 });
 
@@ -641,8 +640,8 @@ describe("BrokerClient stable operation ids", () => {
     const reloaded = new BrokerClient("workspace");
     expect(await reloaded.operationIdFor("worktree.cleanup:/repo:path")).toBe(operationId);
 
-    const sidepanel = new BrokerClient("sidepanel");
-    expect(await sidepanel.operationIdFor("worktree.cleanup:/repo:path")).not.toBe(operationId);
+    const secondary = new BrokerClient("secondary");
+    expect(await secondary.operationIdFor("worktree.cleanup:/repo:path")).not.toBe(operationId);
   });
 
   it("clears only the completed logical operation", async () => {
@@ -653,24 +652,6 @@ describe("BrokerClient stable operation ids", () => {
     await client.clearOperationId("worktree.cleanup:a");
     expect([...storage.session.values()]).not.toContain(first);
     expect([...storage.session.values()]).toContain(second);
-  });
-});
-
-describe("openSidePanelForWindow", () => {
-  it("calls chrome.sidePanel.open synchronously from the entry call", async () => {
-    const open = vi.fn().mockResolvedValue(undefined);
-    vi.stubGlobal("chrome", { sidePanel: { open } });
-    const pending = openSidePanelForWindow(11);
-    expect(open).toHaveBeenCalledTimes(1);
-    expect(open).toHaveBeenCalledWith({ windowId: 11 });
-    await pending;
-  });
-
-  it("surfaces a missing window and side panel API errors", async () => {
-    await expect(openSidePanelForWindow(undefined)).rejects.toThrow(/window/);
-    const open = vi.fn().mockRejectedValue(new Error("This function must be called during a user gesture"));
-    vi.stubGlobal("chrome", { sidePanel: { open } });
-    await expect(openSidePanelForWindow(4)).rejects.toThrow(/user gesture/);
   });
 });
 

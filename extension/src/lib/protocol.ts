@@ -382,21 +382,6 @@ export function validateBrokerUrl(raw: string): string {
   return url.toString().replace(/\/$/, "");
 }
 
-export function openSidePanelForWindow(windowId: number | undefined): Promise<void> {
-  if (windowId === undefined) {
-    return Promise.reject(new Error("No browser window is available for the side panel."));
-  }
-  const api = globalThis.chrome?.sidePanel;
-  if (!api?.open) {
-    return Promise.reject(new Error("The side panel API is not available in this browser."));
-  }
-  try {
-    return api.open({ windowId });
-  } catch (error) {
-    return Promise.reject(error);
-  }
-}
-
 export class BrokerClient {
   private socket: WebSocket | null = null;
   private pending = new Map<string, Pending>();

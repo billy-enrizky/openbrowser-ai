@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 import { Menu } from "@base-ui/react/menu";
 import { toast } from "sonner";
-import { ArrowLeft, ArrowRight, ArrowUp, Check, ChevronLeft, ChevronRight, CircleAlert, Copy, Ellipsis, FileText, Focus, Folder, GitBranch, GitCompareArrows, GitPullRequest, Globe, Link2, ListTree, LoaderCircle, type LucideIcon, MessageSquareText, MonitorSmartphone, Navigation, PanelTop, Pencil, Pin, PinOff, Plus, RefreshCw, RotateCw, ScrollText, Search, ShieldCheck, Sparkles, SquareTerminal, Trash2, Users, Volume2, VolumeX, Wrench, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUp, Check, ChevronLeft, ChevronRight, CircleAlert, Copy, Ellipsis, FilePlus2, FileText, Focus, Folder, GitBranch, GitCompareArrows, GitPullRequest, Globe, Link2, ListTree, LoaderCircle, type LucideIcon, MessageSquareText, MonitorSmartphone, Navigation, PanelTop, Pencil, Pin, PinOff, Plus, RefreshCw, RotateCw, ScrollText, Search, ShieldCheck, Sparkles, SquareTerminal, Trash2, Users, Volume2, VolumeX, Wrench, X } from "lucide-react";
 import { Badge, Button, Card, CardHeader, EmptyState, Field, InlineMeta, Input, LoadingState, Select, ShowMore, Skeleton } from "../components/ui";
 import { RichText } from "../components/RichText";
 import { isRichText } from "../lib/rich-text";
@@ -56,6 +56,10 @@ function inspectorTabId(tab: InspectorTab): string {
   return `inspector-tab-${tab.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
 }
 
+export function inspectorTabLabel(tab: InspectorTab): string {
+  return tab === "Subagents" ? "Workers" : tab;
+}
+
 export function RightInspector({
   broker,
   tab,
@@ -87,6 +91,7 @@ export function RightInspector({
 }) {
   const drag = useRef<{ pointerId: number; startX: number; startWidth: number; latest: number } | null>(null);
   const tabRefs = useRef<Partial<Record<InspectorTab, HTMLButtonElement | null>>>({});
+  const [labelsExpanded, setLabelsExpanded] = useState(false);
   const moveTab = (event: KeyboardEvent<HTMLDivElement>) => {
     const current = INSPECTOR_TABS.indexOf(tab);
     if (current < 0) return;
@@ -155,7 +160,7 @@ export function RightInspector({
         onPointerUp={endResize}
         onPointerCancel={endResize}
       />
-      <div className="inspector-tabbar">
+      <div className={`inspector-tabbar ${labelsExpanded ? "labelled" : "icon-only"}`} data-labels={labelsExpanded ? "expanded" : "collapsed"}>
         <div className="inspector-tabs" role="tablist" aria-label="Inspector tabs" onKeyDown={moveTab}>
           {INSPECTOR_TABS.map((item) => {
             const Icon = INSPECTOR_TAB_ICONS[item];
@@ -170,20 +175,31 @@ export function RightInspector({
                 id={inspectorTabId(item)}
                 role="tab"
                 aria-selected={active}
-                aria-label={item}
+                aria-label={inspectorTabLabel(item)}
                 aria-controls="inspector-panel"
-                title={item}
+                title={inspectorTabLabel(item)}
                 data-inspector-tab={item}
                 className={active ? "active" : ""}
                 tabIndex={active ? 0 : -1}
                 onClick={() => onTabChange(item)}
               >
                 <Icon size={14} strokeWidth={1.9} aria-hidden="true" />
-                <span className="inspector-tab-label">{item}</span>
+                <span className="inspector-tab-label">{inspectorTabLabel(item)}</span>
               </button>
             );
           })}
         </div>
+        <button
+          type="button"
+          className="inspector-labels-toggle"
+          aria-label={labelsExpanded ? "Collapse inspector labels" : "Expand inspector labels"}
+          aria-pressed={labelsExpanded}
+          title={labelsExpanded ? "Collapse to icons" : "Expand labels"}
+          data-testid="inspector-labels-toggle"
+          onClick={() => setLabelsExpanded((value) => !value)}
+        >
+          {labelsExpanded ? <ChevronRight size={14} /> : <ChevronLeft size={14} />}
+        </button>
         <button className="inspector-close" aria-label="Close inspector" onClick={onClose}><X size={15} /></button>
       </div>
       <div className="inspector-body" id="inspector-panel" role="tabpanel" aria-labelledby={inspectorTabId(tab)}>
@@ -1520,6 +1536,11 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
   const [filterOpen, setFilterOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editContent, setEditContent] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [newFile, setNewFile] = useState(false);
+  const [newPath, setNewPath] = useState("");
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [approvalOpen, setApprovalOpen] = useState(false);
   const [conflict, setConflict] = useState("");
   const [saveError, setSaveError] = useState("");
@@ -1534,21 +1555,44 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
   const saveButtonRef = useRef<HTMLButtonElement>(null);
   const approveButtonRef = useRef<HTMLButtonElement>(null);
   const reloadButtonRef = useRef<HTMLButtonElement>(null);
+  const newPathRef = useRef<HTMLInputElement>(null);
+  const deleteButtonRef = useRef<HTMLButtonElement>(null);
+  const approveDeleteRef = useRef<HTMLButtonElement>(null);
 
   const dirty = Boolean(file && editing && !file.binary && editContent !== String(file.content ?? ""));
+  const hasChanges = newFile || dirty;
 
   const resetEditorState = () => {
     setEditing(false);
+    setCreating(false);
+    setNewFile(false);
     setApprovalOpen(false);
+    setDeleteOpen(false);
     setConflict("");
     setSaveError("");
     setEditContent("");
   };
 
   const openSaveApproval = () => {
-    if (!project || !file || file.hidden_keys || !dirty || saving || conflict) return;
+    if (!project || !file || file.hidden_keys || !hasChanges || saving || deleting || conflict) return;
+    setDeleteOpen(false);
     setSaveError("");
     setApprovalOpen(true);
+  };
+
+  const refreshEntries = async () => {
+    if (!project) return;
+    try {
+      const result = await broker.request("project.files", {
+        project_id: project.id || project.path,
+        root: project.path,
+        ...(worktreeId ? { worktree_id: worktreeId } : {}),
+        path,
+      });
+      setEntries(result.entries ?? []);
+    } catch {
+      // Keep the current listing if a background refresh fails.
+    }
   };
 
   const cancelSaveApproval = () => {
@@ -1557,33 +1601,55 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
   };
 
   const approveFileSave = async () => {
-    if (!project || !file || file.hidden_keys || !dirty || saving || conflict) return;
+    if (!project || !file || file.hidden_keys || !hasChanges || saving || deleting || conflict) return;
     setSaving(true);
     setSaveError("");
     try {
-      const updated = await broker.request("project.write", {
-        project_id: project.id || project.path,
-        root: project.path,
-        ...(worktreeId ? { worktree_id: worktreeId } : {}),
-        path: file.path,
-        content: editContent,
-        base_sha256: file.sha256,
-        approved: true,
-      });
-      setFile((current: any) => current ? {
-        ...current,
-        content: editContent,
-        sha256: updated?.sha256 ?? current.sha256,
-        bytes: updated?.bytes ?? utf8ByteLength(editContent),
-      } : current);
+      if (newFile) {
+        const created = await broker.request("project.create", {
+          project_id: project.id || project.path,
+          root: project.path,
+          ...(worktreeId ? { worktree_id: worktreeId } : {}),
+          path: file.path,
+          content: editContent,
+          approved: true,
+        });
+        setFile((current: any) => current ? {
+          ...current,
+          new: false,
+          content: editContent,
+          sha256: created?.sha256 ?? "",
+          bytes: created?.bytes ?? utf8ByteLength(editContent),
+        } : current);
+        setNewFile(false);
+        await refreshEntries();
+        toast.success(`Created ${file.path}`);
+      } else {
+        const updated = await broker.request("project.write", {
+          project_id: project.id || project.path,
+          root: project.path,
+          ...(worktreeId ? { worktree_id: worktreeId } : {}),
+          path: file.path,
+          content: editContent,
+          base_sha256: file.sha256,
+          approved: true,
+        });
+        setFile((current: any) => current ? {
+          ...current,
+          content: editContent,
+          sha256: updated?.sha256 ?? current.sha256,
+          bytes: updated?.bytes ?? utf8ByteLength(editContent),
+        } : current);
+        await refreshEntries();
+        toast.success(`Saved ${file.path}`);
+      }
       setEditing(false);
       setApprovalOpen(false);
       setConflict("");
       setSaveError("");
       setEditContent("");
-      toast.success(`Saved ${file.path}`);
     } catch (error) {
-      const message = editorErrorMessage(error, "Could not save file");
+      const message = editorErrorMessage(error, newFile ? "Could not create file" : "Could not save file");
       setApprovalOpen(false);
       if (isExternalEditConflict(error, message)) {
         setConflict("This file changed externally. Your edits are preserved until you reload from disk.");
@@ -1595,6 +1661,77 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
     } finally {
       setSaving(false);
     }
+  };
+
+  const openDeleteApproval = () => {
+    if (!project || !file || newFile || file.hidden_keys || editing || deleting || saving) return;
+    setApprovalOpen(false);
+    setSaveError("");
+    setDeleteOpen(true);
+  };
+
+  const approveFileDelete = async () => {
+    if (!project || !file || newFile || file.hidden_keys || deleting || saving) return;
+    setDeleting(true);
+    setSaveError("");
+    try {
+      await broker.request("project.delete", {
+        project_id: project.id || project.path,
+        root: project.path,
+        ...(worktreeId ? { worktree_id: worktreeId } : {}),
+        path: file.path,
+        base_sha256: file.sha256,
+        approved: true,
+      });
+      const deletedPath = file.path;
+      setDeleteOpen(false);
+      setFile(null);
+      resetEditorState();
+      await refreshEntries();
+      toast.success(`Deleted ${deletedPath}`);
+    } catch (error) {
+      const message = editorErrorMessage(error, "Could not delete file");
+      setDeleteOpen(false);
+      if (isExternalEditConflict(error, message)) {
+        setConflict("This file changed externally. Reload it before deleting.");
+        setSaveError("");
+      } else {
+        setConflict("");
+        setSaveError(message);
+      }
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const beginCreateFile = () => {
+    resetEditorState();
+    setFile(null);
+    setLoadError("");
+    setCreating(true);
+    setNewPath(path ? `${path}/` : "");
+  };
+
+  const startNewFile = () => {
+    const clean = newPath.trim().replace(/\\/g, "/");
+    if (!clean || clean.startsWith("/") || clean.split("/").some((segment) => segment === ".." || segment === "." || !segment.trim())) {
+      setSaveError("Enter a relative file path without . or .. segments.");
+      return;
+    }
+    setSaveError("");
+    setCreating(false);
+    setFile({
+      path: clean,
+      content: "",
+      binary: false,
+      sha256: "",
+      bytes: 0,
+      new: true,
+    });
+    setNewFile(true);
+    setEditContent("");
+    setEditing(true);
+    window.requestAnimationFrame(() => textareaRef.current?.focus());
   };
 
   const reloadFileFromDisk = async () => {
@@ -1659,6 +1796,14 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
   }, [approvalOpen]);
 
   useEffect(() => {
+    if (creating) newPathRef.current?.focus();
+  }, [creating]);
+
+  useEffect(() => {
+    if (deleteOpen) approveDeleteRef.current?.focus();
+  }, [deleteOpen]);
+
+  useEffect(() => {
     if (conflict) reloadButtonRef.current?.focus();
   }, [conflict]);
 
@@ -1700,10 +1845,12 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
   const footerNote = file?.hidden_keys
     ? "This file holds a key. OpenBrowser hides it, so the file cannot be changed here."
     : conflict
-      ? "Reload from disk before saving again."
-      : editing
-        ? "Editing. Saves require explicit approval."
-        : "Read-only preview. Writes require an approved typed intent.";
+      ? "Reload from disk before saving or deleting again."
+      : newFile
+        ? "New file. Saving creates it after explicit approval."
+        : editing
+          ? "Editing. Saves require explicit approval."
+          : "Select Edit, New file, or Delete. Changes require explicit approval.";
 
   return (
     <div className="explorer" data-testid="file-explorer">
@@ -1747,7 +1894,65 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
         >
           {loading ? <span className="spinner" aria-hidden="true" /> : <RefreshCw size={14} />}
         </button>
+        <button
+          type="button"
+          className="explorer-icon-button"
+          aria-label="New file"
+          title="New file"
+          data-testid="file-new"
+          disabled={loading || fileBusy || saving || deleting}
+          onClick={beginCreateFile}
+        >
+          <FilePlus2 size={14} />
+        </button>
       </div>
+      {creating ? (
+        <form
+          className="explorer-create"
+          data-testid="file-create-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            startNewFile();
+          }}
+        >
+          <input
+            ref={newPathRef}
+            aria-label="New file path"
+            data-testid="file-new-path"
+            placeholder={path ? `${path}/new-file.txt` : "path/to/new-file.txt"}
+            value={newPath}
+            onChange={(event) => {
+              setNewPath(event.target.value);
+              setSaveError("");
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                setCreating(false);
+                setNewPath("");
+              }
+            }}
+          />
+          <Button size="sm" variant="primary" type="submit" data-testid="file-new-open" disabled={!newPath.trim()}>
+            Open editor
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            type="button"
+            data-testid="file-new-cancel"
+            onClick={() => {
+              setCreating(false);
+              setNewPath("");
+            }}
+          >
+            Cancel
+          </Button>
+        </form>
+      ) : null}
+      {saveError && !file ? (
+        <div className="explorer-error" role="alert" data-testid="file-create-error"><span>{saveError}</span></div>
+      ) : null}
       {filterOpen ? (
         <div className="explorer-filter">
           <Search size={13} aria-hidden="true" />
@@ -1795,12 +2000,25 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
               </span>
             ) : null}
             <span className="machine-text" data-testid="file-editor-bytes">{file.binary ? "Binary" : formatBytes(file.bytes)}</span>
-            {!file.binary && !file.hidden_keys ? (
+            {newFile ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                data-testid="file-new-discard"
+                disabled={saving}
+                onClick={() => {
+                  setFile(null);
+                  resetEditorState();
+                }}
+              >
+                Discard
+              </Button>
+            ) : !file.binary && !file.hidden_keys ? (
               <Button
                 size="sm"
                 variant="secondary"
                 data-testid="file-edit-toggle"
-                disabled={saving || reloading}
+                disabled={saving || deleting || reloading}
                 onClick={() => {
                   if (editing) {
                     resetEditorState();
@@ -1808,12 +2026,26 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
                   }
                   setEditContent(String(file.content ?? ""));
                   setApprovalOpen(false);
+                  setDeleteOpen(false);
                   setConflict("");
                   setSaveError("");
                   setEditing(true);
                 }}
               >
                 {editing ? "Cancel" : "Edit"}
+              </Button>
+            ) : null}
+            {!newFile && !file.hidden_keys ? (
+              <Button
+                ref={deleteButtonRef}
+                size="sm"
+                variant="ghost"
+                data-testid="file-delete"
+                disabled={saving || deleting || reloading || editing}
+                title={editing ? "Finish editing before deleting this file" : "Delete file"}
+                onClick={openDeleteApproval}
+              >
+                <Trash2 size={13} aria-hidden="true" /> Delete
               </Button>
             ) : null}
           </div>
@@ -1832,23 +2064,28 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
                 style={{ fontFamily: "var(--font-mono)", fontSize: 12, padding: 8, borderRadius: 6, border: "1px solid var(--border)", background: "transparent", color: "inherit" }}
               />
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-                {dirty ? <span className="status-text" role="status" data-testid="file-editor-dirty">Unsaved changes</span> : null}
+                {dirty ? <span className="status-text" role="status" data-testid="file-editor-dirty">Unsaved changes</span> : newFile ? <span className="status-text" role="status" data-testid="file-editor-new">New file</span> : null}
                 <Button
                   ref={saveButtonRef}
                   size="sm"
                   variant="secondary"
                   data-testid="file-editor-save"
-                  disabled={!dirty || saving || Boolean(conflict)}
+                  disabled={!hasChanges || saving || deleting || Boolean(conflict)}
                   loading={saving}
                   onClick={openSaveApproval}
                 >
-                  Save with approval
+                  {newFile ? "Create with approval" : "Save with approval"}
                 </Button>
               </div>
               {approvalOpen ? (
-                <div className="approval-card" role="alert" aria-label="File save approval" data-testid="file-editor-approval">
+                <div
+                  className="approval-card"
+                  role="alert"
+                  aria-label={newFile ? "File create approval" : "File save approval"}
+                  data-testid="file-editor-approval"
+                >
                   <div className="approval-request">
-                    <p>Approve save for <code>{file.path}</code></p>
+                    <p>Approve {newFile ? "create" : "save"} for <code>{file.path}</code></p>
                     <span>Project/workspace: <strong>{project.name}</strong> <code>{project.path}</code></span>
                     <span>Writing records an audit event.</span>
                   </div>
@@ -1861,7 +2098,7 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
                       loading={saving}
                       onClick={() => void approveFileSave()}
                     >
-                      Approve and save
+                      {newFile ? "Approve and create" : "Approve and save"}
                     </Button>
                     <Button
                       size="sm"
@@ -1899,6 +2136,39 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
           ) : (
             <pre data-testid="file-editor-preview">{file.binary ? "Binary preview is not available. Run a typed command to inspect it." : file.content}</pre>
           )}
+          {deleteOpen ? (
+            <div className="approval-card" role="alert" aria-label="File delete approval" data-testid="file-delete-approval">
+              <div className="approval-request">
+                <p>Approve delete for <code>{file.path}</code></p>
+                <span>Project/workspace: <strong>{project.name}</strong> <code>{project.path}</code></span>
+                <span>Deleting records an audit event and cannot be undone from the editor.</span>
+              </div>
+              <div className="button-row">
+                <Button
+                  ref={approveDeleteRef}
+                  size="sm"
+                  variant="danger"
+                  data-testid="file-delete-approve"
+                  loading={deleting}
+                  onClick={() => void approveFileDelete()}
+                >
+                  Approve and delete
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  data-testid="file-delete-cancel"
+                  disabled={deleting}
+                  onClick={() => {
+                    setDeleteOpen(false);
+                    deleteButtonRef.current?.focus();
+                  }}
+                >
+                  Cancel
+                </Button>
+              </div>
+            </div>
+          ) : null}
           <p className="explorer-note" data-testid={file.hidden_keys ? "file-editor-hidden-keys" : "file-editor-footer"}>{footerNote}</p>
         </div>
       ) : (

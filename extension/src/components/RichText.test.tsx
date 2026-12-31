@@ -359,4 +359,63 @@ describe("RichText rendering", () => {
     expect(button.querySelector(".spinner")).toBeNull();
     expect(button.textContent).toBe("Copied");
   });
+
+  it("renders a mermaid flowchart as a local accessible SVG with source details", async () => {
+    await render(
+      ["```mermaid", "flowchart TD", "  A[Client] -->|request| B{Server}", "  B --> C((Done))", "```"].join("\n"),
+    );
+    const figure = container.querySelector<HTMLElement>("[data-testid=rich-diagram]");
+    expect(figure).not.toBeNull();
+    expect(figure?.getAttribute("data-diagram-kind")).toBe("mermaid");
+    expect(figure?.getAttribute("data-diagram-nodes")).toBe("3");
+    expect(figure?.getAttribute("data-diagram-edges")).toBe("2");
+    const svg = figure?.querySelector("svg[role=img]");
+    expect(svg).not.toBeNull();
+    expect(svg?.querySelector("title")?.textContent).toContain("Mermaid flowchart");
+    expect(svg?.querySelector("desc")?.textContent).toContain("no remote resources");
+    expect(svg?.textContent).toContain("Client");
+    expect(svg?.textContent).toContain("Server");
+    expect(svg?.textContent).toContain("request");
+    expect(svg?.querySelectorAll("[data-node-id]")).toHaveLength(3);
+    expect(svg?.querySelectorAll("[data-edge-id]")).toHaveLength(2);
+    const details = figure?.querySelector("details.rich-diagram-source");
+    expect(details?.querySelector("pre")?.textContent).toContain("flowchart TD");
+  });
+
+  it("renders drawio and excalidraw fences through the same safe diagram path", async () => {
+    const drawio = `<mxGraphModel><root><mxCell id="a" value="Start" vertex="1" parent="1"><mxGeometry x="10" y="10" width="120" height="50" as="geometry"/></mxCell></root></mxGraphModel>`;
+    await render(["```drawio", drawio, "```"].join("\n"));
+    expect(container.querySelector("[data-testid=rich-diagram]")?.getAttribute("data-diagram-kind")).toBe("drawio");
+
+    const excalidraw = JSON.stringify({
+      elements: [
+        { id: "r1", type: "rectangle", x: 10, y: 10, width: 120, height: 60 },
+        { id: "t1", type: "text", x: 30, y: 20, width: 60, height: 20, text: "Node", containerId: "r1" },
+      ],
+    });
+    await render(["```excalidraw", excalidraw, "```"].join("\n"));
+    expect(container.querySelector("[data-testid=rich-diagram]")?.getAttribute("data-diagram-kind")).toBe("excalidraw");
+    expect(container.querySelector("[data-testid=rich-diagram] svg")?.textContent).toContain("Node");
+  });
+
+  it("falls back to bounded source for malformed diagrams without injecting HTML", async () => {
+    const payload = ["```mermaid", "not a diagram <img src=x onerror=alert(1)>", "```"].join("\n");
+    await render(payload);
+    expect(container.querySelector("[data-testid=rich-diagram]")).toBeNull();
+    const fallback = container.querySelector<HTMLElement>("[data-testid=rich-diagram-fallback]");
+    expect(fallback).not.toBeNull();
+    expect(fallback?.textContent).toContain("Diagram could not be rendered");
+    expect(fallback?.querySelector("pre")?.textContent).toContain("not a diagram");
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.querySelector("script")).toBeNull();
+    expect(window.document.querySelector("img[onerror]")).toBeNull();
+  });
+
+  it("strips hostile markup from diagram labels", async () => {
+    await render(["```mermaid", 'flowchart TD', '  A["<script>window.__pwned=1</script>Safe label"] --> B', "```"].join("\n"));
+    const svg = container.querySelector("[data-testid=rich-diagram] svg");
+    expect(svg?.textContent).toContain("Safe label");
+    expect(svg?.querySelector("script")).toBeNull();
+    expect(svg?.innerHTML).not.toContain("<script");
+  });
 });

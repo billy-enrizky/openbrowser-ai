@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
+use std::fs::OpenOptions;
 use std::io::{ErrorKind, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -2350,6 +2351,118 @@ impl ProjectManager {
         }))
     }
 
+    /// Approved, root-contained, non-overwriting editor file creation.
+    pub fn create_file(
+        &self,
+        project_id: Option<&str>,
+        worktree_id: Option<&str>,
+        relative: &str,
+        content: &str,
+        explicit_approval: bool,
+    ) -> Result<Value, String> {
+        let project = self.resolve_project(project_id)?;
+        let clean_rel = validate_contained_relative_path(relative)?;
+        if is_secret_filename(&clean_rel) {
+            return Err(
+                "permission_denied: refusing to create secret-named file via editor".into(),
+            );
+        }
+        if !explicit_approval {
+            return Err(
+                "save_without_approval: creating project files requires write approval".into(),
+            );
+        }
+        let root = self.resolve_target_cwd(project_id, worktree_id)?;
+        let target = root.join(&clean_rel);
+        let parent = target
+            .parent()
+            .ok_or_else(|| "permission_denied: path has no parent folder".to_string())?;
+        let parent_real = parent
+            .real_path()
+            .map_err(|_| "folder_not_found: parent folder does not exist".to_string())?;
+        let root_real = root
+            .real_path()
+            .map_err(|_| "folder_missing: project folder does not exist".to_string())?;
+        if !parent_real.starts_with(&root_real) {
+            return Err("permission_denied: path escapes project root".into());
+        }
+        if fs::symlink_metadata(&target).is_ok() {
+            return Err("file_exists: a file or folder with this path already exists".into());
+        }
+        let mut handle = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+            .map_err(|e| format!("could not create file: {e}"))?;
+        if let Err(error) = handle.write_all(content.as_bytes()) {
+            drop(handle);
+            let _ = fs::remove_file(&target);
+            return Err(format!("could not write file: {error}"));
+        }
+        let next_sha = sha256_hex(content.as_bytes());
+        Ok(json!({
+            "project_id": project.id,
+            "worktree_id": worktree_id.filter(|value| !value.trim().is_empty()),
+            "path": clean_rel,
+            "sha256": next_sha,
+            "bytes": content.len(),
+            "state": "created",
+        }))
+    }
+
+    /// Approved, root-contained, conflict-checked editor file deletion.
+    pub fn delete_file(
+        &self,
+        project_id: Option<&str>,
+        worktree_id: Option<&str>,
+        relative: &str,
+        expected_base_sha256: &str,
+        explicit_approval: bool,
+    ) -> Result<Value, String> {
+        let project = self.resolve_project(project_id)?;
+        let clean_rel = validate_contained_relative_path(relative)?;
+        if is_secret_filename(&clean_rel) {
+            return Err(
+                "permission_denied: refusing to delete secret-named file via editor".into(),
+            );
+        }
+        let root = self.resolve_target_cwd(project_id, worktree_id)?;
+        let target = root.join(&clean_rel);
+        let meta = fs::symlink_metadata(&target).map_err(|_| "file not found".to_string())?;
+        if meta.file_type().is_symlink() {
+            return Err("permission_denied: refusing to delete a symlink via editor".into());
+        }
+        if !meta.is_file() {
+            return Err("permission_denied: only regular files can be deleted via editor".into());
+        }
+        let root_real = root
+            .real_path()
+            .map_err(|_| "folder_missing: project folder does not exist".to_string())?;
+        let parent_real = target
+            .parent()
+            .and_then(|parent| parent.real_path().ok())
+            .ok_or_else(|| "permission_denied: path has no parent folder".to_string())?;
+        if !parent_real.starts_with(&root_real) {
+            return Err("permission_denied: path escapes project root".into());
+        }
+        let disk_bytes = fs::read(&target).map_err(|e| e.to_string())?;
+        verify_editor_save(
+            &clean_rel,
+            explicit_approval,
+            expected_base_sha256,
+            &disk_bytes,
+            false,
+        )?;
+        fs::remove_file(&target).map_err(|e| format!("could not delete file: {e}"))?;
+        Ok(json!({
+            "project_id": project.id,
+            "worktree_id": worktree_id.filter(|value| !value.trim().is_empty()),
+            "path": clean_rel,
+            "deleted": true,
+            "state": "deleted",
+        }))
+    }
+
     pub fn diff(
         &self,
         project_id: Option<&str>,
@@ -3793,6 +3906,95 @@ mod tests {
                 .unwrap_err();
             assert!(escaped.contains("symlink_escape_save"), "{escaped}");
             assert_eq!(fs::read_to_string(&outside).unwrap(), "outside\n");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn editor_create_and_delete_require_approval_exclusivity_and_containment() {
+        let root = std::env::temp_dir().join(format!("ob-editor-create-delete-{}", new_id()));
+        let repo = root.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(repo.join("existing.md"), "exists\n").unwrap();
+        let mut manager = ProjectManager::open(repo.clone(), &root.join("data")).unwrap();
+        add_project(&mut manager, &repo);
+
+        let no_approval = manager
+            .create_file(Some("default"), None, "new.md", "hello\n", false)
+            .unwrap_err();
+        assert!(
+            no_approval.contains("save_without_approval"),
+            "{no_approval}"
+        );
+        let created = manager
+            .create_file(Some("default"), None, "new.md", "hello\n", true)
+            .unwrap();
+        assert_eq!(created["state"], "created");
+        assert_eq!(fs::read_to_string(repo.join("new.md")).unwrap(), "hello\n");
+        let exists = manager
+            .create_file(Some("default"), None, "new.md", "again\n", true)
+            .unwrap_err();
+        assert!(exists.contains("file_exists"), "{exists}");
+        let traversal = manager
+            .create_file(Some("default"), None, "../escape.txt", "bad\n", true)
+            .unwrap_err();
+        assert!(traversal.contains("path_traversal_save"), "{traversal}");
+        let secret = manager
+            .create_file(Some("default"), None, ".env", "SECRET=1\n", true)
+            .unwrap_err();
+        assert!(secret.contains("permission_denied"), "{secret}");
+        let missing_parent = manager
+            .create_file(Some("default"), None, "missing/new.md", "bad\n", true)
+            .unwrap_err();
+        assert!(
+            missing_parent.contains("folder_not_found"),
+            "{missing_parent}"
+        );
+
+        let sha = sha256_hex(b"hello\n");
+        let unapproved_delete = manager
+            .delete_file(Some("default"), None, "new.md", &sha, false)
+            .unwrap_err();
+        assert!(
+            unapproved_delete.contains("save_without_approval"),
+            "{unapproved_delete}"
+        );
+        let stale_delete = manager
+            .delete_file(Some("default"), None, "new.md", "stale", true)
+            .unwrap_err();
+        assert!(
+            stale_delete.contains("overwrite_external_edit"),
+            "{stale_delete}"
+        );
+        let deleted = manager
+            .delete_file(Some("default"), None, "new.md", &sha, true)
+            .unwrap();
+        assert_eq!(deleted["state"], "deleted");
+        assert!(!repo.join("new.md").exists());
+        let dir_delete = manager
+            .delete_file(Some("default"), None, "existing.md", "bad", true)
+            .unwrap_err();
+        assert!(
+            dir_delete.contains("overwrite_external_edit") || dir_delete.contains("file not"),
+            "{dir_delete}"
+        );
+
+        #[cfg(unix)]
+        {
+            let outside = root.join("outside.txt");
+            fs::write(&outside, "outside\n").unwrap();
+            platform::copy_link(&outside, &repo.join("link.txt")).unwrap();
+            let link_delete = manager
+                .delete_file(
+                    Some("default"),
+                    None,
+                    "link.txt",
+                    &sha256_hex(b"outside\n"),
+                    true,
+                )
+                .unwrap_err();
+            assert!(link_delete.contains("permission_denied"), "{link_delete}");
+            assert!(outside.exists());
         }
         let _ = fs::remove_dir_all(&root);
     }

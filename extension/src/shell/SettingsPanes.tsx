@@ -3,7 +3,7 @@ import { toast } from "sonner";
 import type { BrokerClient, ProviderCapability } from "../lib/protocol";
 import { userErrorMessage } from "../lib/protocol";
 import { Badge, Button, Input, LoadingState } from "../components/ui";
-import type { ViewId } from "./ActivityRail";
+import type { ViewId } from "./view-types";
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);

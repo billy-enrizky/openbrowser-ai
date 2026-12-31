@@ -3994,6 +3994,80 @@ async fn rust_broker_notes_snapshots_and_editor_contracts() {
         "saved by runtime\n"
     );
 
+    // Editor create and delete: approval, non-overwrite, base hash, containment.
+    let create_unapproved = rpc(
+        &mut ws,
+        "project.create",
+        json!({"project_id": project_a, "path": "NEW.md", "content": "new\n", "approved": false}),
+    )
+    .await;
+    assert_eq!(create_unapproved["type"], "project.create.error");
+    assert!(create_unapproved["error"]
+        .as_str()
+        .unwrap()
+        .contains("save_without_approval"));
+    let create_secret = rpc(
+        &mut ws,
+        "project.create",
+        json!({"project_id": project_a, "path": ".env", "content": "SECRET=bad\n", "approved": true}),
+    )
+    .await;
+    assert_eq!(create_secret["type"], "project.create.error");
+    let create_traversal = rpc(
+        &mut ws,
+        "project.create",
+        json!({"project_id": project_a, "path": "../escape.txt", "content": "bad\n", "approved": true}),
+    )
+    .await;
+    assert_eq!(create_traversal["type"], "project.create.error");
+    let create_ok = rpc(
+        &mut ws,
+        "project.create",
+        json!({"project_id": project_a, "path": "NEW.md", "content": "new\n", "approved": true}),
+    )
+    .await;
+    assert_eq!(create_ok["type"], "project.create.ok", "{create_ok}");
+    assert_eq!(create_ok["payload"]["state"], "created");
+    let new_sha = create_ok["payload"]["sha256"].as_str().unwrap().to_string();
+    let create_again = rpc(
+        &mut ws,
+        "project.create",
+        json!({"project_id": project_a, "path": "NEW.md", "content": "other\n", "approved": true}),
+    )
+    .await;
+    assert_eq!(create_again["type"], "project.create.error");
+    assert!(create_again["error"]
+        .as_str()
+        .unwrap()
+        .contains("file_exists"));
+    let delete_unapproved = rpc(
+        &mut ws,
+        "project.delete",
+        json!({"project_id": project_a, "path": "NEW.md", "base_sha256": new_sha, "approved": false}),
+    )
+    .await;
+    assert_eq!(delete_unapproved["type"], "project.delete.error");
+    let delete_stale = rpc(
+        &mut ws,
+        "project.delete",
+        json!({"project_id": project_a, "path": "NEW.md", "base_sha256": "stale", "approved": true}),
+    )
+    .await;
+    assert_eq!(delete_stale["type"], "project.delete.error");
+    assert!(delete_stale["error"]
+        .as_str()
+        .unwrap()
+        .contains("overwrite_external_edit"));
+    let delete_ok = rpc(
+        &mut ws,
+        "project.delete",
+        json!({"project_id": project_a, "path": "NEW.md", "base_sha256": new_sha, "approved": true}),
+    )
+    .await;
+    assert_eq!(delete_ok["type"], "project.delete.ok", "{delete_ok}");
+    assert_eq!(delete_ok["payload"]["state"], "deleted");
+    assert!(!repo_a.path().join("NEW.md").exists());
+
     let events = rpc(&mut ws, "events.since", json!({"since": 0, "limit": 1000})).await;
     let names: Vec<&str> = events["payload"]["events"]
         .as_array()
@@ -4008,6 +4082,8 @@ async fn rust_broker_notes_snapshots_and_editor_contracts() {
         "snapshot.restored",
         "snapshot.deleted",
         "editor.file_saved",
+        "editor.file_created",
+        "editor.file_deleted",
     ] {
         assert!(
             names.contains(&expected),
@@ -6547,6 +6623,7 @@ printf '{"type":"turn.completed","usage":{"input_tokens":3,"output_tokens":2}}\n
     assert_eq!(steps[0]["text"], "Inspecting checkout tax rules");
     assert_eq!(steps[1]["status"], "completed");
     assert_eq!(steps[1]["text"], "Done. Sent the result.");
+
     let events = rpc(&mut ws, "events.since", json!({"since": 0, "limit": 1000})).await;
     let streamed: Vec<&Value> = events["payload"]["events"]
         .as_array()

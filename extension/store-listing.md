@@ -34,27 +34,27 @@ English
 
 ## 5. Detailed description
 
-OpenBrowser Agent Workspace turns the browser into a supervised agent IDE. Open a full-tab workspace or side panel, pair with your local OpenBrowser broker, and run agents with explicit control over browser tabs, terminal commands, worktrees, and provider credentials.
+OpenBrowser Agent Workspace turns the browser into a supervised agent IDE. Open a full-tab workspace, pair with your local OpenBrowser broker, and run agents with explicit control over browser tabs, terminal commands, worktrees, and provider credentials.
 
 The extension is a client. The broker owns terminal PTYs, worktrees, harness adapters, model routing, durable run state, and secrets. The extension owns browser capability grants, tab and window control, page context, and the workspace experience.
 
 Key capabilities:
 
-- Threads, projects, worktrees, search, command palette, searchable Settings sheet (including redacted MCP config diff preview/apply), Add Project source sheet, collapsed-sidebar environment popover, parity workbench (Boards, Workers, Artifacts, Plugins, Notes and Snapshots, Session Vault, Ports), and keyboard navigation.
+- Threads, projects, worktrees, search, command palette, searchable Settings sheet (including redacted MCP config diff preview/apply), Add Project source sheet, collapsed-sidebar environment popover, icon-based right inspector with Workers, Files view/create/edit/delete with explicit approval, Mermaid and draw.io and Excalidraw diagram rendering, and keyboard navigation.
 - Locally bundled Rust WebAssembly policy core (`assets/openbrowser_core.wasm`) compiled from the Rust workspace and verified under MV3 CSP (`'wasm-unsafe-eval'`), with no `'unsafe-eval'` and no remote executable code.
 - Capability-driven harness, model, effort, and permission-mode pickers. Switching harness replaces the model catalog and resets the selected model, effort, and permission mode together.
 - Broker-owned local Codex, Claude Code, OpenCode, and Cursor runs with streamed assistant output, tool activity, usage when reported, stop, and process-group proof.
 - Codex is fixture-run verified. Claude Code, OpenCode, and Cursor are experimental: their CLI help and stream parser are verified, an authenticated end-to-end run is not yet verified, and the workspace shows that disclosure before you start a run.
 - OAuth Authorization Code with PKCE or API-key sign-in. No client secret and no token in a WebSocket URL.
 - Full tab and window management for the current browser profile: list, focus, read metadata, rename a local workspace label, navigate, pin, mute, reload, discard, duplicate, move, create, close, and confirmed bulk close of other tabs. Page snapshots, screenshots, debugger attachment, and agent browser RPC require an explicit per-tab scope grant.
-- `@tab:<id>` mention picker in the composer and thread list with keyboard navigation, chips, and provenance limited to tab id, sanitized origin, and scope state.
+- `@tab:<id>` mention picker in the composer with keyboard navigation, removable chips, and per-message reads of every mentioned existing tab while agent browser access is on. Provenance is limited to tab id, sanitized origin, and read scope state; mentions never change workspace tab scope.
 - Collapsible right inspector with ten tabs; inactive tabs show icons only and the active tab expands to icon plus label.
 - Broker-owned terminal execution with exact command, working directory, environment summary, provenance, approval, timeout, and owned process-group proof with escaped-process reporting.
 - Agent runs have no automatic timeout by default. An explicit positive run timeout clamps to 0.1 to 3600 seconds, and stopped or timed-out runs prove the owned process group is gone. Token usage is labeled as input, output, or total when reported, with no estimated split.
 - Worktree creation, diff, cleanup with dirty-work archive, and pull-request inspection.
 - One-click OpenBrowser CLI and MCP skill installation with a source, version, hash, and symlink receipt.
 - Local harness discovery for Codex, Claude Code, Antigravity, Cursor, and OpenCode, with automatic incremental import of Codex, Claude Code, Antigravity, Cursor, and OpenCode session history. Credentials, account tables, and token stores are excluded. Antigravity chunk-only transcripts and Cursor ACP store databases are not imported. Projection-only OpenCode sessions import user prompts when local assistant rows are empty.
-- Local audit log and a clear data-flow notice before any model sharing. Local harness runs reject page and attachment provenance fields separately from the bounded mention context. A shared in-scope tab mentioned with `@tab:` attaches at most 300 title characters, the origin, and 4,000 visible text characters; the broker redacts known secret patterns, never saves the snapshot in run records, and mentions never grant scope. URL paths, queries, fragments, and credentials are never attached. Codex and Claude runs pass no-persistence flags; OpenCode and Cursor native session stores remain harness-controlled.
+- Local audit log and a clear data-flow notice before any model sharing. Local harness runs reject page and attachment provenance fields separately from the bounded mention context. An existing tab mentioned with `@tab:` while agent browser access is on attaches at most 300 title characters, the sanitized origin, and 4,000 visible text characters for web tabs through a short-lived debugger grant that detaches in finally; non-web tabs send metadata only. The broker redacts known secret patterns, never saves the snapshot in run records, and mentions never change workspace tab scope. URL paths, queries, fragments, and credentials are never attached. Codex and Claude runs pass no-persistence flags; OpenCode and Cursor native session stores remain harness-controlled.
 
 The extension does not sell data, run advertising, or include third-party analytics. It does not ship remote executable code.
 

@@ -3,7 +3,6 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SetupAgent } from "../lib/workspace-types";
-import { ActivityRail } from "../shell/ActivityRail";
 import { SetupPage, SetupReminder } from "./SetupPage";
 import { INSTALL_SH_COMMAND, WINDOWS_DOWNLOAD_URL } from "./install-command";
 import { FORBIDDEN_MESSAGE } from "../lib/native-host";
@@ -98,58 +97,19 @@ afterEach(async () => {
 });
 
 describe("SetupPage", () => {
-  it("the_sidebar_shows_threads_by_default_and_offers_all_13_views", async () => {
-    const primary = [["threads", "Threads and Tasks"]];
-    const railHost = document.createElement("div");
-    const railRoot = createRoot(railHost);
-    await act(async () => {
-      railRoot.render(<ActivityRail active="threads" onChange={() => undefined} />);
-    });
-    const defaultIcons = [...railHost.querySelectorAll("[data-view]")].map((el) => [
-      el.getAttribute("data-view"),
-      el.getAttribute("aria-label"),
-    ]);
-    expect(defaultIcons).toEqual(primary);
-    const more = railHost.querySelector("[data-testid=activity-rail-more]") as HTMLButtonElement;
-    expect(more.getAttribute("aria-expanded")).toBe("false");
-    await act(async () => {
-      more.click();
-    });
-    const allIcons = [...railHost.querySelectorAll("[data-view]")].map((el) => [
-      el.getAttribute("data-view"),
-      el.getAttribute("aria-label"),
-    ]);
-    expect(allIcons).toHaveLength(13);
-    expect(allIcons.slice(0, 1)).toEqual(primary);
-    await act(async () => {
-      railRoot.unmount();
-    });
-
+  it("shows only onboarding chrome without an activity rail", async () => {
     for (const step of STEPS) {
-      await render(<SetupPage setup={makeSetup({ step })} onNavigate={() => undefined} platform="mac" />);
-      const icons = [...container.querySelectorAll(".activity-rail [data-view]")].map((el) => [
-        el.getAttribute("data-view"),
-        el.getAttribute("aria-label"),
-      ]);
-      expect(icons).toEqual(primary);
-      expect(container.querySelector("[data-testid=activity-rail-more]")).not.toBeNull();
+      await render(<SetupPage setup={makeSetup({ step })} platform="mac" />);
+      expect(container.querySelector(".activity-rail")).toBeNull();
+      expect(container.querySelector("[data-testid=setup-page]")).not.toBeNull();
     }
-  });
-
-  it("an_icon_calls_on_navigate_with_its_view", async () => {
-    const onNavigate = vi.fn();
-    await render(<SetupPage setup={makeSetup({ step: "start" })} onNavigate={onNavigate} platform="mac" />);
-    await act(async () => {
-      (container.querySelector('[data-view="threads"]') as HTMLButtonElement).click();
-    });
-    expect(onNavigate).toHaveBeenCalledWith("threads");
   });
 
   it("the_install_line_carries_the_extension_id_when_chrome_exposes_it", async () => {
     vi.stubGlobal("chrome", { runtime: { id: "cbanpfbkhhnjaphpknfloohodngpplip" } });
     const writeText = vi.fn(async () => undefined);
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
-    await render(<SetupPage setup={makeSetup({ step: "install" })} onNavigate={() => undefined} platform="mac" />);
+    await render(<SetupPage setup={makeSetup({ step: "install" })} platform="mac" />);
     const expected = "curl -fsSL https://openbrowser.me/install.sh | bash -s -- --extension-id cbanpfbkhhnjaphpknfloohodngpplip";
     expect(container.querySelector("code")?.textContent).toBe(expected);
     await act(async () => {
@@ -159,19 +119,19 @@ describe("SetupPage", () => {
   });
 
   it("shows the draft heading and main button on every step", async () => {
-    await render(<SetupPage setup={makeSetup({ step: "start" })} onNavigate={() => undefined} platform="mac" />);
+    await render(<SetupPage setup={makeSetup({ step: "start" })} platform="mac" />);
     expect(heading()).toBe("Let AI agents work in your browser and on your projects");
     expect(buttonNamed("Get started")).toBeTruthy();
 
-    await render(<SetupPage setup={makeSetup({ step: "install" })} onNavigate={() => undefined} platform="mac" />);
+    await render(<SetupPage setup={makeSetup({ step: "install" })} platform="mac" />);
     expect(heading()).toBe("Install OpenBrowser on this computer");
     expect(buttonNamed("Copy")).toBeTruthy();
 
-    await render(<SetupPage setup={makeSetup({ step: "install" })} onNavigate={() => undefined} platform="linux" />);
+    await render(<SetupPage setup={makeSetup({ step: "install" })} platform="linux" />);
     expect(heading()).toBe("Install OpenBrowser on this computer");
     expect(buttonNamed("Copy")).toBeTruthy();
 
-    await render(<SetupPage setup={makeSetup({ step: "install" })} onNavigate={() => undefined} platform="windows" />);
+    await render(<SetupPage setup={makeSetup({ step: "install" })} platform="windows" />);
     expect(heading()).toBe("Install OpenBrowser on this computer");
     expect(buttonNamed("Download OpenBrowser")).toBeTruthy();
 
@@ -179,21 +139,21 @@ describe("SetupPage", () => {
       makeAgent({ id: "codex", name: "Codex", installed: true }),
       makeAgent({ id: "claude-code", name: "Claude Code", installed: false }),
     ];
-    await render(<SetupPage setup={makeSetup({ step: "agents", agents })} onNavigate={() => undefined} platform="mac" />);
+    await render(<SetupPage setup={makeSetup({ step: "agents", agents })} platform="mac" />);
     expect(heading()).toBe("Which agents do you want to use?");
     expect(buttonNamed("Install Claude Code")).toBeTruthy();
 
     await render(
-      <SetupPage setup={makeSetup({ step: "sign_in", agents })} onNavigate={() => undefined} platform="mac" />,
+      <SetupPage setup={makeSetup({ step: "sign_in", agents })} platform="mac" />,
     );
     expect(heading()).toBe("Sign in to your agents");
     expect(buttonNamed("Continue")).toBeTruthy();
 
-    await render(<SetupPage setup={makeSetup({ step: "project" })} onNavigate={() => undefined} platform="mac" />);
+    await render(<SetupPage setup={makeSetup({ step: "project" })} platform="mac" />);
     expect(heading()).toBe("Where should your agents work?");
     expect(buttonNamed("Create a new project")).toBeTruthy();
 
-    await render(<SetupPage setup={makeSetup({ step: "example", agents })} onNavigate={() => undefined} platform="mac" />);
+    await render(<SetupPage setup={makeSetup({ step: "example", agents })} platform="mac" />);
     expect(heading()).toBe("One message, several agents");
     expect(buttonNamed("Start my first chat")).toBeTruthy();
   });
@@ -203,7 +163,7 @@ describe("SetupPage", () => {
     for (const step of STEPS) {
       for (const platform of ["mac", "windows", "linux"] as const) {
         await render(
-          <SetupPage setup={makeSetup({ step, agents })} onNavigate={() => undefined} platform={platform} />,
+          <SetupPage setup={makeSetup({ step, agents })} platform={platform} />,
         );
         const text = container.textContent ?? "";
         expect(text).not.toMatch(/ws:\/\//i);
@@ -229,7 +189,7 @@ describe("SetupPage", () => {
         <SetupPage
           key={platform}
           setup={makeSetup({ step: "install" })}
-          onNavigate={() => undefined}
+
           platform={platform}
         />,
       );
@@ -261,7 +221,7 @@ describe("SetupPage", () => {
         <SetupPage
           key={platform}
           setup={makeSetup({ step: "install" })}
-          onNavigate={() => undefined}
+
           platform={platform}
         />,
       );
@@ -284,7 +244,7 @@ describe("SetupPage", () => {
       },
     };
     await render(
-      <SetupPage setup={makeSetup({ step: "install" })} onNavigate={() => undefined} platform="windows" />,
+      <SetupPage setup={makeSetup({ step: "install" })} platform="windows" />,
     );
     expect(container.textContent).not.toContain("curl ");
 
@@ -316,7 +276,7 @@ describe("SetupPage", () => {
     (globalThis as unknown as { chrome: unknown }).chrome = {
       permissions: { request: vi.fn(async () => false) },
     };
-    await render(<SetupPage setup={makeSetup({ step: "install" })} onNavigate={() => undefined} platform="windows" />);
+    await render(<SetupPage setup={makeSetup({ step: "install" })} platform="windows" />);
     await act(async () => {
       (container.querySelector("[data-testid=setup-download]") as HTMLButtonElement).click();
       await Promise.resolve();
@@ -342,7 +302,7 @@ describe("SetupPage", () => {
       ],
       saveAccount,
     });
-    await render(<SetupPage setup={setup} onNavigate={() => undefined} platform="mac" />);
+    await render(<SetupPage setup={setup} platform="mac" />);
     await act(async () => {
       (container.querySelector("[data-testid=setup-use-account-codex]") as HTMLButtonElement).click();
     });
@@ -379,10 +339,9 @@ describe("SetupPage", () => {
   });
 
   it("has a clear keyboard order and screen reader names", async () => {
-    await render(<SetupPage setup={makeSetup({ step: "start" })} onNavigate={() => undefined} platform="mac" />);
+    await render(<SetupPage setup={makeSetup({ step: "start" })} platform="mac" />);
     const focusables = [...container.querySelectorAll("button:not([disabled]), a[href], input, select, textarea")];
-    expect(focusables.slice(0, 2).every((el) => el.closest(".activity-rail") !== null)).toBe(true);
-    expect(focusables[2]?.textContent?.trim()).toBe("Get started");
+    expect(focusables[0]?.textContent?.trim()).toBe("Get started");
     expect(container.querySelector('[role="img"]')?.getAttribute("aria-label")).toBe("Step 1 of 5");
 
     await render(
@@ -392,7 +351,7 @@ describe("SetupPage", () => {
           agents: [makeAgent({ id: "codex", name: "Codex" })],
           progress: { codex: { state: "downloading", error: null } },
         })}
-        onNavigate={() => undefined}
+
         platform="mac"
       />,
     );
@@ -417,7 +376,7 @@ describe("SetupPage", () => {
 
   it("finish_later_button_sets_later_on_steps_2_to_4", async () => {
     const setup = makeSetup({ step: "agents", agents: [makeAgent({ id: "codex", name: "Codex" })] });
-    await render(<SetupPage setup={setup} onNavigate={() => undefined} platform="mac" />);
+    await render(<SetupPage setup={setup} platform="mac" />);
     const later = container.querySelector("[data-testid=setup-finish-later]") as HTMLButtonElement;
     expect(later).not.toBeNull();
     await act(async () => {
@@ -425,7 +384,7 @@ describe("SetupPage", () => {
     });
     expect(setup.finishLater).toHaveBeenCalledTimes(1);
 
-    await render(<SetupPage setup={makeSetup({ step: "start" })} onNavigate={() => undefined} platform="mac" />);
+    await render(<SetupPage setup={makeSetup({ step: "start" })} platform="mac" />);
     expect(container.querySelector("[data-testid=setup-finish-later]")).toBeNull();
   });
 
@@ -437,7 +396,7 @@ describe("SetupPage", () => {
       agents: [makeAgent({ id: "codex", name: "Codex" })],
       finishLater: vi.fn(() => pending),
     });
-    await render(<SetupPage setup={setup} onNavigate={() => undefined} platform="mac" />);
+    await render(<SetupPage setup={setup} platform="mac" />);
     const later = container.querySelector("[data-testid=setup-finish-later]") as HTMLButtonElement;
     await act(async () => {
       later.click();
@@ -456,7 +415,7 @@ describe("SetupPage", () => {
     let release!: () => void;
     const writeText = vi.fn(() => new Promise<void>((resolve) => { release = resolve; }));
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
-    await render(<SetupPage setup={makeSetup({ step: "install" })} onNavigate={() => undefined} platform="mac" />);
+    await render(<SetupPage setup={makeSetup({ step: "install" })} platform="mac" />);
     const button = container.querySelector("[data-testid=setup-copy-line]") as HTMLButtonElement;
     await act(async () => {
       button.click();
@@ -481,7 +440,7 @@ describe("SetupPage", () => {
       progress: { codex: { state: "failed", error: "network" } },
       install,
     });
-    await render(<SetupPage setup={setup} onNavigate={() => undefined} platform="mac" />);
+    await render(<SetupPage setup={setup} platform="mac" />);
     const retry = buttonNamed("Try again") as HTMLButtonElement;
     expect(retry).toBeTruthy();
     await act(async () => {
@@ -497,48 +456,29 @@ describe("SetupPage", () => {
     expect(retry.querySelector(".spinner")).toBeNull();
   });
 
-  it("more_views_is_locked_while_openbrowser_could_not_start", async () => {
+  it("keeps optional workspace navigation out of onboarding when startup fails", async () => {
     await render(
       <SetupPage
         setup={makeSetup({ step: "install", error: "OpenBrowser could not start." })}
-        onNavigate={() => undefined}
         platform="mac"
       />,
     );
-    const more = container.querySelector("[data-testid=activity-rail-more]") as HTMLButtonElement;
-    expect(more.disabled).toBe(true);
-    expect(more.getAttribute("aria-disabled")).toBe("true");
-    expect(container.querySelectorAll(".activity-rail [data-view]")).toHaveLength(1);
-    await act(async () => {
-      more.click();
-    });
-    expect(container.querySelectorAll(".activity-rail [data-view]")).toHaveLength(1);
+    expect(container.querySelector(".activity-rail")).toBeNull();
+    expect(container.querySelector("[data-testid=workspace-views-menu]")).toBeNull();
     expect(container.querySelector("[data-testid=setup-unavailable]")?.textContent).toContain(
       "OpenBrowser could not start.",
     );
   });
 
-  it("more_views_unlocks_when_there_is_no_startup_error", async () => {
-    await render(
-      <SetupPage setup={makeSetup({ step: "install", error: null })} onNavigate={() => undefined} platform="mac" />,
-    );
-    const more = container.querySelector("[data-testid=activity-rail-more]") as HTMLButtonElement;
-    expect(more.disabled).toBe(false);
-    await act(async () => {
-      more.click();
-    });
-    expect(container.querySelectorAll(".activity-rail [data-view]")).toHaveLength(13);
-  });
-
-  it("forbidden_native_host_shows_the_install_line_message_and_locks_more_views", async () => {
+  it("forbidden_native_host_shows_the_install_line_message_without_optional_navigation", async () => {
     await render(
       <SetupPage
         setup={makeSetup({ step: "install", error: FORBIDDEN_MESSAGE })}
-        onNavigate={() => undefined}
+
         platform="mac"
       />,
     );
     expect(container.querySelector("[data-testid=setup-unavailable]")?.textContent).toContain(FORBIDDEN_MESSAGE);
-    expect((container.querySelector("[data-testid=activity-rail-more]") as HTMLButtonElement).disabled).toBe(true);
+    expect(container.querySelector(".activity-rail")).toBeNull();
   });
 });

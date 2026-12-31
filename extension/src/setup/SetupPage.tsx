@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { ActivityRail, type ViewId } from "../shell/ActivityRail";
 import { detectPlatform, type SetupPlatform } from "./platform";
 import type { SetupStep } from "./steps";
 import { AgentsStep } from "./steps/Agents";
@@ -32,12 +31,11 @@ const FINISH_LATER = new Set<SetupStep>(["agents", "sign_in", "project"]);
 
 export interface SetupPageProps {
   setup: UseSetupResult;
-  onNavigate: (view: ViewId) => void;
   onStartChat?: () => void | Promise<void>;
   platform?: SetupPlatform;
 }
 
-export function SetupPage({ setup, onNavigate, onStartChat, platform }: SetupPageProps) {
+export function SetupPage({ setup, onStartChat, platform }: SetupPageProps) {
   const resolvedPlatform = platform ?? detectPlatform();
   const [override, setOverride] = useState<SetupStep | null>(null);
   const [finishing, setFinishing] = useState(false);
@@ -99,11 +97,9 @@ export function SetupPage({ setup, onNavigate, onStartChat, platform }: SetupPag
 
   const stepNumber = STEP_NUMBER[shown];
   const back = BACK[shown];
-  const startupFailed = shown === "install" && setup.error !== null;
 
   return (
     <div className="setup-frame" data-testid="setup-page" data-step={shown}>
-      <ActivityRail active="threads" onChange={onNavigate} locked={startupFailed} />
       <main className="setup">
         <div className="setup-top">
           <span className="setup-brand">OpenBrowser</span>

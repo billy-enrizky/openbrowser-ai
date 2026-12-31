@@ -4,7 +4,7 @@ import { WorkspaceShell } from "./shell/WorkspaceShell";
 import "./styles.css";
 
 async function mount() {
-  const brokerNamespace = await surfaceBrokerNamespace("workspace");
+  const brokerNamespace = await surfaceBrokerNamespace();
   createRoot(document.getElementById("root")!).render(<WorkspaceShell brokerNamespace={brokerNamespace} />);
 }
 
