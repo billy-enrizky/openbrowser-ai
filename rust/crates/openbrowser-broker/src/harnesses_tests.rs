@@ -229,15 +229,15 @@ fn the_second_message_continues_the_session() {
     for (choice, wanted) in [
         (
             ["codex", "gpt-5.6-luna", "max", "supervised"],
-            "exec -s read-only resume session-1 --json --color never --skip-git-repo-check -m gpt-5.6-luna -c model_reasoning_effort=max",
+            "exec --json --color never -s read-only resume session-1 --skip-git-repo-check -m gpt-5.6-luna -c model_reasoning_effort=max",
         ),
         (
             ["codex", "gpt-5.6-luna", "max", "auto"],
-            "exec --approve-for-me resume session-1 --json --color never --skip-git-repo-check -m gpt-5.6-luna -c model_reasoning_effort=max",
+            "exec --json --color never --approve-for-me resume session-1 --skip-git-repo-check -m gpt-5.6-luna -c model_reasoning_effort=max",
         ),
         (
             ["codex", "gpt-5.6-luna", "max", "full-access"],
-            "exec --dangerously-bypass-approvals-and-sandbox resume session-1 --json --color never --skip-git-repo-check -m gpt-5.6-luna -c model_reasoning_effort=max",
+            "exec --json --color never --dangerously-bypass-approvals-and-sandbox resume session-1 --skip-git-repo-check -m gpt-5.6-luna -c model_reasoning_effort=max",
         ),
         (
             ["claude-code", "opus", "xhigh", "auto-accept-edits"],
@@ -342,6 +342,35 @@ fn a_resumed_codex_session_never_passes_the_subagent_switch_that_resume_rejects(
                     "{permission} several={several_agents}: {args:?}"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn a_resumed_codex_session_keeps_the_color_option_before_resume() {
+    let home = Home::new();
+    let registry = home.registry();
+    for permission in ["supervised", "auto-accept-edits", "auto", "full-access"] {
+        for effort in ["max", "low"] {
+            let args = argv_continuing(
+                &registry,
+                ["codex", "gpt-5.6-luna", effort, permission],
+                Some("session-1"),
+            );
+            let resume = args
+                .iter()
+                .position(|part| part == "resume")
+                .expect("the resume subcommand is present");
+            let color = args
+                .iter()
+                .position(|part| part == "--color")
+                .expect("the color option is present");
+            assert!(color + 1 < resume, "{args:?}");
+            assert_eq!(args[color + 1], "never", "{args:?}");
+            assert!(
+                !args[resume + 1..].iter().any(|part| part == "--color"),
+                "codex exec resume rejects --color: {args:?}"
+            );
         }
     }
 }

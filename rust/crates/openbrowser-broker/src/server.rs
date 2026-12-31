@@ -3442,6 +3442,7 @@ fn spawn_thread_run(
             continue_session,
             several_agents,
             mention_summary,
+            retry_mention_context,
         ) = {
             let s = state.lock().await;
             if !s.threads.threads.contains_key(&tid) {
@@ -3541,6 +3542,11 @@ fn spawn_thread_run(
             } else {
                 mention_context_summary(&mention_entries)
             };
+            let retry_mention_context = if mention_entries.is_empty() {
+                None
+            } else {
+                Some(mention_context_to_value(&mention_entries))
+            };
             let mention_reserved = mention_block.as_ref().map_or(0, |block| {
                 block.len() + 2 * RESPONSE_FORMAT_CONTRACT_SEPARATOR.len()
             });
@@ -3608,6 +3614,7 @@ fn spawn_thread_run(
                 continue_session,
                 several_agents,
                 mention_summary,
+                retry_mention_context,
             )
         };
 
@@ -3960,6 +3967,7 @@ fn spawn_thread_run(
         let on_exit: OnExit = {
             let cleanup = key_cleanup.clone();
             let retry_prompt_x = retry_prompt.clone();
+            let retry_mention_context_x = retry_mention_context.clone();
             Arc::new(move |rec| {
                 let st2 = st_e.clone();
                 let tm2 = tm_e.clone();
@@ -3973,6 +3981,7 @@ fn spawn_thread_run(
                 let wid_x = wid_e.clone();
                 let cleanup_x = cleanup.clone();
                 let retry_prompt = retry_prompt_x.clone();
+                let retry_mention_context = retry_mention_context_x.clone();
                 tokio::spawn(async move {
                     if let Ok(mut guard) = cleanup_x.lock() {
                         drop(guard.take());
@@ -4157,7 +4166,7 @@ fn spawn_thread_run(
                                 several_agents: prior
                                     .get("several_agents")
                                     .and_then(Value::as_bool),
-                                mention_context: None,
+                                mention_context: retry_mention_context,
                             });
                         }
                         s.domain.runs.insert(r2.clone(), final_rec.clone());

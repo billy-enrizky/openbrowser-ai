@@ -1374,6 +1374,9 @@ impl HarnessRegistry {
                 if let Some(prof) = active_profile {
                     v.extend(["-p".into(), prof.into()]);
                 }
+                // `codex exec resume` rejects --color, so exec-level output flags stay
+                // before the resume subcommand.
+                v.extend(["--json".into(), "--color".into(), "never".into()]);
                 if let Some(session) = continue_session {
                     // `codex exec resume` has no --sandbox or --approve-for-me flag of its
                     // own; the exec-level choice is inherited by the resumed thread.
@@ -1388,7 +1391,6 @@ impl HarnessRegistry {
                     }
                     v.extend(["resume".into(), session.to_string()]);
                 }
-                v.extend(["--json".into(), "--color".into(), "never".into()]);
                 if ephemeral {
                     v.push("--ephemeral".into());
                 }
