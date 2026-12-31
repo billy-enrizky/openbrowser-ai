@@ -473,3 +473,74 @@ print("@@RESULT", rc, "socket" in sys.modules, "_socket" in sys.modules)
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines()[-1].split() == ["@@RESULT", "1", "False", "False"]
+
+
+DOTENV_PROBE = """
+import json, sys
+sys.argv = ["openbrowser-ai", *json.loads(sys.argv[1])]
+from openbrowser.cli_entry import cli
+rc = 0
+try:
+    cli()
+except SystemExit as error:
+    rc = int(error.code or 0)
+print("@@" + json.dumps({"rc": rc, "dotenv": "dotenv" in sys.modules}))
+"""
+
+
+def _dotenv_probe(
+    args: list[str], *, cwd: Path, env: dict[str, str], drop: tuple[str, ...] = ()
+) -> tuple[dict, subprocess.CompletedProcess]:
+    merged = {
+        **os.environ,
+        "PYTHONPATH": str(ROOT / "src"),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "OPENBROWSER_SETUP_LOGGING": "false",
+        **env,
+    }
+    for name in drop:
+        merged.pop(name, None)
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", DOTENV_PROBE, json.dumps(args)],
+        check=False,
+        cwd=str(cwd),
+        env=merged,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    line = next(line for line in result.stdout.splitlines() if line.startswith("@@"))
+    return json.loads(line[2:]), result
+
+
+def test_daemon_status_skips_dotenv_when_env_file_is_irrelevant(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / ".env").write_text("OPENAI_API_KEY=unused\nDAYTONA_API_KEY=unused\n", encoding="utf-8")
+    payload, result = _dotenv_probe(
+        ["daemon", "status"],
+        cwd=project,
+        env={"OPENBROWSER_SOCKET": str(tmp_path / "missing.sock"), "HOME": str(tmp_path)},
+    )
+    assert payload == {"rc": 1, "dotenv": False}
+    assert "Daemon not running" in result.stderr
+
+
+def test_daemon_status_loads_dotenv_when_it_names_a_relevant_key(tmp_path, socket_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    server = OneShotServer({"id": 1, "success": True, "output": "state: ready", "error": None})
+    server.start(socket_path)
+    (project / ".env").write_text(f"OPENBROWSER_SOCKET={socket_path}\n", encoding="utf-8")
+    try:
+        payload, result = _dotenv_probe(
+            ["daemon", "status"],
+            cwd=project,
+            env={"HOME": str(tmp_path)},
+            drop=("OPENBROWSER_SOCKET",),
+        )
+    finally:
+        server.join()
+    assert payload == {"rc": 0, "dotenv": True}
+    assert result.stdout.splitlines()[0] == "state: ready"
+    assert server.request == {"id": 1, "action": "status"}

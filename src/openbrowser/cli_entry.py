@@ -348,7 +348,8 @@ def _daemon_stop_fast_path(argv: list[str]) -> bool:
         return False
 
     if args[1] in {"stop", "reset"}:
-        _load_dotenv_if_present()
+        keys = _DAEMON_RESULT_DOTENV_KEYS if args[1] == "stop" else _DAEMON_CONTROL_DOTENV_KEYS
+        _load_dotenv_if_present(keys)
         if args[1] == "stop":
             request = {"id": 1, "action": "stop"}
             timeout = _DAEMON_STATUS_TIMEOUT
@@ -513,6 +514,7 @@ _DAEMON_RESET_TIMEOUT = 140.0
 _DAEMON_WINDOWS_PORT = 19222
 _DAEMON_UNIX_SOCKET_LIMIT = 100
 _DAEMON_RESULT_DOTENV_KEYS = ("OPENBROWSER_SOCKET", "HOME", "TMPDIR", "TEMP", "TMP")
+_DAEMON_CONTROL_DOTENV_KEYS = (*_DAEMON_RESULT_DOTENV_KEYS, "OPENBROWSER_READ_TIMEOUT")
 
 
 def _daemon_socket_path() -> str:
@@ -579,7 +581,7 @@ def _daemon_status_fast_path(argv: list[str]) -> bool:
     """Print daemon status without importing asyncio or the Click tree."""
     if argv[1:] not in (["daemon"], ["daemon", "status"]):
         return False
-    _load_dotenv_if_present()
+    _load_dotenv_if_present(_DAEMON_RESULT_DOTENV_KEYS)
     import os
 
     if os.name == "nt":

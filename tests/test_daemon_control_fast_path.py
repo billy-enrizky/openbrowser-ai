@@ -425,3 +425,129 @@ print("@@RESULT", rc, "socket" in sys.modules, "_socket" in sys.modules)
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines()[-1].split() == ["@@RESULT", "1", "False", "False"]
+
+
+DOTENV_PROBE = """
+import json, sys
+sys.argv = ["openbrowser-ai", *json.loads(sys.argv[1])]
+from openbrowser.cli_entry import cli
+rc = 0
+try:
+    cli()
+except SystemExit as error:
+    rc = int(error.code or 0)
+print("@@" + json.dumps({"rc": rc, "dotenv": "dotenv" in sys.modules}))
+"""
+
+
+def _dotenv_probe(
+    args: list[str], *, cwd: Path, env: dict[str, str], drop: tuple[str, ...] = ()
+) -> tuple[dict, subprocess.CompletedProcess]:
+    merged = {
+        **os.environ,
+        "PYTHONPATH": str(ROOT / "src"),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "OPENBROWSER_SETUP_LOGGING": "false",
+        **env,
+    }
+    for name in drop:
+        merged.pop(name, None)
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", DOTENV_PROBE, json.dumps(args)],
+        check=False,
+        cwd=str(cwd),
+        env=merged,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    line = next(line for line in result.stdout.splitlines() if line.startswith("@@"))
+    return json.loads(line[2:]), result
+
+
+@pytest.mark.parametrize("args", [["daemon", "stop"], ["daemon", "reset"], ["daemon", "reset", "--prewarm"]])
+def test_daemon_control_skips_dotenv_when_env_file_is_irrelevant(args, tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / ".env").write_text("OPENAI_API_KEY=unused\nDAYTONA_API_KEY=unused\n", encoding="utf-8")
+    payload, result = _dotenv_probe(
+        args,
+        cwd=project,
+        env={"OPENBROWSER_SOCKET": str(tmp_path / "missing.sock"), "HOME": str(tmp_path)},
+    )
+    assert payload == {"rc": 1, "dotenv": False}
+    assert "Daemon not running" in result.stderr
+
+
+def test_daemon_stop_skips_dotenv_for_read_timeout_only_env(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / ".env").write_text("OPENBROWSER_READ_TIMEOUT=3\n", encoding="utf-8")
+    payload, _ = _dotenv_probe(
+        ["daemon", "stop"],
+        cwd=project,
+        env={"OPENBROWSER_SOCKET": str(tmp_path / "missing.sock"), "HOME": str(tmp_path)},
+    )
+    assert payload == {"rc": 1, "dotenv": False}
+
+
+@pytest.mark.parametrize("args", [["daemon", "reset"], ["daemon", "reset", "--prewarm"]])
+def test_daemon_reset_loads_dotenv_for_read_timeout_key(args, tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / ".env").write_text("OPENBROWSER_READ_TIMEOUT=3\n", encoding="utf-8")
+    payload, _ = _dotenv_probe(
+        args,
+        cwd=project,
+        env={"OPENBROWSER_SOCKET": str(tmp_path / "missing.sock"), "HOME": str(tmp_path)},
+    )
+    assert payload == {"rc": 1, "dotenv": True}
+
+
+@pytest.mark.parametrize("args", [["reset"], ["reset", "--prewarm"]])
+def test_daemon_reset_reads_read_timeout_from_dotenv(args, tmp_path, monkeypatch):
+    from openbrowser import cli_entry
+
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / ".env").write_text("OPENBROWSER_READ_TIMEOUT=3\n", encoding="utf-8")
+    monkeypatch.chdir(project)
+    monkeypatch.delenv("OPENBROWSER_READ_TIMEOUT", raising=False)
+    seen: dict[str, object] = {}
+
+    def fake_request(request, timeout):
+        seen["request"] = request
+        seen["timeout"] = timeout
+        return {"success": True, "output": "Session reset"}
+
+    monkeypatch.setattr(cli_entry, "_daemon_command_request", fake_request)
+    assert cli_entry._daemon_stop_fast_path(["openbrowser-ai", "daemon", *args]) is True
+    assert seen["timeout"] == 3.0
+
+
+def test_daemon_stop_loads_dotenv_socket_and_stops(tmp_path, socket_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    server = OneShotServer({"id": 1, "success": True, "output": "Daemon stopped", "error": None})
+    server.start(socket_path)
+    (project / ".env").write_text(f"OPENBROWSER_SOCKET={socket_path}\n", encoding="utf-8")
+    try:
+        payload, result = _dotenv_probe(
+            ["daemon", "stop"],
+            cwd=project,
+            env={"HOME": str(tmp_path)},
+            drop=("OPENBROWSER_SOCKET",),
+        )
+    finally:
+        server.join()
+    assert payload == {"rc": 0, "dotenv": True}
+    assert result.stdout.splitlines()[0] == "Daemon stopped"
+    assert server.request == {"id": 1, "action": "stop"}
+
+
+def test_daemon_dotenv_key_tuples_track_consumed_environment():
+    from openbrowser import cli_entry
+
+    assert {"OPENBROWSER_SOCKET", "HOME", "TMPDIR", "TEMP", "TMP"} <= set(cli_entry._DAEMON_RESULT_DOTENV_KEYS)
+    assert "OPENBROWSER_READ_TIMEOUT" not in cli_entry._DAEMON_RESULT_DOTENV_KEYS
+    assert "OPENBROWSER_READ_TIMEOUT" in cli_entry._DAEMON_CONTROL_DOTENV_KEYS
