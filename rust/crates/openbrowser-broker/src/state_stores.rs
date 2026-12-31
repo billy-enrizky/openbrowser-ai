@@ -1,9 +1,7 @@
 use crate::platform;
 use crate::store::{
-    ensure_private_dir, new_id, now_ms, read_state, read_versioned, write_atomic_0600,
-    write_versioned, EventStore,
+    ensure_private_dir, new_id, now_ms, read_state, read_versioned, write_versioned, EventStore,
 };
-use base64::Engine as _;
 use openbrowser_broker_core::capabilities::intersect_permission_mode;
 use openbrowser_broker_core::orchestrator::OrchestratorRun;
 use openbrowser_broker_core::protocol::{canonical_json, sha256_hex};
@@ -21,11 +19,6 @@ use openbrowser_broker_core::settings_mcp::{
 };
 use openbrowser_broker_core::tab_audit::{
     validate_tab_action_record, TabAuditValidationError, ValidatedTabAction,
-};
-use openbrowser_broker_core::workspace_stores::{
-    apply_board_move, normalize_board_state, plugin_manifest_digest, validate_artifact_metadata,
-    validate_board_state, verify_artifact_for_serve, ArtifactRecord, BoardMoveCommand, BoardState,
-    PluginManifest, PluginReceipt, MAX_ARTIFACT_CHUNK_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -64,9 +57,18 @@ pub struct ThreadRecord {
     #[serde(default)]
     pub several_agents: bool,
     pub pr_url: Option<String>,
+    /// The session of an agent, from before OpenBrowser, that this thread goes on with.
+    #[serde(default)]
+    pub continues: Option<ContinuedSession>,
     pub messages: Vec<ThreadMessage>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ContinuedSession {
+    pub harness_id: String,
+    pub session_id: String,
 }
 
 /// The largest text of one message: 256 KiB plus the names of attached files.
@@ -173,6 +175,7 @@ impl ThreadAndQueueStore {
             permission_mode: text_field(payload, "permission_mode"),
             several_agents: payload["several_agents"].as_bool().unwrap_or(false),
             pr_url: text_field(payload, "pr_url"),
+            continues: None,
             messages: Vec::new(),
             created_at_ms: now,
             updated_at_ms: now,
@@ -182,6 +185,33 @@ impl ThreadAndQueueStore {
             .insert(id, ThreadQueueState::new(&rec.thread_id));
         self.save()?;
         Ok(rec)
+    }
+
+    /// Makes the thread that goes on with an earlier session, with its messages. A session has one thread.
+    pub fn continue_session(
+        &mut self,
+        session: ContinuedSession,
+        payload: &Value,
+        messages: &Value,
+    ) -> Result<ThreadRecord, String> {
+        let mut thread = self.create(payload)?;
+        let now = now_ms();
+        thread.continues = Some(session);
+        for message in messages.as_array().into_iter().flatten() {
+            let text = |name: &str| message[name].as_str().unwrap_or("").to_string();
+            thread.messages.push(ThreadMessage {
+                message_id: new_id(),
+                role: text("role"),
+                kind: "chat".into(),
+                content: text("content"),
+                created_at_ms: now,
+                metadata: json!({"earlier": true}),
+            });
+        }
+        self.threads
+            .insert(thread.thread_id.clone(), thread.clone());
+        self.save()?;
+        Ok(thread)
     }
 
     fn row_for(&self, t: &ThreadRecord) -> Value {
@@ -293,7 +323,7 @@ impl ThreadAndQueueStore {
         Ok(reply)
     }
 
-    /// EX40: Thread detail for the Session Vault with recent messages and exact counts.
+    /// EX40: Thread detail with recent messages and exact counts.
     pub fn detail(&self, thread_id: &str, limit: usize) -> Result<Value, String> {
         let mut reply = self.page(thread_id, limit, None, None)?;
         reply["messages_truncated"] = reply["has_more"].clone();
@@ -1090,13 +1120,9 @@ fn load_runs(data_dir: &Path) -> Result<BTreeMap<String, Value>, String> {
     Ok(runs)
 }
 
-/// EX34 / EX35 / EX36 / EX13 / EX32 / EX20 / EX21 combined parity domain store.
+/// EX13 / EX32 / EX20 / EX21 combined parity domain store.
 pub struct ParityDomainStore {
     data_dir: PathBuf,
-    pub artifacts: BTreeMap<String, ArtifactRecord>,
-    pub plugins: BTreeMap<String, PluginManifest>,
-    pub plugin_receipts: Vec<PluginReceipt>,
-    pub boards: BTreeMap<String, BoardState>,
     pub remote_hosts: BTreeMap<String, RemoteHostRecord>,
     pub paired_devices: BTreeMap<String, PairedDeviceRecord>,
     pub remote_routes: BTreeMap<String, RemoteRouteRecord>,
@@ -1115,36 +1141,8 @@ impl ParityDomainStore {
         for o in orchestrators.values_mut() {
             let _ = o.reconcile_after_restart(now);
         }
-        let mut boards: BTreeMap<String, BoardState> = read_state(&data_dir.join("boards.json"))?;
-        for board in boards.values_mut() {
-            if let Ok(normalized) = normalize_board_state(board.clone()) {
-                *board = normalized;
-            }
-        }
-        if boards.is_empty() {
-            let mut cols = BTreeMap::new();
-            cols.insert("backlog".into(), vec![]);
-            cols.insert("in_progress".into(), vec![]);
-            cols.insert("review".into(), vec![]);
-            cols.insert("done".into(), vec![]);
-            boards.insert(
-                "default".into(),
-                BoardState {
-                    workspace_id: "default".into(),
-                    columns: cols,
-                    cards: BTreeMap::new(),
-                    group_by: "none".into(),
-                    version: 1,
-                },
-            );
-        }
-
         let mut store = Self {
             data_dir: data_dir.to_path_buf(),
-            artifacts: read_state(&data_dir.join("artifacts.json"))?,
-            plugins: read_state(&data_dir.join("plugins.json"))?,
-            plugin_receipts: read_state(&data_dir.join("plugin_receipts.json"))?,
-            boards,
             remote_hosts: read_state(&data_dir.join("hosts.json"))?,
             paired_devices: read_state(&data_dir.join("devices.json"))?,
             remote_routes: read_state(&data_dir.join("routes.json"))?,
@@ -1162,333 +1160,6 @@ impl ParityDomainStore {
     fn save_file<T: Serialize>(&self, name: &str, value: &T) -> Result<(), String> {
         let v = serde_json::to_value(value).map_err(|e| e.to_string())?;
         write_versioned(&self.data_dir.join(name), &v)
-    }
-
-    // --- EX34 Artifacts ---
-    pub fn list_artifacts(&self) -> Vec<ArtifactRecord> {
-        let mut items: Vec<ArtifactRecord> = self.artifacts.values().cloned().collect();
-        items.sort_by(|a, b| {
-            b.created_at_ms
-                .cmp(&a.created_at_ms)
-                .then_with(|| a.artifact_id.cmp(&b.artifact_id))
-        });
-        items
-    }
-
-    pub fn ingest_artifact(
-        &mut self,
-        name: &str,
-        mime_type: &str,
-        source_kind: &str,
-        source_id: &str,
-        content: &str,
-        redactor: &Redactor,
-    ) -> Result<ArtifactRecord, String> {
-        let name = name.trim();
-        let mime_type = mime_type.trim();
-        let source_kind = source_kind.trim();
-        let source_id = source_id.trim();
-        validate_artifact_metadata(name, mime_type, source_kind, source_id, redactor)?;
-        let bytes = content.as_bytes();
-        let rec = ArtifactRecord {
-            artifact_id: new_id(),
-            name: name.to_string(),
-            mime_type: mime_type.to_string(),
-            source_kind: source_kind.to_string(),
-            source_id: source_id.to_string(),
-            sha256: sha256_hex(bytes),
-            bytes: bytes.len(),
-            state: "verified".into(),
-            created_at_ms: now_ms(),
-        };
-        verify_artifact_for_serve(&rec, bytes, redactor, false)?;
-        let blob_dir = self.data_dir.join("artifact_blobs");
-        ensure_private_dir(&blob_dir)?;
-        write_atomic_0600(&blob_dir.join(&rec.artifact_id), content)?;
-        self.artifacts.insert(rec.artifact_id.clone(), rec.clone());
-        self.save_file("artifacts.json", &self.artifacts)?;
-        Ok(rec)
-    }
-
-    pub fn update_artifact_provenance(
-        &mut self,
-        artifact_id: &str,
-        name: &str,
-        mime_type: &str,
-        source_kind: &str,
-        source_id: &str,
-        redactor: &Redactor,
-    ) -> Result<ArtifactRecord, String> {
-        let name = name.trim();
-        let mime_type = mime_type.trim();
-        let source_kind = source_kind.trim();
-        let source_id = source_id.trim();
-        validate_artifact_metadata(name, mime_type, source_kind, source_id, redactor)?;
-        let rec = self
-            .artifacts
-            .get_mut(artifact_id)
-            .ok_or_else(|| "unknown artifact_id".to_string())?;
-        rec.name = name.to_string();
-        rec.mime_type = mime_type.to_string();
-        rec.source_kind = source_kind.to_string();
-        rec.source_id = source_id.to_string();
-        let cloned = rec.clone();
-        self.save_file("artifacts.json", &self.artifacts)?;
-        Ok(cloned)
-    }
-
-    pub fn inspect_artifact(
-        &self,
-        artifact_id: &str,
-        redactor: &Redactor,
-    ) -> Result<Value, String> {
-        let rec = self
-            .artifacts
-            .get(artifact_id)
-            .ok_or_else(|| "unknown artifact_id".to_string())?;
-        let blob_path = self.data_dir.join("artifact_blobs").join(artifact_id);
-        let bytes = fs::read(&blob_path).map_err(|_| "artifact blob missing".to_string())?;
-        verify_artifact_for_serve(rec, &bytes, redactor, false)?;
-        Ok(json!({
-            "artifact": rec,
-            "content": String::from_utf8_lossy(&bytes),
-        }))
-    }
-
-    pub fn read_artifact_chunk(
-        &self,
-        artifact_id: &str,
-        offset: usize,
-        max_bytes: usize,
-        redactor: &Redactor,
-    ) -> Result<Value, String> {
-        if max_bytes == 0 || max_bytes > MAX_ARTIFACT_CHUNK_BYTES {
-            return Err(format!(
-                "invalid_artifact_chunk: max_bytes must be between 1 and {MAX_ARTIFACT_CHUNK_BYTES}"
-            ));
-        }
-        let rec = self
-            .artifacts
-            .get(artifact_id)
-            .ok_or_else(|| "unknown artifact_id".to_string())?;
-        let blob_path = self.data_dir.join("artifact_blobs").join(artifact_id);
-        let bytes = fs::read(&blob_path).map_err(|_| "artifact blob missing".to_string())?;
-        verify_artifact_for_serve(rec, &bytes, redactor, false)?;
-        if offset > bytes.len() {
-            return Err("invalid_artifact_chunk: offset is past the artifact end".into());
-        }
-        let end = (offset + max_bytes).min(bytes.len());
-        let chunk = &bytes[offset..end];
-        Ok(json!({
-            "artifact": rec,
-            "offset": offset,
-            "next_offset": end,
-            "total_bytes": bytes.len(),
-            "eof": end >= bytes.len(),
-            "encoding": "base64",
-            "data_base64": base64::engine::general_purpose::STANDARD.encode(chunk),
-        }))
-    }
-
-    // --- EX35 Plugins ---
-    pub fn preview_plugin_manifest_digest(
-        &self,
-        manifest: &PluginManifest,
-        redactor: &Redactor,
-    ) -> Result<String, String> {
-        manifest.validate_fields(redactor, false)?;
-        Ok(plugin_manifest_digest(manifest))
-    }
-
-    fn append_plugin_receipt(
-        &mut self,
-        action: &str,
-        manifest: &PluginManifest,
-        manifest_sha256: &str,
-    ) -> Result<PluginReceipt, String> {
-        let receipt = PluginReceipt {
-            schema: 1,
-            receipt_id: new_id(),
-            action: action.to_string(),
-            plugin_id: manifest.plugin_id.clone(),
-            name: manifest.name.clone(),
-            version: manifest.version.clone(),
-            pinned_sha256: manifest.pinned_sha256.clone(),
-            manifest_sha256: manifest_sha256.to_string(),
-            capabilities: manifest.capabilities.clone(),
-            state: manifest.state.clone(),
-            worker_capabilities_active: manifest.worker_capabilities_active,
-            remote_code_url: manifest.remote_code_url.clone(),
-            issuer: "openbrowser-broker".into(),
-            created_at_ms: now_ms(),
-        };
-        self.plugin_receipts.push(receipt.clone());
-        if self.plugin_receipts.len() > 500 {
-            let excess = self.plugin_receipts.len() - 500;
-            self.plugin_receipts.drain(0..excess);
-        }
-        self.save_file("plugin_receipts.json", &self.plugin_receipts)?;
-        Ok(receipt)
-    }
-
-    pub fn list_plugin_receipts(
-        &self,
-        plugin_id: Option<&str>,
-        limit: usize,
-    ) -> Vec<PluginReceipt> {
-        let max = limit.clamp(1, 100);
-        self.plugin_receipts
-            .iter()
-            .rev()
-            .filter(|receipt| plugin_id.is_none_or(|id| receipt.plugin_id == id))
-            .take(max)
-            .cloned()
-            .collect()
-    }
-
-    pub fn install_plugin(
-        &mut self,
-        mut manifest: PluginManifest,
-        redactor: &Redactor,
-    ) -> Result<(PluginManifest, PluginReceipt), String> {
-        manifest.pinned_sha256 = manifest.pinned_sha256.to_ascii_lowercase();
-        manifest.validate(redactor)?;
-        let manifest_sha256 = plugin_manifest_digest(&manifest);
-        if manifest.pinned_sha256 != manifest_sha256 {
-            return Err(format!(
-                "pinned_digest_mismatch: pinned_sha256 does not match the canonical manifest digest {manifest_sha256}"
-            ));
-        }
-        manifest.state = "verifying".into();
-        manifest.worker_capabilities_active = false;
-        self.plugins
-            .insert(manifest.plugin_id.clone(), manifest.clone());
-        self.save_file("plugins.json", &self.plugins)?;
-        let receipt = self.append_plugin_receipt("installed", &manifest, &manifest_sha256)?;
-        Ok((manifest, receipt))
-    }
-
-    pub fn enable_plugin(
-        &mut self,
-        plugin_id: &str,
-        verified_sha256: &str,
-        redactor: &Redactor,
-    ) -> Result<(PluginManifest, PluginReceipt), String> {
-        let mut candidate = self
-            .plugins
-            .get(plugin_id)
-            .cloned()
-            .ok_or_else(|| "unknown plugin_id".to_string())?;
-        let actual_manifest_sha256 = plugin_manifest_digest(&candidate);
-        let supplied = verified_sha256.to_ascii_lowercase();
-        let verify_result = if !supplied.is_empty() && supplied != actual_manifest_sha256 {
-            candidate.state = "failed".into();
-            candidate.worker_capabilities_active = false;
-            Err(
-                "enable_before_verify: provided digest does not match the current manifest"
-                    .to_string(),
-            )
-        } else {
-            candidate
-                .validate(redactor)
-                .and_then(|_| candidate.verify_and_enable(&actual_manifest_sha256))
-        };
-        if let Err(error) = verify_result {
-            self.plugins
-                .insert(plugin_id.to_string(), candidate.clone());
-            self.save_file("plugins.json", &self.plugins)?;
-            let _ = self.append_plugin_receipt("failed", &candidate, &actual_manifest_sha256);
-            return Err(error);
-        }
-        self.plugins
-            .insert(plugin_id.to_string(), candidate.clone());
-        self.save_file("plugins.json", &self.plugins)?;
-        let receipt = self.append_plugin_receipt("enabled", &candidate, &actual_manifest_sha256)?;
-        Ok((candidate, receipt))
-    }
-
-    pub fn disable_plugin(
-        &mut self,
-        plugin_id: &str,
-    ) -> Result<(PluginManifest, PluginReceipt), String> {
-        let p = self
-            .plugins
-            .get_mut(plugin_id)
-            .ok_or_else(|| "unknown plugin_id".to_string())?;
-        p.disable();
-        let cloned = p.clone();
-        self.save_file("plugins.json", &self.plugins)?;
-        let manifest_sha256 = plugin_manifest_digest(&cloned);
-        let receipt = self.append_plugin_receipt("disabled", &cloned, &manifest_sha256)?;
-        Ok((cloned, receipt))
-    }
-
-    pub fn remove_plugin(
-        &mut self,
-        plugin_id: &str,
-    ) -> Result<(bool, Option<PluginReceipt>), String> {
-        let Some(manifest) = self.plugins.remove(plugin_id) else {
-            return Ok((false, None));
-        };
-        self.save_file("plugins.json", &self.plugins)?;
-        let manifest_sha256 = plugin_manifest_digest(&manifest);
-        let receipt = self.append_plugin_receipt("removed", &manifest, &manifest_sha256)?;
-        Ok((true, Some(receipt)))
-    }
-
-    // --- EX36 Boards ---
-    pub fn get_board(&self, workspace_id: &str) -> BoardState {
-        self.boards.get(workspace_id).cloned().unwrap_or_else(|| {
-            let mut cols = BTreeMap::new();
-            cols.insert("backlog".into(), vec![]);
-            cols.insert("in_progress".into(), vec![]);
-            cols.insert("review".into(), vec![]);
-            cols.insert("done".into(), vec![]);
-            BoardState {
-                workspace_id: workspace_id.into(),
-                columns: cols,
-                cards: BTreeMap::new(),
-                group_by: "none".into(),
-                version: 1,
-            }
-        })
-    }
-
-    pub fn set_board_layout(
-        &mut self,
-        workspace_id: &str,
-        cmd: Option<BoardMoveCommand>,
-        direct: Option<BoardState>,
-    ) -> Result<BoardState, String> {
-        let next = if let Some(move_cmd) = cmd {
-            let cur = self.get_board(workspace_id);
-            apply_board_move(&cur, &move_cmd)?
-        } else if let Some(board) = direct {
-            if board.workspace_id != workspace_id {
-                return Err("cross_board_move_leaks: workspace_id mismatch".into());
-            }
-            let cur = self.get_board(workspace_id);
-            let expected_version = cur
-                .version
-                .checked_add(1)
-                .ok_or_else(|| "invalid_board_layout: board version overflow".to_string())?;
-            if board.version != expected_version {
-                return Err(format!(
-                    "board_version_conflict: expected version {expected_version}, got {}",
-                    board.version
-                ));
-            }
-            normalize_board_state(board)?
-        } else {
-            return Err("move command or board layout is required".into());
-        };
-        if next.workspace_id != workspace_id {
-            return Err("cross_board_move_leaks: workspace_id mismatch".into());
-        }
-        validate_board_state(&next)?;
-        self.boards.insert(workspace_id.to_string(), next.clone());
-        self.save_file("boards.json", &self.boards)?;
-        Ok(next)
     }
 
     // --- EX13 Remote hosts, routes, devices, and paired peers ---
@@ -2156,102 +1827,10 @@ impl ParityDomainStore {
     pub fn canonical_summary_sha(&self) -> String {
         sha256_hex(
             canonical_json(&json!({
-                "artifacts": self.artifacts.len(),
-                "plugins": self.plugins.len(),
-                "boards": self.boards.len(),
                 "hosts": self.remote_hosts.len(),
                 "orchestrators": self.orchestrators.len(),
             }))
             .as_bytes(),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn direct_board_layout_rejects_cross_workspace_and_persists_matching_workspace() {
-        let dir = std::env::temp_dir().join(format!("ob-domain-board-{}", new_id()));
-        fs::create_dir_all(&dir).unwrap();
-        let mut store = ParityDomainStore::open(&dir).unwrap();
-        let mut columns = BTreeMap::new();
-        columns.insert(
-            "backlog".to_string(),
-            vec!["Triage runtime checks".to_string()],
-        );
-        columns.insert("in_progress".to_string(), Vec::new());
-        columns.insert("review".to_string(), Vec::new());
-        columns.insert("done".to_string(), Vec::new());
-
-        let mismatched = BoardState {
-            workspace_id: "other".into(),
-            columns: columns.clone(),
-            cards: BTreeMap::new(),
-            group_by: "none".into(),
-            version: 2,
-        };
-        let err = store
-            .set_board_layout("default", None, Some(mismatched))
-            .unwrap_err();
-        assert!(err.starts_with("cross_board_move_leaks"), "{err}");
-        assert!(store.get_board("default").columns["backlog"].is_empty());
-
-        let direct = BoardState {
-            workspace_id: "default".into(),
-            columns,
-            cards: BTreeMap::new(),
-            group_by: "none".into(),
-            version: 2,
-        };
-        let saved = store
-            .set_board_layout("default", None, Some(direct))
-            .unwrap();
-        assert_eq!(saved.columns["backlog"], vec!["Triage runtime checks"]);
-        let stale = store
-            .set_board_layout("default", None, Some(saved.clone()))
-            .unwrap_err();
-        assert!(stale.starts_with("board_version_conflict"), "{stale}");
-        assert_eq!(saved.cards["Triage runtime checks"].kind, "task");
-
-        store
-            .set_board_layout(
-                "default",
-                Some(BoardMoveCommand {
-                    workspace_id: "default".into(),
-                    card_id: "Triage runtime checks".into(),
-                    from_column: "backlog".into(),
-                    to_column: "review".into(),
-                    to_index: 0,
-                    input_source: "pointer".into(),
-                }),
-                None,
-            )
-            .unwrap();
-
-        let reopened = ParityDomainStore::open(&dir).unwrap();
-        assert_eq!(
-            reopened.get_board("default").columns["review"],
-            vec!["Triage runtime checks"]
-        );
-        assert!(reopened.get_board("default").columns["backlog"].is_empty());
-
-        let cross_move = store.set_board_layout(
-            "default",
-            Some(BoardMoveCommand {
-                workspace_id: "other".into(),
-                card_id: "Triage runtime checks".into(),
-                from_column: "review".into(),
-                to_column: "backlog".into(),
-                to_index: 0,
-                input_source: "keyboard".into(),
-            }),
-            None,
-        );
-        assert!(cross_move
-            .unwrap_err()
-            .starts_with("cross_board_move_leaks"));
-        let _ = fs::remove_dir_all(&dir);
     }
 }

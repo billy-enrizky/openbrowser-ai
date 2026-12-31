@@ -2,7 +2,6 @@ import { beforeAll, describe, expect, it } from "vitest";
 import {
   initWasmCoreFromBytes,
   isWasmCoreReady,
-  wasmApplyBoardMove,
   wasmAtomicHarnessSwitch,
   wasmMcpDiffPreview,
   wasmRedactValue,
@@ -83,14 +82,8 @@ describe("openbrowser_core.wasm Rust policy bridge", () => {
         rate_limits: {},
       },
     ];
-    const providers = {
-      codex: { id: "codex", name: "Codex", auth: { oauth: { supported: false, configured: false }, api_key: { supported: false }, native: { supported: true } } },
-      "claude-code": { id: "claude-code", name: "Claude Code", auth: { oauth: { supported: false, configured: false }, api_key: { supported: false }, native: { supported: true } } },
-    };
-
     const switched = await wasmAtomicHarnessSwitch({
       harnesses,
-      providers,
       previous: {
         harness_id: "codex",
         model_id: "gpt-5.6-luna",
@@ -109,7 +102,7 @@ describe("openbrowser_core.wasm Rust policy bridge", () => {
     expect(switched.stale_fields_cleared).toContain("effort_id");
   });
 
-  it("sanitizes tab origins, redacts secrets, enforces board parity, and previews MCP diffs", async () => {
+  it("sanitizes tab origins, redacts secrets, and previews MCP diffs", async () => {
     await expect(
       wasmSanitizeOrigin("https://user:pass@example.com:8443/private?token=abc#hash"),
     ).resolves.toBe("https://example.com:8443");
@@ -121,41 +114,6 @@ describe("openbrowser_core.wasm Rust policy bridge", () => {
     );
     expect(redacted.log).not.toContain("sk-1234567890abcdef123456");
     expect(redacted.log).not.toContain("dtn_1234567890abcdef");
-
-    const board = {
-      workspace_id: "ws-1",
-      columns: { backlog: ["c1", "c2"], done: [] },
-      cards: {
-        c1: { card_id: "c1", title: "Review branch", kind: "worktree" as const, project_id: "project-1", branch: "feat/x" },
-        c2: { card_id: "c2", title: "Triage runtime checks", kind: "task" as const, project_id: "project-2" },
-      },
-      group_by: "project",
-      version: 1,
-    };
-    const byPointer = await wasmApplyBoardMove(board, {
-      workspace_id: "ws-1",
-      card_id: "c1",
-      from_column: "backlog",
-      to_column: "done",
-      to_index: 0,
-      input_source: "pointer",
-    });
-    const byKeyboard = await wasmApplyBoardMove(board, {
-      workspace_id: "ws-1",
-      card_id: "c1",
-      from_column: "backlog",
-      to_column: "done",
-      to_index: 0,
-      input_source: "keyboard",
-    });
-    expect(byPointer).toEqual(byKeyboard);
-    expect(byPointer.columns.done).toEqual(["c1"]);
-    expect(byPointer.cards.c1.title).toBe("Review branch");
-    expect(byPointer.cards.c1.kind).toBe("worktree");
-    expect(byPointer.cards.c1.project_id).toBe("project-1");
-    expect(byPointer.cards.c1.branch).toBe("feat/x");
-    expect(byPointer.group_by).toBe("project");
-    expect(byPointer.version).toBe(2);
 
     const diff = await wasmMcpDiffPreview({
       harness_id: "claude-code",
@@ -206,7 +164,7 @@ describe("openbrowser_core.wasm Rust policy bridge", () => {
 
     expect(protocol.validateBrokerUrl("ws://127.0.0.1:8765/")).toBe("ws://127.0.0.1:8765");
     expect(() => protocol.validateBrokerUrl("wss://remote.example.com:8765")).toThrow(/loopback/);
-    expect(protocol.brokerErrorGuidance("permission_denied").message).toContain("denied permission");
+    expect(protocol.brokerErrorGuidance("permission_denied").message).toBe("OpenBrowser did not allow this.");
     expect(protocol.brokerErrorGuidance("folder_missing").message).toBe("OpenBrowser cannot find this folder.");
     expect(tabAudit.tabAuditOrigin("https://example.com:8443/path?secret=1#frag")).toBe("https://example.com:8443");
     expect(tabAudit.tabAuditOrigin("chrome://settings")).toBeNull();

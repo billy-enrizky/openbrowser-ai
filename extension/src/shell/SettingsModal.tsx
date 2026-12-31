@@ -3,63 +3,34 @@ import { toast } from "sonner";
 import { X, Search } from "lucide-react";
 import type { BrokerClient, Capabilities } from "../lib/protocol";
 import { activeProfileForHarness, modelsForProfile, profilesForHarness, userErrorMessage } from "../lib/protocol";
-import { isWasmCoreReady } from "../lib/wasm-core";
-import type { ViewId } from "./view-types";
-import { LoadingState } from "../components/ui";
+import { Button, LoadingState, Select } from "../components/ui";
 import { THEME_LABELS, THEME_PREFERENCES, type ResolvedTheme, type ThemePreference } from "../lib/theme";
 import { McpSettingsPane } from "./McpSettingsPane";
-import { HostsSettings } from "./HostsSettings";
+import { ActivityLog } from "./ActivityLog";
+import { ConnectionCard } from "./ConnectionCard";
+import { OpenSessions } from "./OpenSessions";
+import { SkillsRow } from "./SkillsRow";
 import { ShortcutsPane } from "./ShortcutsPane";
-import { ProviderAccountsPane, UsageSettingsPane } from "./SettingsPanes";
-import { RuntimeConnectionCard } from "./Views";
-import type { InspectorTab } from "./RightInspector";
+import { AgentsPane } from "./AgentsPane";
+import { SearchEngineRow } from "./SearchEngineRow";
+import { UsagePane } from "./UsagePane";
+import type { UseSetupResult } from "../setup/useSetup";
 
-export type SettingsSectionId =
-  | "general"
-  | "connection"
-  | "appearance"
-  | "chat"
-  | "diffs"
-  | "shortcuts"
-  | "voice"
-  | "providers"
-  | "threads"
-  | "browser"
-  | "devices"
-  | "scheduled"
-  | "projects"
-  | "source_control"
-  | "mcp"
-  | "usage"
-  | "remote_connect"
-  | "people";
+const SECTIONS = [
+  { id: "general", label: "General", words: "tour help links" },
+  { id: "appearance", label: "Appearance", words: "theme dark light color spacing" },
+  { id: "shortcuts", label: "Shortcuts", words: "keys keyboard" },
+  { id: "agents", label: "Agents", words: "codex claude opencode cursor sign in account api key skills" },
+  { id: "threads", label: "Threads", words: "default model effort permission helpers workers chat" },
+  { id: "browser", label: "Browser", words: "tabs access search engine" },
+  { id: "changes", label: "Changes", words: "diff git pull request" },
+  { id: "mcp", label: "MCP servers", words: "tools" },
+  { id: "usage", label: "Usage", words: "tokens cost" },
+  { id: "devices", label: "Devices", words: "browsers sessions sign out" },
+  { id: "connection", label: "Connection and logs", words: "pairing code runtime activity" },
+] as const;
 
-interface SectionDef {
-  id: SettingsSectionId;
-  group: "Workspace" | "Agents" | "Code & Control Plane";
-  label: string;
-}
-
-const SECTIONS: SectionDef[] = [
-  { id: "general", group: "Workspace", label: "General" },
-  { id: "connection", group: "Workspace", label: "Connection" },
-  { id: "appearance", group: "Workspace", label: "Appearance" },
-  { id: "chat", group: "Workspace", label: "Chat" },
-  { id: "diffs", group: "Workspace", label: "Diffs and pull requests" },
-  { id: "shortcuts", group: "Workspace", label: "Shortcuts" },
-  { id: "voice", group: "Workspace", label: "Voice" },
-  { id: "providers", group: "Agents", label: "Providers" },
-  { id: "threads", group: "Agents", label: "Threads" },
-  { id: "browser", group: "Agents", label: "Browser" },
-  { id: "devices", group: "Agents", label: "Devices and Hosts" },
-  { id: "scheduled", group: "Agents", label: "Scheduled tasks" },
-  { id: "projects", group: "Code & Control Plane", label: "Projects" },
-  { id: "source_control", group: "Code & Control Plane", label: "Source control and issues" },
-  { id: "mcp", group: "Code & Control Plane", label: "MCP Configuration" },
-  { id: "usage", group: "Code & Control Plane", label: "Usage" },
-  { id: "remote_connect", group: "Code & Control Plane", label: "Remote Connect" },
-  { id: "people", group: "Code & Control Plane", label: "People" },
-];
+export type SettingsSectionId = (typeof SECTIONS)[number]["id"];
 
 const LAST_SECTION_KEY = "openbrowser.settings.lastSection";
 
@@ -78,13 +49,11 @@ export function SettingsModal({
   onClose,
   broker,
   capabilities,
+  setup,
   theme,
   themePreference,
   onThemeChange,
   onPreferencesChange,
-  onOpenProjectSource,
-  onOpenView,
-  onOpenInspector,
   onShowTour,
   requestedSection,
 }: {
@@ -92,13 +61,11 @@ export function SettingsModal({
   onClose: () => void;
   broker: BrokerClient;
   capabilities?: Capabilities | null;
+  setup: UseSetupResult;
   theme: ResolvedTheme;
   themePreference?: ThemePreference;
   onThemeChange: (next: ThemePreference) => void;
   onPreferencesChange?: (next: Record<string, unknown>) => void;
-  onOpenProjectSource?: () => void;
-  onOpenView?: (view: ViewId) => void;
-  onOpenInspector?: (tab: InspectorTab) => void;
   onShowTour?: () => void;
   /** Opens the window at this section. Without it the last section shows. */
   requestedSection?: SettingsSectionId | null;
@@ -115,6 +82,7 @@ export function SettingsModal({
   const [loading, setLoading] = useState(false);
   const [settingsData, setSettingsData] = useState<Record<string, any> | null>(null);
   const [savingCount, setSavingCount] = useState(0);
+  const [saved, setSaved] = useState(false);
   const activeThemePreference: ThemePreference = themePreference ?? theme;
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -251,10 +219,15 @@ export function SettingsModal({
     });
   }, [open, broker]);
 
+  useEffect(() => {
+    if (!saved) return;
+    const timer = window.setTimeout(() => setSaved(false), 2000);
+    return () => window.clearTimeout(timer);
+  }, [saved]);
+
   const filteredSections = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return SECTIONS;
-    return SECTIONS.filter((s) => s.label.toLowerCase().includes(q) || s.group.toLowerCase().includes(q));
+    return SECTIONS.filter((item) => `${item.label} ${item.words}`.toLowerCase().includes(q));
   }, [query]);
 
   if (!open) return null;
@@ -281,7 +254,7 @@ export function SettingsModal({
           confirmedPreferencesRef.current = mergePreferences(confirmedPreferencesRef.current, serverPrefs);
           commitPreferences(withPendingPatches(mergePreferences(preferencesRef.current, serverPrefs)));
         }
-        toast.success("Settings saved");
+        setSaved(true);
       } catch (err) {
         let reverted = { ...preferencesRef.current };
         for (const key of keys) {
@@ -314,7 +287,6 @@ export function SettingsModal({
           confirmedPreferencesRef.current = preferencesRef.current;
         }
       }
-      toast.success("Usage refreshed");
     } catch (err) {
       toast.error(userErrorMessage(err, "Could not refresh usage"));
     }
@@ -342,578 +314,191 @@ export function SettingsModal({
     harnessOptions.unshift({ id: storedDefaultHarness, label: storedDefaultHarness });
   }
 
+  const select = (label: string, key: string, value: string, options: { id: string; name: string }[], onPick: (next: string) => void, testid: string) => (
+    <label className="settings-row" htmlFor={`settings-${key}`}>
+      <span>{label}</span>
+      <Select id={`settings-${key}`} data-testid={testid} value={value} onChange={(event) => onPick(event.target.value)}>
+        {options.map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}
+      </Select>
+    </label>
+  );
+  const toggle = (label: string, checked: boolean, onSet: (next: boolean) => void, testid: string) => (
+    <label className="settings-row">
+      <span>{label}</span>
+      <input type="checkbox" data-testid={testid} checked={checked} onChange={(event) => onSet(event.target.checked)} />
+    </label>
+  );
+  /** Keeps a saved choice in the list when the agent no longer offers it. */
+  const choices = (first: { id: string; name: string }, items: { id: string; name?: string }[], saved: string) => [
+    first,
+    ...items.map((item) => ({ id: item.id, name: item.name || item.id })),
+    ...(saved && !items.some((item) => item.id === saved) ? [{ id: saved, name: saved }] : []),
+  ];
+  const automatic = { id: "", name: "Automatic" };
+
   return (
     <div
-      className="modal-backdrop"
+      className="modal-backdrop settings-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="Workspace settings"
+      aria-label="Settings"
       data-testid="settings-modal"
       ref={dialogRef}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      style={{
-        position: "fixed",
-        inset: 0,
-        zIndex: 60,
-        background: "rgba(9, 10, 14, 0.62)",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        padding: 16,
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div
-        className="settings-modal-sheet"
-        style={{
-          width: "min(960px, 94vw)",
-          height: "min(680px, 88vh)",
-          background: "var(--surface)",
-          color: "var(--text)",
-          border: "1px solid var(--border)",
-          borderRadius: 12,
-          display: "grid",
-          gridTemplateColumns: "240px 1fr",
-          overflow: "hidden",
-        }}
-      >
-        <aside
-          aria-label="Settings sections"
-          style={{
-            borderRight: "1px solid var(--border)",
-            padding: 12,
-            display: "flex",
-            flexDirection: "column",
-            gap: 8,
-            overflowY: "auto",
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", gap: 6, border: "1px solid var(--border)", borderRadius: 8, padding: "4px 8px" }}>
-            <Search size={14} />
+      <div className="settings-modal-sheet">
+        <aside className="settings-nav" aria-label="Settings sections">
+          <div className="settings-search">
+            <Search size={14} aria-hidden="true" />
             <input
               ref={searchInputRef}
               type="search"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search settings (/)"
-              aria-label="Search settings sections"
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Search settings"
+              aria-label="Search settings"
               data-testid="settings-modal-search"
-              style={{ border: 0, background: "transparent", color: "inherit", width: "100%", outline: "none", fontSize: 13 }}
             />
           </div>
-          {(["Workspace", "Agents", "Code & Control Plane"] as const).map((group) => {
-            const items = filteredSections.filter((s) => s.group === group);
-            if (!items.length) return null;
-            return (
-              <div key={group} style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                <div style={{ fontSize: 11, fontWeight: 600, opacity: 0.65, padding: "6px 8px 2px" }}>{group}</div>
-                {items.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    data-testid={`settings-section-${item.id}`}
-                    aria-current={section === item.id ? "page" : undefined}
-                    onClick={() => setSection(item.id)}
-                    style={{
-                      textAlign: "left",
-                      padding: "6px 8px",
-                      borderRadius: 6,
-                      border: 0,
-                      cursor: "pointer",
-                      fontSize: 13,
-                      background: section === item.id ? "var(--surface-raised, rgba(128,128,128,0.16))" : "transparent",
-                      color: "inherit",
-                      fontWeight: section === item.id ? 600 : 400,
-                    }}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-            );
-          })}
+          <nav aria-label="Sections">
+            {filteredSections.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                data-testid={`settings-section-${item.id}`}
+                aria-current={section === item.id ? "page" : undefined}
+                onClick={() => setSection(item.id)}
+              >
+                {item.label}
+              </button>
+            ))}
+            {filteredSections.length === 0 ? <p className="muted">Nothing found</p> : null}
+          </nav>
         </aside>
 
-        <section style={{ display: "flex", flexDirection: "column", minWidth: 0, overflow: "hidden" }}>
-          <header style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "12px 16px", borderBottom: "1px solid var(--border)" }}>
-            <div style={{ display: "flex", alignItems: "baseline", gap: 10, minWidth: 0 }}>
-              <h2 style={{ margin: 0, fontSize: 15 }}>
-                {SECTIONS.find((s) => s.id === section)?.label ?? "Settings"}
-              </h2>
-              {loading && <LoadingState style={{ fontSize: 12, opacity: 0.7 }}>Loading broker settings...</LoadingState>}
-              {savingCount > 0 && <LoadingState data-testid="settings-saving" style={{ fontSize: 12, opacity: 0.7 }}>Saving settings...</LoadingState>}
-            </div>
-            <button
-              type="button"
-              aria-label="Close settings"
-              data-testid="settings-modal-close"
-              onClick={onClose}
-              style={{ border: 0, background: "transparent", color: "inherit", cursor: "pointer", padding: 4 }}
-            >
-              <X size={16} />
-            </button>
+        <section className="settings-content">
+          <header>
+            <h2>{SECTIONS.find((item) => item.id === section)?.label}</h2>
+            {loading ? <LoadingState>Loading settings</LoadingState> : null}
+            {savingCount > 0 ? <LoadingState data-testid="settings-saving">Saving</LoadingState> : saved ? <span className="settings-saved" role="status" data-testid="settings-saved">Saved</span> : null}
+            <Button variant="ghost" size="icon" aria-label="Close settings" data-testid="settings-modal-close" onClick={onClose}>
+              <X size={16} aria-hidden="true" />
+            </Button>
           </header>
 
-          <div style={{ padding: 16, overflowY: "auto", flex: 1, display: "flex", flexDirection: "column", gap: 12 }}>
-            {section === "general" && (
-              <div data-testid="settings-general-pane" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                <div style={{ fontSize: 13, fontWeight: 600 }}>Tour</div>
-                <button
-                  type="button"
-                  data-testid="settings-show-tour"
-                  onClick={() => onShowTour?.()}
-                  style={{
-                    alignSelf: "flex-start",
-                    padding: "8px 14px",
-                    borderRadius: 8,
-                    border: "1px solid var(--border)",
-                    background: "transparent",
-                    color: "inherit",
-                    cursor: "pointer",
-                    fontSize: 13,
-                  }}
-                >
-                  Show the tour again
-                </button>
-              </div>
-            )}
-
-            {section === "connection" && (
-              <div data-testid="settings-connection-pane">
-                <RuntimeConnectionCard broker={broker} />
-              </div>
-            )}
-
-            {section === "appearance" && (
-              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                <div style={{ fontSize: 13, fontWeight: 600 }}>Color scheme</div>
-                <div style={{ display: "flex", gap: 8 }}>
-                  {THEME_PREFERENCES.map((mode) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      data-testid={`settings-theme-${mode}`}
-                      aria-pressed={activeThemePreference === mode}
-                      onClick={() => {
-                        onThemeChange(mode);
-                        void patchPreference({ theme: mode });
-                      }}
-                      style={{
-                        padding: "8px 14px",
-                        borderRadius: 8,
-                        border: activeThemePreference === mode ? "2px solid var(--accent, #22c55e)" : "1px solid var(--border)",
-                        background: "transparent",
-                        color: "inherit",
-                        cursor: "pointer",
-                      }}
-                    >
-                      {THEME_LABELS[mode]}
-                    </button>
-                  ))}
+          <div className="settings-pane">
+            {section === "general" ? (
+              <div data-testid="settings-general-pane">
+                {select("Open links", "open-links", String(prefs.open_links_behavior ?? "new-tab"), [
+                  { id: "new-tab", name: "In a new tab" },
+                  { id: "same-tab", name: "In this tab" },
+                  { id: "ask", name: "Ask me each time" },
+                ], (next) => void patchPreference({ open_links_behavior: next }), "browser-open-links-select")}
+                <div className="settings-row">
+                  <span>Tour</span>
+                  <Button size="sm" variant="secondary" data-testid="settings-show-tour" onClick={() => onShowTour?.()}>Show the tour again</Button>
                 </div>
-                <span style={{ fontSize: 12, opacity: 0.75 }}>
-                  System follows your operating system light or dark setting.
-                </span>
-                <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
-                  <input
-                    type="checkbox"
-                    checked={Boolean(prefs.reduced_motion)}
-                    onChange={(e) => void patchPreference({ reduced_motion: e.target.checked })}
-                  />
-                  Prefer reduced motion
-                </label>
               </div>
-            )}
+            ) : null}
 
-            {section === "chat" && (
-              <div data-testid="settings-chat-pane" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 13 }}>
-                  <span>Workers and side chats</span>
-                  <select
-                    data-testid="settings-subagent-surface"
-                    value={prefs.subagent_surface ?? "side-panel"}
-                    onChange={(e) => void patchPreference({ subagent_surface: e.target.value })}
-                  >
-                    <option value="side-panel">Workers inspector</option>
-                    <option value="inline">Inline thread cards</option>
-                  </select>
-                  <span style={{ fontSize: 12, opacity: 0.75 }}>
-                    Workers open in the Workers inspector or render as cards inside the thread transcript.
-                  </span>
-                </label>
-              </div>
-            )}
-
-            {section === "voice" && (
-              <div data-testid="settings-voice-na" style={{ fontSize: 13, opacity: 0.85 }}>
-                Not applicable in this build: the Chrome extension requests no microphone permission and the local broker has no voice adapter. No dead controls are rendered.
-              </div>
-            )}
-
-            {section === "people" && (
-              <div data-testid="settings-people-na" style={{ fontSize: 13, opacity: 0.85 }}>
-                Not applicable in a single-user local broker. Device and access-control schemas preserve host and environment identity for future sharing without fabricating a multi-user identity model.
-              </div>
-            )}
-
-            {section === "usage" && (
-              <UsageSettingsPane
-                usage={settingsData?.usage as Record<string, any> | null | undefined}
-                loading={loading}
-                onRefresh={refreshSettings}
-              />
-            )}
-
-            {section === "providers" && (
-              <ProviderAccountsPane broker={broker} onOpenView={onOpenView} />
-            )}
-
-            {section === "threads" && (
-              <div data-testid="settings-threads-pane" className="settings-pane-stack">
-                <div className="settings-note">
-                  New threads start with these defaults. Changing the harness resets the profile, model,
-                  effort, and fallback model so the next list matches the harness catalog.
-                </div>
-                <label className="hosts-field" htmlFor="settings-default-harness">
-                  <span>Default harness</span>
-                  <select
-                    id="settings-default-harness"
-                    data-testid="threads-default-harness-select"
-                    value={storedDefaultHarness}
-                    onChange={(e) =>
-                      void patchPreference({
-                        default_harness: e.target.value,
-                        default_profile: null,
-                        default_model: null,
-                        default_effort: null,
-                        fallback_model: null,
-                      })
-                    }
-                  >
-                    {harnessOptions.map((item) => (
-                      <option key={item.id} value={item.id}>{item.label}</option>
+            {section === "appearance" ? (
+              <div data-testid="settings-appearance-pane">
+                <div className="settings-row">
+                  <span id="settings-theme-label">Theme</span>
+                  <div className="settings-choice" role="group" aria-labelledby="settings-theme-label">
+                    {THEME_PREFERENCES.map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        data-testid={`settings-theme-${mode}`}
+                        aria-pressed={activeThemePreference === mode}
+                        onClick={() => {
+                          onThemeChange(mode);
+                          void patchPreference({ theme: mode });
+                        }}
+                      >
+                        {THEME_LABELS[mode]}
+                      </button>
                     ))}
-                  </select>
-                </label>
-                <label className="hosts-field" htmlFor="settings-default-profile">
-                  <span>Default profile</span>
-                  <select
-                    id="settings-default-profile"
-                    data-testid="threads-default-profile-select"
-                    value={storedDefaultProfile}
-                    onChange={(e) =>
-                      void patchPreference({
-                        default_profile: e.target.value || null,
-                        default_model: null,
-                        default_effort: null,
-                        fallback_model: null,
-                      })
-                    }
-                  >
-                    <option value="">Automatic</option>
-                    {defaultHarnessProfiles.map((profile) => (
-                      <option key={profile.id} value={profile.id}>{profile.name || profile.id}</option>
-                    ))}
-                  </select>
-                </label>
-                <label className="hosts-field" htmlFor="settings-default-model">
-                  <span>Default model</span>
-                  <select
-                    id="settings-default-model"
-                    data-testid="threads-default-model-select"
-                    value={storedDefaultModel}
-                    onChange={(e) => void patchPreference({ default_model: e.target.value || null, default_effort: null })}
-                  >
-                    <option value="">Automatic</option>
-                    {scopedModels.map((model) => (
-                      <option key={model.id} value={model.id}>{model.name || model.id}</option>
-                    ))}
-                    {storedDefaultModel && !scopedModels.some((model) => model.id === storedDefaultModel) ? (
-                      <option value={storedDefaultModel}>{storedDefaultModel}</option>
-                    ) : null}
-                  </select>
-                </label>
-                <label className="hosts-field" htmlFor="settings-default-effort">
-                  <span>Default effort</span>
-                  <select
-                    id="settings-default-effort"
-                    data-testid="threads-default-effort-select"
-                    value={storedDefaultEffort}
-                    onChange={(e) => void patchPreference({ default_effort: e.target.value || null })}
-                  >
-                    <option value="">Automatic</option>
-                    {effectiveEfforts.map((effort) => (
-                      <option key={effort.id} value={effort.id}>{effort.name || effort.id}</option>
-                    ))}
-                    {storedDefaultEffort && !effectiveEfforts.some((effort) => effort.id === storedDefaultEffort) ? (
-                      <option value={storedDefaultEffort}>{storedDefaultEffort}</option>
-                    ) : null}
-                  </select>
-                </label>
-                <label className="hosts-field" htmlFor="settings-fallback-model">
-                  <span>Fallback model</span>
-                  <select
-                    id="settings-fallback-model"
-                    data-testid="threads-fallback-model-select"
-                    value={storedFallbackModel}
-                    onChange={(e) => void patchPreference({ fallback_model: e.target.value || null })}
-                  >
-                    <option value="">None</option>
-                    {scopedModels.map((model) => (
-                      <option key={model.id} value={model.id}>{model.name || model.id}</option>
-                    ))}
-                    {storedFallbackModel && !scopedModels.some((model) => model.id === storedFallbackModel) ? (
-                      <option value={storedFallbackModel}>{storedFallbackModel}</option>
-                    ) : null}
-                  </select>
-                </label>
-                <div className="settings-note">
-                  The fallback model is used for new threads when the default model is unavailable in
-                  this harness.
-                </div>
-                <label className="hosts-field" htmlFor="settings-default-permission">
-                  <span>Default permission mode</span>
-                  <select
-                    id="settings-default-permission"
-                    data-testid="threads-default-permission-select"
-                    value={String(prefs.default_permission_mode ?? "supervised")}
-                    onChange={(e) => void patchPreference({ default_permission_mode: e.target.value })}
-                  >
-                    <option value="supervised">Supervised</option>
-                    <option value="auto-accept-edits">Auto-accept edits</option>
-                    <option value="auto">Auto</option>
-                    <option value="full-access">Full access</option>
-                  </select>
-                </label>
-                <label className="hosts-field" htmlFor="settings-max-workers">
-                  <span>Max parallel workers per orchestrator (1-16)</span>
-                  <input
-                    id="settings-max-workers"
-                    data-testid="orchestration-max-workers-input"
-                    type="number"
-                    min={1}
-                    max={16}
-                    value={Number(prefs.max_parallel_workers ?? 4)}
-                    onChange={(e) => {
-                      const next = Number(e.target.value);
-                      if (Number.isFinite(next) && next >= 1 && next <= 16) {
-                        void patchPreference({ max_parallel_workers: Math.trunc(next) });
-                      }
-                    }}
-                  />
-                </label>
-                <div className="settings-note">
-                  Orchestration defaults apply to new runs and workers. A subagent can never exceed its
-                  parent permission ceiling.
-                </div>
-                {onOpenInspector ? (
-                  <div className="settings-pane-actions">
-                    <button
-                      type="button"
-                      className="button button-secondary button-sm"
-                      onClick={() => onOpenInspector("Subagents")}
-                    >
-                      Open Workers inspector
-                    </button>
                   </div>
-                ) : null}
+                </div>
+                {select("Spacing", "density", prefs.density === "compact" ? "compact" : "comfortable", [
+                  { id: "comfortable", name: "Comfortable" },
+                  { id: "compact", name: "Compact" },
+                ], (next) => void patchPreference({ density: next }), "settings-density-select")}
               </div>
-            )}
+            ) : null}
 
-            {section === "scheduled" && (
-              <div data-testid="settings-scheduled-pane" className="settings-pane-stack">
-                <div className="settings-note">
-                  Scheduled work is owned by the broker and runs through Automations and Bots. This
-                  release does not add a second scheduler inside the extension.
-                </div>
-                {onOpenView ? (
-                  <div className="settings-pane-actions">
-                    <button
-                      type="button"
-                      className="button button-secondary button-sm"
-                      onClick={() => onOpenView("automations")}
-                    >
-                      Open Automations and Bots
-                    </button>
-                  </div>
-                ) : null}
+            {section === "shortcuts" ? <ShortcutsPane saved={prefs.keybindings} onChange={(next) => void patchPreference({ keybindings: next })} /> : null}
+
+            {section === "agents" ? (
+              <>
+                <AgentsPane setup={setup} connected={broker.status === "connected"}>
+                  <SkillsRow broker={broker} />
+                </AgentsPane>
+              </>
+            ) : null}
+
+            {section === "threads" ? (
+              <div data-testid="settings-threads-pane">
+                <p className="settings-note">New threads start with these choices.</p>
+                {select("Agent", "default-harness", storedDefaultHarness, harnessOptions.map((item) => ({ id: item.id, name: item.label })), (next) => void patchPreference({
+                  default_harness: next, default_profile: null, default_model: null, default_effort: null, fallback_model: null,
+                }), "threads-default-harness-select")}
+                {defaultHarnessProfiles.length > 1 ? select("Profile", "default-profile", storedDefaultProfile, choices(automatic, defaultHarnessProfiles, ""), (next) => void patchPreference({
+                  default_profile: next || null, default_model: null, default_effort: null, fallback_model: null,
+                }), "threads-default-profile-select") : null}
+                {select("Model", "default-model", storedDefaultModel, choices(automatic, scopedModels, storedDefaultModel), (next) => void patchPreference({ default_model: next || null, default_effort: null }), "threads-default-model-select")}
+                {select("Effort", "default-effort", storedDefaultEffort, choices(automatic, effectiveEfforts, storedDefaultEffort), (next) => void patchPreference({ default_effort: next || null }), "threads-default-effort-select")}
+                {select("Model when that one is not available", "fallback-model", storedFallbackModel, choices({ id: "", name: "None" }, scopedModels, storedFallbackModel), (next) => void patchPreference({ fallback_model: next || null }), "threads-fallback-model-select")}
+                {select("What agents may do", "default-permission", String(prefs.default_permission_mode ?? "supervised"), [
+                  { id: "supervised", name: "Read-only" },
+                  { id: "auto-accept-edits", name: "Auto-accept edits" },
+                  { id: "auto", name: "Auto" },
+                  { id: "full-access", name: "Full access" },
+                ], (next) => void patchPreference({ default_permission_mode: next }), "threads-default-permission-select")}
+                {select("Show helpers of an agent", "subagent-surface", String(prefs.subagent_surface ?? "side-panel"), [
+                  { id: "side-panel", name: "In the Workers tab" },
+                  { id: "inline", name: "In the thread" },
+                ], (next) => void patchPreference({ subagent_surface: next }), "settings-subagent-surface")}
+                {select("Workers at the same time", "max-workers", String(prefs.max_parallel_workers ?? 4), Array.from({ length: 16 }, (_, index) => ({ id: String(index + 1), name: String(index + 1) })), (next) => void patchPreference({ max_parallel_workers: Number(next) }), "orchestration-max-workers-input")}
               </div>
-            )}
+            ) : null}
 
-            {section === "mcp" && <McpSettingsPane broker={broker} active={section === "mcp"} />}
-
-            {(section === "devices" || section === "remote_connect") && (
-              <div
-                data-testid={section === "devices" ? "settings-devices-pane" : "settings-remote-pane"}
-                data-settings-section={section}
-              >
-                <HostsSettings
-                  broker={broker}
-                  showOptIn
-                  prefs={prefs as Record<string, unknown>}
-                  onPatchPreference={patchPreference}
-                />
+            {section === "browser" ? (
+              <div data-testid="settings-browser-pane">
+                {toggle("Agents can use my tabs", prefs.agent_browser_access !== false, (next) => void patchPreference({ agent_browser_access: next }), "browser-access-toggle")}
+                {toggle("Show pictures that agents take of a tab", prefs.auto_show_preview !== false, (next) => void patchPreference({ auto_show_preview: next }), "browser-preview-toggle")}
+                <SearchEngineRow saved={prefs.search_engine} onChange={(next) => void patchPreference({ search_engine: next })} />
               </div>
-            )}
+            ) : null}
 
-            {section === "shortcuts" && <ShortcutsPane saved={prefs.keybindings} onChange={(next) => void patchPreference({ keybindings: next })} />}
-
-            {(section === "diffs" || section === "source_control") && (
-              <div data-testid="settings-diffs-pane" style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 13 }}>
-                <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                  <span>Diff layout</span>
-                  <select
-                    data-testid="diff-layout-select"
-                    value={diffDefaults.layout === "split" ? "split" : "unified"}
-                    onChange={(e) => void patchPreference({ diff_defaults: { ...diffDefaults, layout: e.target.value } })}
-                  >
-                    <option value="unified">Unified</option>
-                    <option value="split">Split side-by-side</option>
-                  </select>
-                </label>
-                <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <input
-                    type="checkbox"
-                    data-testid="diff-word-wrap-toggle"
-                    checked={diffDefaults.word_wrap !== false}
-                    onChange={(e) => void patchPreference({ diff_defaults: { ...diffDefaults, word_wrap: e.target.checked } })}
-                  />
-                  Wrap long diff lines
-                </label>
-                <div style={{ display: "flex", gap: 8 }}>
-                  {onOpenInspector && (
-                    <>
-                      <button type="button" onClick={() => onOpenInspector("Diff")}>Open Diff inspector</button>
-                      <button type="button" onClick={() => onOpenInspector("Pull Request")}>Open Pull Request inspector</button>
-                    </>
-                  )}
-                </div>
+            {section === "changes" ? (
+              <div data-testid="settings-diffs-pane">
+                {select("Show changes", "diff-layout", diffDefaults.layout === "split" ? "split" : "unified", [
+                  { id: "unified", name: "In one column" },
+                  { id: "split", name: "Side by side" },
+                ], (next) => void patchPreference({ diff_defaults: { ...diffDefaults, layout: next } }), "diff-layout-select")}
+                {toggle("Wrap long lines", diffDefaults.word_wrap !== false, (next) => void patchPreference({ diff_defaults: { ...diffDefaults, word_wrap: next } }), "diff-word-wrap-toggle")}
               </div>
-            )}
+            ) : null}
 
-            {section === "browser" && (
-              <div data-testid="settings-browser-pane" style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 13 }}>
-                <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <input
-                    type="checkbox"
-                    data-testid="browser-access-toggle"
-                    checked={prefs.agent_browser_access !== false}
-                    onChange={(e) => void patchPreference({ agent_browser_access: e.target.checked })}
-                  />
-                  Allow scoped agent browser access
-                </label>
-                <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <input
-                    type="checkbox"
-                    data-testid="browser-preview-toggle"
-                    checked={prefs.auto_show_preview !== false}
-                    onChange={(e) => void patchPreference({ auto_show_preview: e.target.checked })}
-                  />
-                  Automatically display authorized screenshot previews
-                </label>
-                <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                  <span>Chrome profile label</span>
-                  <input
-                    data-testid="browser-profile-input"
-                    value={String(prefs.browser_profile ?? "Default")}
-                    onChange={(e) => void patchPreference({ browser_profile: e.target.value })}
-                  />
-                  <span className="settings-note">Shown in the Browser inspector. Chrome extensions act in the browser profile where they are installed and cannot switch profiles.</span>
-                </label>
-                <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                  <span>Search engine</span>
-                  <input
-                    data-testid="browser-search-engine-input"
-                    placeholder="DuckDuckGo"
-                    value={String(prefs.search_engine ?? "DuckDuckGo")}
-                    onChange={(e) => void patchPreference({ search_engine: e.target.value })}
-                  />
-                  <span className="settings-note">DuckDuckGo, Google, Bing, Brave, Kagi, or Ecosia, or a custom URL template that contains %s.</span>
-                </label>
-                <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                  <span>Open links behavior</span>
-                  <select
-                    data-testid="browser-open-links-select"
-                    value={String(prefs.open_links_behavior ?? "new-tab")}
-                    onChange={(e) => void patchPreference({ open_links_behavior: e.target.value })}
-                  >
-                    <option value="new-tab">Open in a new tab</option>
-                    <option value="same-tab">Open in this tab</option>
-                    <option value="ask">Ask first</option>
-                  </select>
-                  <span className="settings-note">Where links in the workspace open. Hold Cmd or Ctrl while clicking to force a new tab.</span>
-                </label>
-                <div className="settings-note">
-                  Computer-use desktop control is out of scope for a Chrome extension. Page control is
-                  limited to the per-tab grants shown in the Browser inspector and never reads a tab the
-                  user did not authorize.
-                </div>
-                {onOpenInspector && (
-                  <div>
-                    <button type="button" onClick={() => onOpenInspector("Browser")}>Open Browser inspector</button>
-                  </div>
-                )}
-              </div>
-            )}
+            {section === "mcp" ? <McpSettingsPane broker={broker} /> : null}
 
-            {section === "projects" && (
-              <div data-testid="settings-projects-pane" style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 13 }}>
-                <div>Manage attached repositories, Git worktrees, and add-project sources.</div>
-                <div style={{ display: "flex", gap: 8 }}>
-                  {onOpenProjectSource && (
-                    <button type="button" data-testid="settings-open-project-source" onClick={onOpenProjectSource}>
-                      Add project source
-                    </button>
-                  )}
-                  {onOpenView && (
-                    <button type="button" onClick={() => onOpenView("projects")}>
-                      Open Projects view
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
+            {section === "usage" ? (
+              <UsagePane usage={settingsData?.usage as Record<string, unknown> | undefined} loading={loading} onRefresh={refreshSettings} />
+            ) : null}
 
-            {!["connection", "appearance", "chat", "voice", "people", "usage", "mcp", "devices", "remote_connect", "shortcuts", "diffs", "source_control", "browser", "projects", "providers", "threads", "scheduled"].includes(section) && (
-              <div style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 13 }}>
-                <div>
-                  Control plane engine: <strong>{settingsData?.host?.engine ?? "openbrowser-broker"}</strong>
-                </div>
-                <div>
-                  Extension WASM policy core: <strong>{isWasmCoreReady() ? "active (openbrowser-wasm-rust)" : "loading"}</strong>
-                </div>
-                <div>
-                  Host: <strong>{settingsData?.host?.name ?? "local"}</strong>
-                </div>
-                <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                  <span>Interface density</span>
-                  <select
-                    data-testid="settings-density-select"
-                    value={prefs.density === "compact" ? "compact" : "comfortable"}
-                    onChange={(e) => void patchPreference({ density: e.target.value })}
-                  >
-                    <option value="comfortable">Comfortable</option>
-                    <option value="compact">Compact</option>
-                  </select>
-                </label>
-                <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                  <span>Max parallel workers (EX32)</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={16}
-                    value={prefs.max_parallel_workers ?? 4}
-                    onChange={(e) => void patchPreference({ max_parallel_workers: Number(e.target.value) })}
-                  />
-                </label>
-                <div style={{ display: "flex", gap: 8 }}>
-                  {section === "scheduled" && onOpenView && (
-                    <button type="button" onClick={() => onOpenView("automations")}>Open scheduled automations</button>
-                  )}
-                </div>
+            {section === "devices" ? <OpenSessions broker={broker} /> : null}
+
+            {section === "connection" ? (
+              <div data-testid="settings-connection-pane" className="settings-pane-stack">
+                <ConnectionCard broker={broker} />
+                <ActivityLog broker={broker} />
               </div>
-            )}
+            ) : null}
           </div>
         </section>
       </div>

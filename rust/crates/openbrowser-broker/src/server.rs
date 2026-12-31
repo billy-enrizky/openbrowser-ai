@@ -1,15 +1,15 @@
 use crate::accounts::{self, Account};
-use crate::auth::{self, AuthManager};
-use crate::connectors::{self, ConfigureRequest, ConnectorStore, KeyCheck};
 use crate::harnesses::HarnessRegistry;
 use crate::imports::HarnessImportManager;
 use crate::platform;
-use crate::projects::{ProjectManager, FOLDER_MISSING, MAX_SNAPSHOTS_PER_PROJECT};
+use crate::projects::{ProjectManager, FOLDER_MISSING};
 use crate::remote_transport::{open_remote_client, RemoteAuth, RemoteClient, RemoteRequestFailure};
-use crate::secrets::{default_secret_store, SecretStore};
+use crate::secrets::{
+    default_secret_store, forget_connector_keys, forget_provider_keys, SecretStore,
+};
 use crate::skills::{pinned_digest, SkillInstaller};
 use crate::state_stores::{
-    forget_old_runs, run_record_active, ParityDomainStore, SettingsAndMcpStore,
+    forget_old_runs, run_record_active, ContinuedSession, ParityDomainStore, SettingsAndMcpStore,
     TabActionAuditLedger, ThreadAndQueueStore,
 };
 use crate::store::{
@@ -57,7 +57,6 @@ use openbrowser_broker_core::stream_parser::{
     MAX_SUBAGENT_STEP_TOOL_CALLS, MAX_SUBAGENT_STEP_TOOL_INPUT_CHARS, MAX_TOOL_SUMMARY_CHARS,
 };
 use openbrowser_broker_core::tab_audit::TabAuditValidationError;
-use openbrowser_broker_core::workspace_stores::{BoardMoveCommand, BoardState, PluginManifest};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
@@ -104,7 +103,6 @@ pub struct BrokerConfig {
     pub port: u16,
     pub extension_id: String,
     pub pairing_secret: String,
-    pub provider_config: Option<PathBuf>,
     pub harness_home: PathBuf,
     pub discover_local_harnesses: bool,
     pub skill_source_root: PathBuf,
@@ -135,8 +133,6 @@ struct RemotePeerConnection {
 
 type SharedState = Arc<Mutex<BrokerState>>;
 const MAX_LISTED_TOOLS_BYTES: usize = 512 * 1024;
-/// Leaves room for the response envelope and for replaced secrets.
-const AGENT_SESSIONS_PAYLOAD_BYTES: usize = MAX_MESSAGE_BYTES - 65_536;
 /// How much output of one command is sent while it runs.
 const MAX_LIVE_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 
@@ -163,7 +159,6 @@ pub struct BrokerState {
     pub is_real_home: bool,
     pub auto_prepare: bool,
     pub registry: HarnessRegistry,
-    pub auth: AuthManager,
     pub tab_audits: TabActionAuditLedger,
     pub threads: ThreadAndQueueStore,
     pub projects: ProjectManager,
@@ -171,7 +166,6 @@ pub struct BrokerState {
     pub settings: SettingsAndMcpStore,
     pub skills: SkillInstaller,
     pub domain: ParityDomainStore,
-    pub connectors: ConnectorStore,
     pub selections: HashMap<String, Selection>,
     clients: HashMap<String, ClientHandle>,
     remote_links: HashMap<String, RemoteLink>,
@@ -236,11 +230,8 @@ impl BrokerState {
             .unwrap_or(is_real_home);
         let shell_env = ShellEnvLoader::for_home(config.harness_home.clone(), is_real_home).load();
         shell_env.register_secrets(&mut redactor);
-        let mut registry = HarnessRegistry::new(
-            config.provider_config.clone(),
-            config.harness_home.clone(),
-            config.discover_local_harnesses,
-        );
+        let mut registry =
+            HarnessRegistry::new(config.harness_home.clone(), config.discover_local_harnesses);
         registry.set_shell_path(Some(shell_env.resolved_path()));
         registry.set_env_keys(shell_env.env.keys().cloned().collect());
 
@@ -255,35 +246,10 @@ impl BrokerState {
                 }
             }
         }
-        for provider in ["google", "openai", "anthropic"] {
-            for acc in [
-                format!("api-key:{provider}"),
-                format!("oauth:{provider}:tokens"),
-            ] {
-                if let Ok(Some(val)) = secrets.get(&acc) {
-                    redactor.add_secret(&val);
-                    if let Ok(parsed) = serde_json::from_str::<Value>(&val) {
-                        if let Some(at) = parsed.get("access_token").and_then(Value::as_str) {
-                            redactor.add_secret(at);
-                        }
-                        if let Some(rt) = parsed.get("refresh_token").and_then(Value::as_str) {
-                            redactor.add_secret(rt);
-                        }
-                    }
-                }
+        for forget in [forget_connector_keys, forget_provider_keys] {
+            if let Err(reason) = forget(&config.data_dir, secrets.as_ref()) {
+                eprintln!("old keys were not removed: {reason}");
             }
-        }
-
-        let (connectors, repair) = ConnectorStore::open(
-            config.data_dir.join("connectors.json"),
-            secrets.as_ref(),
-            &mut redactor,
-        )?;
-        for id in &repair.moved {
-            eprintln!("connector {id}: moved its saved key to the secret store");
-        }
-        for id in &repair.dropped {
-            eprintln!("connector {id}: its saved key could not be moved and was removed");
         }
 
         let mut terminals = TerminalManager::open(config.data_dir.join("terminals.json"))?;
@@ -433,7 +399,6 @@ impl BrokerState {
             is_real_home,
             auto_prepare,
             registry,
-            auth: AuthManager::new(),
             tab_audits,
             threads,
             projects,
@@ -441,7 +406,6 @@ impl BrokerState {
             settings,
             skills,
             domain,
-            connectors,
             selections: HashMap::new(),
             clients: HashMap::new(),
             remote_links: HashMap::new(),
@@ -562,14 +526,6 @@ impl BrokerState {
         Ok(None)
     }
 
-    fn provider_settings(&self, provider: &str) -> Result<Value, (String, String)> {
-        let settings = self.capabilities_payload()["providers"][provider].take();
-        match settings.is_null() {
-            true => Err(("invalid_request".into(), "unknown provider".into())),
-            false => Ok(settings),
-        }
-    }
-
     /// Records how an effect ended and passes its result on.
     fn end_effect(
         &mut self,
@@ -616,13 +572,11 @@ impl BrokerState {
     }
 
     pub fn capabilities_payload(&self) -> Value {
-        let (harnesses, providers) = self.registry.capabilities_parts();
         json!({
             "protocol": PROTOCOL_VERSION,
             "host": self.host_payload(),
             "environment": self.shell_env.sanitized_summary(),
-            "harnesses": harnesses,
-            "providers": providers,
+            "harnesses": self.registry.capabilities(),
         })
     }
 
@@ -1910,49 +1864,6 @@ fn list_runs(
     json!({"runs": page, "next_offset": next, "has_more": next < found.len()})
 }
 
-/// Keeps the sessions of one page while the whole reply fits in one Chrome message. When some
-/// sessions do not fit, the page ends at the last one that does and `has_more` asks for the rest.
-fn trim_agent_sessions_reply(
-    reply: &mut Value,
-    offset: usize,
-    store_has_more: bool,
-    store_next_offset: usize,
-) {
-    let sessions = reply["imported_sessions"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    let requested = sessions.len();
-    let mut has_more = store_has_more;
-    let mut next_offset = store_next_offset;
-    if json_bytes(reply) > AGENT_SESSIONS_PAYLOAD_BYTES && requested > 0 {
-        reply["imported_sessions"] = json!([]);
-        let base = json_bytes(reply);
-        let room = AGENT_SESSIONS_PAYLOAD_BYTES.saturating_sub(base);
-        let mut used = 0usize;
-        let mut kept: Vec<Value> = Vec::new();
-        for session in &sessions {
-            let add = json_bytes(session) + usize::from(!kept.is_empty());
-            if used + add > room {
-                break;
-            }
-            used += add;
-            kept.push(session.clone());
-        }
-        if kept.len() < requested {
-            has_more = true;
-            next_offset = offset + kept.len();
-        }
-        reply["imported_sessions"] = json!(kept);
-    }
-    reply["has_more"] = json!(has_more);
-    reply["next_offset"] = json!(next_offset);
-    if let Some(vault) = reply.get_mut("vault").and_then(Value::as_object_mut) {
-        vault.insert("has_more".into(), json!(has_more));
-        vault.insert("next_offset".into(), json!(next_offset));
-    }
-}
-
 /// Marks runs that were active when the broker stopped, and frees their threads.
 fn fail_interrupted_runs(
     domain: &mut ParityDomainStore,
@@ -2017,12 +1928,6 @@ async fn run_after_stop(state: &Arc<Mutex<BrokerState>>, run_id: &str) -> Option
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     None
-}
-
-fn thread_has_active_run(runs: &BTreeMap<String, Value>, thread_id: &str) -> bool {
-    runs.values().any(|run| {
-        run.get("thread_id").and_then(Value::as_str) == Some(thread_id) && run_record_active(run)
-    })
 }
 
 fn thread_has_active_side_run(runs: &BTreeMap<String, Value>, thread_id: &str) -> bool {
@@ -3485,10 +3390,9 @@ fn spawn_thread_run(
                 .clone()
                 .or_else(|| base_selection.as_ref().map(|x| x.harness_id.clone()))
                 .unwrap_or_else(|| "codex".to_string());
-            let (harnesses, providers) = s.registry.capabilities_parts();
+            let harnesses = s.registry.capabilities();
             let switched = atomic_switch_harness_with_profile(
                 &harnesses,
-                &providers,
                 base_selection.as_ref(),
                 &harness_id,
                 spec.profile_id.as_deref(),
@@ -3520,7 +3424,13 @@ fn spawn_thread_run(
             let mut continue_session = if side || retry {
                 None
             } else {
-                thread_session_to_continue(&s.domain.runs, &tid, &sel.harness_id)
+                let earlier = s.threads.threads.get(&tid);
+                let earlier = earlier.and_then(|thread| thread.continues.as_ref());
+                thread_session_to_continue(&s.domain.runs, &tid, &sel.harness_id).or_else(|| {
+                    earlier
+                        .filter(|session| session.harness_id == sel.harness_id)
+                        .map(|session| session.session_id.clone())
+                })
             };
             if let Some(session) = continue_session.as_deref() {
                 // Codex refuses `--subagents` and `--no-subagents` on resume, so a changed
@@ -4816,7 +4726,7 @@ async fn start_orchestrator(
             }
             None => orch_snapshot.parent_permission_mode.clone(),
         };
-        let (harnesses, providers) = s.registry.capabilities_parts();
+        let harnesses = s.registry.capabilities();
         let parent_harness = parent_thread.harness_id.clone();
         let now = now_ms();
         let mut planned: Vec<WorkerLaunchPlan> = Vec::new();
@@ -4863,7 +4773,6 @@ async fn start_orchestrator(
                 .unwrap_or("supervised");
             let switched = atomic_switch_harness(
                 &harnesses,
-                &providers,
                 None,
                 &harness_id,
                 spec.get("model_id").and_then(Value::as_str),
@@ -5413,7 +5322,6 @@ const WORKS_WITHOUT_JOURNAL: &[&str] = &[
     "env.get",
     "env.refresh",
     "selection.resolve",
-    "auth.status",
     "approval.list",
     "terminal.list",
     "events.since",
@@ -5440,20 +5348,8 @@ const WORKS_WITHOUT_JOURNAL: &[&str] = &[
     "issues.list",
     "workflow_runs.list",
     "checks.list",
-    "ports.list",
-    "notes.list",
-    "snapshots.list",
-    "artifacts.list",
-    "artifacts.inspect",
-    "artifacts.read",
-    "plugins.list",
-    "plugins.receipts",
-    "plugins.manifest_digest",
-    "boards.get",
-    "agent_sessions.list",
     "agent_sessions.open",
     "agent_sessions.get",
-    "agent_sessions.retention.get",
     "settings.get",
     "mcp.inspect",
     "mcp.diff",
@@ -5467,7 +5363,6 @@ const WORKS_WITHOUT_JOURNAL: &[&str] = &[
     "imports.sessions",
     "sessions.list",
     "automation.list",
-    "connector.list",
     "search.query",
 ];
 
@@ -6028,12 +5923,11 @@ async fn dispatch_rpc(
 
         "selection.set" => {
             let mut s = state.lock().await;
-            let (harnesses, providers) = s.registry.capabilities_parts();
+            let harnesses = s.registry.capabilities();
             let prev = s.selections.get(client_id).cloned();
             let target = payload["harness_id"].as_str().unwrap_or("");
             let switched = atomic_switch_harness_with_profile(
                 &harnesses,
-                &providers,
                 prev.as_ref(),
                 target,
                 payload.get("profile_id").and_then(Value::as_str),
@@ -6062,114 +5956,7 @@ async fn dispatch_rpc(
                 "selection": sel,
                 "profile": switched.profile,
                 "stale_fields_cleared": switched.stale_fields_cleared,
-                "provider": switched.provider,
             }))
-        }
-
-        // --- Auth (EX03 / EX04) ---
-        "auth.status" => {
-            let s = state.lock().await;
-            let provider = payload["provider"].as_str().unwrap_or("");
-            let secrets = s.secrets.as_ref();
-            Ok(json!({
-                "oauth": auth::oauth_status(provider, secrets),
-                "api_key": auth::api_key_status(provider, secrets, Some(&s.shell_env)),
-            }))
-        }
-        "auth.api_key.validate" => {
-            let provider = payload["provider"].as_str().unwrap_or("");
-            let key = payload["api_key"].as_str().unwrap_or("").trim();
-            let settings = {
-                let mut s = state.lock().await;
-                let settings = s.provider_settings(provider)?;
-                if key.is_empty() {
-                    return Err(("invalid_request".into(), "API key is required".into()));
-                }
-                s.redactor.add_secret(key);
-                let asked = json!({"provider": provider});
-                let _ = s.emit_event("auth.api_key.validation_requested", asked);
-                settings
-            };
-            let mut answer = auth::check_api_key(provider, key, &settings)
-                .await
-                .map_err(map_err)?;
-            let mut s = state.lock().await;
-            let valid = answer["valid"] == true;
-            if valid {
-                auth::save_api_key(provider, key, s.secrets.as_ref()).map_err(map_err)?;
-                answer["stored"] = json!(true);
-            }
-            let result = json!({"provider": provider, "valid": valid, "stored": valid});
-            let _ = s.emit_event("auth.api_key.validated", result);
-            Ok(answer)
-        }
-        "auth.api_key.clear" => {
-            let mut s = state.lock().await;
-            let provider = payload["provider"].as_str().unwrap_or("");
-            let _ = s.emit_event(
-                "auth.api_key.clear_requested",
-                json!({"provider": provider}),
-            );
-            auth::clear_api_key(provider, s.secrets.as_ref()).map_err(map_err)
-        }
-        "auth.oauth.start" => {
-            let mut s = state.lock().await;
-            let provider = payload["provider"].as_str().unwrap_or("");
-            let settings = s.provider_settings(provider)?;
-            s.auth.oauth_start(provider, &settings).map_err(map_err)
-        }
-        "auth.oauth.complete" => {
-            let provider = payload["provider"].as_str().unwrap_or("");
-            let callback_url = payload["callback_url"].as_str().unwrap_or("");
-            let exchange = {
-                let mut s = state.lock().await;
-                let settings = s.provider_settings(provider)?;
-                let asked = json!({"provider": provider});
-                let _ = s.emit_event("auth.oauth.complete_requested", asked);
-                s.auth
-                    .take_exchange(provider, callback_url, &settings)
-                    .map_err(map_err)?
-            };
-            let tokens = exchange.run().await.map_err(map_err)?;
-            let s = &mut *state.lock().await;
-            auth::save_tokens(provider, tokens, s.secrets.as_ref(), &mut s.redactor)
-                .map_err(map_err)
-        }
-        "auth.oauth.refresh" => {
-            let provider = payload["provider"].as_str().unwrap_or("");
-            let (settings, renewal) = {
-                let mut s = state.lock().await;
-                let settings = s.provider_settings(provider)?;
-                let asked = json!({"provider": provider});
-                let _ = s.emit_event("auth.oauth.refresh_requested", asked);
-                (settings, s.auth.renewal(provider))
-            };
-            let _one_at_a_time = renewal.lock().await;
-            let saved = {
-                let s = state.lock().await;
-                auth::saved_tokens(provider, s.secrets.as_ref()).map_err(map_err)?
-            };
-            let tokens = auth::renew_tokens(&settings, saved)
-                .await
-                .map_err(map_err)?;
-            let s = &mut *state.lock().await;
-            auth::save_tokens(provider, tokens, s.secrets.as_ref(), &mut s.redactor)
-                .map_err(map_err)
-        }
-        "auth.oauth.revoke" => {
-            let provider = payload["provider"].as_str().unwrap_or("");
-            let (settings, saved) = {
-                let mut s = state.lock().await;
-                let settings = s.provider_settings(provider)?;
-                let asked = json!({"provider": provider});
-                let _ = s.emit_event("auth.oauth.revoke_requested", asked);
-                (settings, auth::saved_tokens(provider, s.secrets.as_ref()))
-            };
-            if let Ok(saved) = saved {
-                auth::revoke_tokens(&settings, &saved).await;
-            }
-            let s = state.lock().await;
-            auth::clear_tokens(provider, s.secrets.as_ref()).map_err(map_err)
         }
 
         // --- Terminal & Approvals (EX09 / EX10 / EX18) ---
@@ -6470,16 +6257,10 @@ async fn dispatch_rpc(
                     .and_then(Value::as_str)
                     .or(current.permission_mode.as_deref())
                     .unwrap_or("");
-                let (harnesses, providers) = s.registry.capabilities_parts();
-                let resolved = resolve_selection(
-                    &harnesses,
-                    &providers,
-                    harness_id,
-                    model_id,
-                    effort_id,
-                    permission_mode,
-                )
-                .map_err(map_err)?;
+                let harnesses = s.registry.capabilities();
+                let resolved =
+                    resolve_selection(&harnesses, harness_id, model_id, effort_id, permission_mode)
+                        .map_err(map_err)?;
                 let sel = resolved.selection;
                 if let Some(obj) = patch.as_object_mut() {
                     obj.insert("harness_id".into(), json!(sel.harness_id));
@@ -7005,7 +6786,7 @@ async fn dispatch_rpc(
             ))
         }
 
-        // --- Projects, Environment, Source Sheet, Worktrees, Git Writes, Checks, Ports, Editor, Notes, Snapshots ---
+        // --- Projects, Environment, Source Sheet, Worktrees, Git Writes, Checks, Editor ---
         "project.list" => {
             let (default_root, items) = {
                 let s = state.lock().await;
@@ -7503,455 +7284,7 @@ async fn dispatch_rpc(
                 Err(err) => s.projects.cache_failure("checks", err),
             })
         }
-        "ports.list" => {
-            let s = state.lock().await;
-            Ok(s.projects.list_local_ports())
-        }
-        "notes.list" => {
-            let s = state.lock().await;
-            let notes = s
-                .projects
-                .list_notes(project_ref(&payload))
-                .map_err(map_err)?;
-            Ok(json!({"notes": notes}))
-        }
-        "notes.save" => {
-            let mut s = state.lock().await;
-            let rec = s
-                .projects
-                .save_note(
-                    payload
-                        .get("note_id")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    project_ref(&payload).map(str::to_string),
-                    payload["title"].as_str().unwrap_or("").to_string(),
-                    payload["body"].as_str().unwrap_or("").to_string(),
-                )
-                .map_err(map_err)?;
-            let _ = s.emit_event(
-                "notes.saved",
-                json!({
-                    "note_id": rec.note_id,
-                    "project_id": rec.project_id,
-                    "sha256": rec.sha256,
-                }),
-            );
-            Ok(json!({"note": rec}))
-        }
-        "notes.delete" => {
-            let mut s = state.lock().await;
-            let res = s
-                .projects
-                .delete_note(
-                    payload["note_id"].as_str().unwrap_or(""),
-                    project_ref(&payload),
-                    payload
-                        .get("approved")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                )
-                .map_err(map_err)?;
-            let _ = s.emit_event("notes.deleted", res.clone());
-            Ok(res)
-        }
-        "snapshots.create" => {
-            let mut s = state.lock().await;
-            let enabled = s.settings.preferences.snapshots_enabled;
-            let (snap, pruned) = s
-                .projects
-                .create_snapshot(
-                    project_ref(&payload),
-                    payload["label"].as_str().unwrap_or("Snapshot"),
-                    enabled,
-                )
-                .map_err(map_err)?;
-            let file_count = snap.files.len();
-            let snapshot_summary = json!({
-                "snapshot_id": snap.snapshot_id,
-                "project_id": snap.project_id,
-                "label": snap.label,
-                "file_count": file_count,
-                "digest_sha256": snap.digest_sha256,
-                "created_at_ms": snap.created_at_ms,
-            });
-            let event = json!({
-                "snapshot_id": snap.snapshot_id,
-                "project_id": snap.project_id,
-                "label": snap.label,
-                "file_count": file_count,
-                "digest_sha256": snap.digest_sha256,
-                "pruned_count": pruned.len(),
-            });
-            if !pruned.is_empty() {
-                let _ = s.emit_event(
-                    "snapshot.retention_pruned",
-                    json!({
-                        "project_id": snap.project_id,
-                        "pruned_snapshot_ids": pruned,
-                        "limit": MAX_SNAPSHOTS_PER_PROJECT,
-                    }),
-                );
-            }
-            let _ = s.emit_event("snapshot.created", event);
-            Ok(json!({
-                "snapshot": snapshot_summary,
-                "pruned_snapshot_ids": pruned,
-                "retention_limit": MAX_SNAPSHOTS_PER_PROJECT,
-            }))
-        }
-        "snapshots.list" => {
-            let s = state.lock().await;
-            let snapshots = s
-                .projects
-                .list_snapshots(project_ref(&payload))
-                .map_err(map_err)?;
-            Ok(json!({
-                "snapshots": snapshots,
-                "retention_limit": MAX_SNAPSHOTS_PER_PROJECT,
-            }))
-        }
-        "snapshots.delete" => {
-            let mut s = state.lock().await;
-            let res = s
-                .projects
-                .delete_snapshot(
-                    payload["snapshot_id"].as_str().unwrap_or(""),
-                    project_ref(&payload),
-                    payload
-                        .get("approved")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                )
-                .map_err(map_err)?;
-            let _ = s.emit_event("snapshot.deleted", res.clone());
-            Ok(res)
-        }
-        "snapshots.restore" => {
-            let mut s = state.lock().await;
-            let snapshot_id = payload["snapshot_id"].as_str().unwrap_or("");
-            let approved = payload
-                .get("approved")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let snapshots_enabled = s.settings.preferences.snapshots_enabled;
-            if !snapshots_enabled {
-                return Err(map_err(
-                    "snapshots_disabled: enable snapshots in Settings before restoring one".into(),
-                ));
-            }
-            if !approved {
-                return Err(map_err(
-                    "save_without_approval: restoring a snapshot requires write approval".into(),
-                ));
-            }
-            let requested_project = match project_ref(&payload) {
-                Some(raw) => Some(
-                    s.projects
-                        .resolve_project(Some(raw))
-                        .map_err(map_err)?
-                        .id
-                        .clone(),
-                ),
-                None => None,
-            };
-            if let Some(snap) = s.projects.snapshots.get(snapshot_id).cloned() {
-                if requested_project.as_deref() == Some(snap.project_id.as_str()) {
-                    s.emit_event(
-                        "snapshot.restore_requested",
-                        json!({
-                            "snapshot_id": snap.snapshot_id,
-                            "project_id": snap.project_id,
-                            "file_count": snap.files.len(),
-                            "digest_sha256": snap.digest_sha256,
-                        }),
-                    )
-                    .map_err(map_err)?;
-                }
-            }
-            let res = s
-                .projects
-                .restore_snapshot(
-                    snapshot_id,
-                    project_ref(&payload),
-                    approved,
-                    snapshots_enabled,
-                )
-                .map_err(map_err)?;
-            let _ = s.emit_event("snapshot.restored", res.clone());
-            Ok(res)
-        }
-
-        // --- Artifacts (EX34), Plugins (EX35), Boards (EX36), Session Vault ---
-        "artifacts.list" => {
-            let s = state.lock().await;
-            Ok(json!({"artifacts": s.domain.list_artifacts()}))
-        }
-        "artifacts.ingest" => {
-            let mut s = state.lock().await;
-            let redactor = s.redactor.clone();
-            let rec = s
-                .domain
-                .ingest_artifact(
-                    payload["name"].as_str().unwrap_or("artifact.txt"),
-                    payload
-                        .get("mime_type")
-                        .and_then(Value::as_str)
-                        .unwrap_or("text/plain"),
-                    payload
-                        .get("source_kind")
-                        .and_then(Value::as_str)
-                        .unwrap_or("run"),
-                    payload
-                        .get("source_id")
-                        .and_then(Value::as_str)
-                        .unwrap_or("local"),
-                    payload["content"].as_str().unwrap_or(""),
-                    &redactor,
-                )
-                .map_err(map_err)?;
-            let _ = s.emit_event("artifact.ingested", serde_json::to_value(&rec).unwrap());
-            Ok(json!({"artifact": rec}))
-        }
-        "artifacts.inspect" => {
-            let s = state.lock().await;
-            s.domain
-                .inspect_artifact(payload["artifact_id"].as_str().unwrap_or(""), &s.redactor)
-                .map_err(map_err)
-        }
-        "artifacts.read" => {
-            let s = state.lock().await;
-            let offset = match payload.get("offset") {
-                None => 0usize,
-                Some(value) => value.as_u64().ok_or_else(|| {
-                    (
-                        "invalid_request".to_string(),
-                        "offset must be a nonnegative integer".to_string(),
-                    )
-                })? as usize,
-            };
-            let max_bytes = match payload.get("max_bytes") {
-                None => 65_536usize,
-                Some(value) => value.as_u64().ok_or_else(|| {
-                    (
-                        "invalid_request".to_string(),
-                        "max_bytes must be a nonnegative integer".to_string(),
-                    )
-                })? as usize,
-            };
-            s.domain
-                .read_artifact_chunk(
-                    payload["artifact_id"].as_str().unwrap_or(""),
-                    offset,
-                    max_bytes,
-                    &s.redactor,
-                )
-                .map_err(map_err)
-        }
-        "artifacts.provenance.update" => {
-            let mut s = state.lock().await;
-            let redactor = s.redactor.clone();
-            let rec = s
-                .domain
-                .update_artifact_provenance(
-                    payload["artifact_id"].as_str().unwrap_or(""),
-                    payload["name"].as_str().unwrap_or(""),
-                    payload["mime_type"].as_str().unwrap_or(""),
-                    payload["source_kind"].as_str().unwrap_or(""),
-                    payload["source_id"].as_str().unwrap_or(""),
-                    &redactor,
-                )
-                .map_err(map_err)?;
-            let _ = s.emit_event(
-                "artifact.provenance_updated",
-                json!({
-                    "artifact_id": rec.artifact_id,
-                    "name": rec.name,
-                    "mime_type": rec.mime_type,
-                    "source_kind": rec.source_kind,
-                    "source_id": rec.source_id,
-                    "sha256": rec.sha256,
-                }),
-            );
-            Ok(json!({"artifact": rec}))
-        }
-        "plugins.list" => {
-            let s = state.lock().await;
-            let mut plugins: Vec<PluginManifest> = s.domain.plugins.values().cloned().collect();
-            plugins.sort_by(|a, b| a.plugin_id.cmp(&b.plugin_id));
-            Ok(json!({"plugins": plugins}))
-        }
-        "plugins.receipts" => {
-            let s = state.lock().await;
-            let plugin_id = payload.get("plugin_id").and_then(Value::as_str);
-            let limit = payload
-                .get("limit")
-                .and_then(Value::as_u64)
-                .map(|value| value as usize)
-                .unwrap_or(20);
-            Ok(json!({
-                "receipts": s.domain.list_plugin_receipts(plugin_id, limit),
-                "issuer": "openbrowser-broker",
-            }))
-        }
-        "plugins.manifest_digest" => {
-            let manifest: PluginManifest = serde_json::from_value(payload).map_err(|e| {
-                (
-                    "invalid_request".into(),
-                    format!("invalid plugin manifest: {e}"),
-                )
-            })?;
-            let s = state.lock().await;
-            let digest = s
-                .domain
-                .preview_plugin_manifest_digest(&manifest, &s.redactor)
-                .map_err(map_err)?;
-            Ok(json!({
-                "manifest_sha256": digest,
-                "algorithm": "sha256",
-                "canonicalization": "openbrowser-plugin-manifest-v1",
-            }))
-        }
-        "plugins.install" => {
-            let manifest: PluginManifest = serde_json::from_value(payload).map_err(|e| {
-                (
-                    "invalid_request".into(),
-                    format!("invalid plugin manifest: {e}"),
-                )
-            })?;
-            let mut s = state.lock().await;
-            let redactor = s.redactor.clone();
-            let (installed, receipt) = s
-                .domain
-                .install_plugin(manifest, &redactor)
-                .map_err(map_err)?;
-            let _ = s.emit_event(
-                "plugin.installed",
-                json!({"plugin": installed, "receipt_id": receipt.receipt_id}),
-            );
-            Ok(json!({"plugin": installed, "receipt": receipt}))
-        }
-        "plugins.enable" => {
-            let mut s = state.lock().await;
-            let redactor = s.redactor.clone();
-            let (p, receipt) = s
-                .domain
-                .enable_plugin(
-                    payload["plugin_id"].as_str().unwrap_or(""),
-                    payload["verified_sha256"].as_str().unwrap_or(""),
-                    &redactor,
-                )
-                .map_err(map_err)?;
-            let _ = s.emit_event(
-                "plugin.enabled",
-                json!({"plugin": p, "receipt_id": receipt.receipt_id}),
-            );
-            Ok(json!({"plugin": p, "receipt": receipt}))
-        }
-        "plugins.disable" => {
-            let mut s = state.lock().await;
-            let (p, receipt) = s
-                .domain
-                .disable_plugin(payload["plugin_id"].as_str().unwrap_or(""))
-                .map_err(map_err)?;
-            let _ = s.emit_event(
-                "plugin.disabled",
-                json!({"plugin": p, "receipt_id": receipt.receipt_id}),
-            );
-            Ok(json!({"plugin": p, "receipt": receipt}))
-        }
-        "plugins.remove" => {
-            let mut s = state.lock().await;
-            let (removed, receipt) = s
-                .domain
-                .remove_plugin(payload["plugin_id"].as_str().unwrap_or(""))
-                .map_err(map_err)?;
-            if let Some(receipt) = &receipt {
-                let _ = s.emit_event(
-                    "plugin.removed",
-                    json!({"plugin_id": receipt.plugin_id, "receipt_id": receipt.receipt_id}),
-                );
-            }
-            Ok(json!({"removed": removed, "receipt": receipt}))
-        }
-        "boards.get" => {
-            let s = state.lock().await;
-            let ws = payload
-                .get("workspace_id")
-                .and_then(Value::as_str)
-                .unwrap_or("default");
-            Ok(json!({"board": s.domain.get_board(ws)}))
-        }
-        "boards.layout.set" => {
-            let ws = payload
-                .get("workspace_id")
-                .and_then(Value::as_str)
-                .unwrap_or("default")
-                .to_string();
-            let move_cmd: Option<BoardMoveCommand> = payload
-                .get("move")
-                .cloned()
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(|e| ("invalid_request".into(), format!("invalid board move: {e}")))?;
-            let direct: Option<BoardState> = payload
-                .get("board")
-                .cloned()
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(|e| {
-                    (
-                        "invalid_request".into(),
-                        format!("invalid board layout: {e}"),
-                    )
-                })?;
-            let mut s = state.lock().await;
-            let next = s
-                .domain
-                .set_board_layout(&ws, move_cmd, direct)
-                .map_err(map_err)?;
-            let _ = s.emit_event("board.updated", serde_json::to_value(&next).unwrap());
-            Ok(json!({"board": next}))
-        }
-        "agent_sessions.list" => {
-            let s = state.lock().await;
-            let query = payload.get("query").and_then(Value::as_str).unwrap_or("");
-            let source = payload.get("source").and_then(Value::as_str);
-            let limit = payload
-                .get("limit")
-                .and_then(Value::as_u64)
-                .unwrap_or(100)
-                .clamp(1, 500) as usize;
-            let offset = payload.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
-            let mut vault = s.imports.list_sessions(query, source, limit, offset);
-            let store_has_more = vault["has_more"].as_bool().unwrap_or(false);
-            let store_next_offset = vault["next_offset"].as_u64().unwrap_or(0) as usize;
-            let sessions = vault
-                .as_object_mut()
-                .and_then(|fields| fields.remove("sessions"))
-                .unwrap_or_else(|| json!([]));
-            let mut runs = list_runs(&s.domain.runs, None, 0, 200)["runs"].take();
-            for run in runs.as_array_mut().into_iter().flatten() {
-                if let Some(fields) = run.as_object_mut() {
-                    fields.remove("tools");
-                    fields.remove("assistant_text");
-                    fields.remove("raw_output");
-                }
-            }
-            let mut reply = json!({
-                "threads": s.threads.list("", 500, 0)["threads"],
-                "imported_sessions": sessions,
-                "runs": runs,
-                "vault": vault,
-                "retention": s.imports.vault_retention(),
-                "tombstone_count": s.imports.state.session_tombstones.len(),
-                "source_files_changed": false,
-                "has_more": store_has_more,
-                "next_offset": store_next_offset,
-            });
-            trim_agent_sessions_reply(&mut reply, offset, store_has_more, store_next_offset);
-            Ok(reply)
-        }
+        // --- Saved conversations ---
         "agent_sessions.open" | "agent_sessions.get" => {
             let source = payload.get("source").and_then(Value::as_str).unwrap_or("");
             let session_id = payload
@@ -7989,148 +7322,22 @@ async fn dispatch_rpc(
                 .get("approved")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let kind = payload
-                .get("kind")
-                .and_then(Value::as_str)
-                .unwrap_or("session");
-            match kind {
-                "session" => {
-                    let source = payload
-                        .get("source")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let session_id = payload
-                        .get("session_id")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    if active_run_references_session(&s.domain.runs, &session_id) {
-                        return Err((
-                            "session_has_active_run".into(),
-                            "stop the active run before removing this session from the vault"
-                                .into(),
-                        ));
-                    }
-                    let receipt = s
-                        .imports
-                        .delete_session(&source, &session_id, approved)
-                        .map_err(map_err)?;
-                    let _ = s.emit_event("agent_session.removed", receipt.clone());
-                    Ok(receipt)
-                }
-                "run" => {
-                    let run_id = payload
-                        .get("run_id")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let Some(existing) = s.domain.runs.get(&run_id).cloned() else {
-                        return Err(("unknown_run".into(), "unknown run_id".into()));
-                    };
-                    if run_record_active(&existing) {
-                        return Err((
-                            "run_active".into(),
-                            "stop the active run before removing it from the vault".into(),
-                        ));
-                    }
-                    if !approved {
-                        return Err((
-                            "run_delete_requires_approval".into(),
-                            "run removal requires explicit approval".into(),
-                        ));
-                    }
-                    s.domain.runs.remove(&run_id);
-                    s.domain.save_run(&run_id).map_err(map_err)?;
-                    let receipt = json!({
-                        "receipt_id": new_id(),
-                        "issuer": "openbrowser-broker",
-                        "action": "agent_run.removed",
-                        "run_id": run_id,
-                        "removed_at_ms": now_ms(),
-                        "source_files_changed": false,
-                        "run": existing,
-                    });
-                    let _ = s.emit_event("agent_run.removed", receipt.clone());
-                    Ok(receipt)
-                }
-                "thread" => Err((
-                    "thread_delete_refused".into(),
-                    "threads are archived instead of deleted from the vault".into(),
-                )),
-                _ => Err((
-                    "invalid_request".into(),
-                    "kind must be session, run, or thread".into(),
-                )),
+            let text = |field: &str| payload[field].as_str().unwrap_or("");
+            if payload["kind"].as_str().unwrap_or("session") != "session" {
+                return Err(("invalid_request".into(), "kind must be session".into()));
             }
-        }
-        "agent_sessions.retention.get" => {
-            let s = state.lock().await;
-            Ok(json!({
-                "retention": s.imports.vault_retention(),
-                "tombstone_count": s.imports.state.session_tombstones.len(),
-            }))
-        }
-        "agent_sessions.retention.set" => {
-            let mut s = state.lock().await;
-            let max_age_days = payload
-                .get("max_age_days")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let max_count = payload
-                .get("max_count")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            if max_age_days > u64::from(u32::MAX) || max_count > u64::from(u32::MAX) {
+            let (source, session_id) = (text("source"), text("session_id"));
+            if active_run_references_session(&s.domain.runs, session_id) {
                 return Err((
-                    "invalid_request".into(),
-                    "retention limits are out of range".into(),
+                    "session_has_active_run".into(),
+                    "stop the active run before removing this session".into(),
                 ));
             }
-            let retention = s
-                .imports
-                .set_vault_retention(max_age_days as u32, max_count as u32)
-                .map_err(map_err)?;
-            let _ = s.emit_event("agent_sessions.retention.updated", retention.clone());
-            Ok(json!({"retention": retention}))
-        }
-        "agent_sessions.prune" => {
-            let mut s = state.lock().await;
-            let approved = payload
-                .get("approved")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let protected: BTreeSet<(String, String)> = s
-                .imports
-                .state
-                .sessions
-                .iter()
-                .filter_map(|record| {
-                    let source = record
-                        .get("source")
-                        .and_then(Value::as_str)
-                        .or_else(|| record.get("harness_id").and_then(Value::as_str))
-                        .unwrap_or("")
-                        .to_string();
-                    let session_id = record
-                        .get("session_id")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let linked_active = record
-                        .get("thread_id")
-                        .and_then(Value::as_str)
-                        .map(|thread_id| thread_has_active_run(&s.domain.runs, thread_id))
-                        .unwrap_or(false);
-                    (linked_active || active_run_references_session(&s.domain.runs, &session_id))
-                        .then_some((source, session_id))
-                })
-                .collect();
             let receipt = s
                 .imports
-                .prune_sessions(approved, &protected)
+                .delete_session(source, session_id, approved)
                 .map_err(map_err)?;
-            let _ = s.emit_event("agent_session.pruned", receipt.clone());
+            let _ = s.emit_event("agent_session.removed", receipt.clone());
             Ok(receipt)
         }
 
@@ -8141,7 +7348,6 @@ async fn dispatch_rpc(
                 "host": s.host_payload(),
                 "extension_id": s.config.extension_id,
                 "data_dir": s.config.data_dir.to_string_lossy(),
-                "provider_config": s.config.provider_config.as_ref().map(|p| p.to_string_lossy()),
                 "protocol": PROTOCOL_VERSION,
                 "imports": s.imports.settings_summary(),
                 "preferences": s.settings.preferences,
@@ -8862,7 +8068,7 @@ async fn dispatch_rpc(
             Ok(json!({"workers": workers}))
         }
 
-        // --- Skills (EX12), Imports (EX23/24), Sessions, Automations, Connectors, Search ---
+        // --- Skills (EX12), Imports (EX23/24), Sessions, Automations, Search ---
         "environment.prepare" => {
             let allow_cli_install = payload
                 .get("install_cli")
@@ -8903,11 +8109,58 @@ async fn dispatch_rpc(
         "imports.sessions" => {
             let limit = page_number(&payload, "limit", 100, 1..=500)?;
             let offset = page_number(&payload, "offset", 0, 0..=usize::MAX)?;
-            Ok(state
-                .lock()
+            Ok(state.lock().await.imports.list_sessions(
+                payload["query"].as_str().unwrap_or(""),
+                payload["source"].as_str(),
+                limit,
+                offset,
+            ))
+        }
+        "history.continue" => {
+            let source = payload["source"].as_str().unwrap_or("").to_string();
+            let session_id = payload["session_id"].as_str().unwrap_or("");
+            let (read, redactor) = {
+                let s = state.lock().await;
+                let read = s.imports.earlier_reader(&source, session_id);
+                (read.map_err(map_err)?, s.redactor.clone())
+            };
+            let earlier = tokio::task::spawn_blocking(move || read(&redactor))
                 .await
-                .imports
-                .list_sessions("", None, limit, offset))
+                .map_err(|e| ("internal_error".into(), e.to_string()))?
+                .map_err(map_err)?;
+            if !Path::new(&earlier.folder).is_dir() {
+                return Err((
+                    "folder_not_found".into(),
+                    "The folder of this conversation is no longer on this computer.".into(),
+                ));
+            }
+            let session = ContinuedSession {
+                harness_id: source,
+                session_id: earlier.agent_session_id,
+            };
+            let mut s = state.lock().await;
+            let threads = &s.threads.threads;
+            let known = threads
+                .values()
+                .find(|item| item.continues.as_ref() == Some(&session));
+            if let Some(known) = known {
+                return thread_payload(&s.threads, &known.thread_id);
+            }
+            let folder =
+                json!({"confirmed": true, "source_kind": "local_folder", "target": earlier.folder});
+            let project = s.projects.add_source_commit(&folder).map_err(map_err)?;
+            let _ = s.emit_event("project.source.added", json!(project));
+            let fields = json!({
+                "title": earlier.title, "project": project.path, "branch": project.branch,
+                "harness_id": session.harness_id,
+            });
+            let thread = s
+                .threads
+                .continue_session(session, &fields, &earlier.messages)
+                .map_err(map_err)?;
+            let out = thread_payload(&s.threads, &thread.thread_id)?;
+            let _ = s.emit_event("thread.created", out["thread"].clone());
+            Ok(out)
         }
         "imports.purge" => {
             let only = chosen_agents(&payload)?;
@@ -9087,83 +8340,6 @@ async fn dispatch_rpc(
             let _ = s.emit_event("automation.deleted", json!({"automation_id": id}));
             Ok(json!({"automation_id": id, "deleted": true}))
         }
-        "connector.list" => {
-            let s = state.lock().await;
-            Ok(json!({"connectors": s.connectors.list(s.secrets.as_ref())}))
-        }
-        "connector.configure" => {
-            let request = connectors::parse_configure(&payload).map_err(map_err)?;
-            let named = json!({"connector_id": payload["connector_id"]});
-            state
-                .lock()
-                .await
-                .emit_event("connector.configure_requested", named)
-                .map_err(map_err)?;
-            match request {
-                ConfigureRequest::Webhook { url, secret } => {
-                    let mut guard = state.lock().await;
-                    let s = &mut *guard;
-                    s.connectors
-                        .save_webhook(&url, secret.as_deref(), s.secrets.as_ref(), &mut s.redactor)
-                        .map_err(map_err)
-                }
-                ConfigureRequest::Key { id, key } => {
-                    let github_api = {
-                        let mut s = state.lock().await;
-                        s.redactor.add_secret(&key);
-                        s.connectors.github_api()
-                    };
-                    let verified = match connectors::check_key(&id, &key, &github_api)
-                        .await
-                        .map_err(map_err)?
-                    {
-                        KeyCheck::Verified => true,
-                        KeyCheck::NotChecked => false,
-                        KeyCheck::TryAgain(reason) => {
-                            return Ok(connectors::try_again_reply(&id, &reason));
-                        }
-                    };
-                    let mut guard = state.lock().await;
-                    let s = &mut *guard;
-                    s.connectors
-                        .save_api_key(&id, &key, verified, s.secrets.as_ref(), &mut s.redactor)
-                        .map_err(map_err)
-                }
-            }
-        }
-        "connector.clear" => {
-            let id = payload["connector_id"].as_str().unwrap_or("").to_string();
-            let mut guard = state.lock().await;
-            let s = &mut *guard;
-            s.emit_event("connector.clear_requested", json!({"connector_id": id}))
-                .map_err(map_err)?;
-            s.connectors.clear(&id, s.secrets.as_ref()).map_err(map_err)
-        }
-        "connector.test_webhook" => {
-            let operation_id = payload["operation_id"].as_str().unwrap_or("");
-            if operation_id.is_empty() || operation_id.len() > 128 {
-                return Err((
-                    "invalid_request".into(),
-                    "connector.test_webhook requires a caller-stable operation_id".into(),
-                ));
-            }
-            let key = format!("connector.test_webhook:{operation_id}");
-            let delivery = {
-                let mut s = state.lock().await;
-                let intent = json!({"connector_id": "webhooks", "operation_id": operation_id});
-                if let Some(earlier) = s.begin_effect("connector.test_webhook", &key, intent)? {
-                    return Ok(earlier);
-                }
-                s.connectors.webhook_delivery(s.secrets.as_ref())
-            };
-            let result = match delivery {
-                Ok(delivery) => connectors::deliver(delivery)
-                    .await
-                    .map_err(|message| ("retryable".to_string(), message)),
-                Err(message) => Err(map_err(message)),
-            };
-            state.lock().await.end_effect(&key, result)
-        }
         "search.query" => {
             let s = state.lock().await;
             let q = payload.get("query").and_then(Value::as_str).unwrap_or("");
@@ -9224,36 +8400,6 @@ async fn dispatch_rpc(
 #[cfg(test)]
 mod reply_tests {
     use super::*;
-
-    #[test]
-    fn a_full_session_vault_cut_sends_whole_sessions_and_a_next_offset() {
-        let sessions: Vec<Value> = (0..500)
-            .map(|number| {
-                json!({
-                    "source": "codex",
-                    "session_id": format!("s-{number}"),
-                    "first_prompt": "x".repeat(3000),
-                })
-            })
-            .collect();
-        let mut reply = json!({
-            "imported_sessions": sessions,
-            "vault": {"total": 500, "has_more": false, "next_offset": 500},
-            "has_more": false,
-            "next_offset": 500,
-        });
-        trim_agent_sessions_reply(&mut reply, 100, false, 600);
-        let kept = reply["imported_sessions"].as_array().unwrap();
-        assert!(!kept.is_empty() && kept.len() < 500, "{}", kept.len());
-        assert!(kept
-            .iter()
-            .all(|session| { session["first_prompt"].as_str().unwrap().len() == 3000 }));
-        assert_eq!(reply["has_more"], true);
-        assert_eq!(reply["next_offset"], json!(100 + kept.len()));
-        assert_eq!(reply["vault"]["has_more"], true);
-        assert_eq!(reply["vault"]["next_offset"], json!(100 + kept.len()));
-        assert!(json_bytes(&reply) <= AGENT_SESSIONS_PAYLOAD_BYTES);
-    }
 
     #[test]
     fn a_reply_too_large_for_chrome_becomes_a_reason() {

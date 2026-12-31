@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use url::Url;
 
 pub const MAX_LINKS_ITEMS: usize = 200;
 pub const MAX_LINKS_CACHE_BYTES: usize = 262_144;
@@ -171,7 +170,7 @@ pub fn validate_git_write_action(input: &GitWriteGuardInput) -> Result<(), Strin
     }
 }
 
-/// EX31: Read-only linked items, checks, and ports cache.
+/// EX31: Read-only cache of linked items and checks.
 /// Failed refreshes keep the last good data and mark `stale = true`.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct BoundedLinksCache {
@@ -213,28 +212,6 @@ impl BoundedLinksCache {
             self.stale = true;
         }
     }
-}
-
-/// EX31: Refuses arbitrary URLs derived from page content; only connector-scoped HTTPS APIs allowed.
-pub fn validate_connector_fetch_url(
-    raw_url: &str,
-    allowed_hosts: &[&str],
-    from_page_content: bool,
-) -> Result<String, String> {
-    if from_page_content {
-        return Err("page_url_fetch: refusing to fetch arbitrary URL from page content".into());
-    }
-    let parsed = Url::parse(raw_url).map_err(|_| "invalid connector URL".to_string())?;
-    if parsed.scheme() != "https" {
-        return Err("connector fetch URL must use https".into());
-    }
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| "missing host".to_string())?;
-    if !allowed_hosts.contains(&host) {
-        return Err(format!("host '{host}' is not in the connector allowlist"));
-    }
-    Ok(parsed.to_string())
 }
 
 #[cfg(test)]

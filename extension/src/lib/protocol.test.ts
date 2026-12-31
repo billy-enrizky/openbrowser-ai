@@ -695,7 +695,7 @@ describe("manual pairing failure", () => {
     }
     vi.stubGlobal("WebSocket", DeniedSocket);
     const client = new BrokerClient("workspace");
-    await expect(client.connect("ws://127.0.0.1:8765", "wrong")).rejects.toThrow();
+    await expect(client.connect("ws://127.0.0.1:8765", "wrong")).rejects.toThrow("That code is not right. Copy the code again.");
     expect((client as any).reconnectTimer).toBeNull();
     expect(client.status).not.toBe("reconnecting");
     await vi.advanceTimersByTimeAsync(10_000);

@@ -65,35 +65,6 @@ export interface HarnessCapability {
   catalog?: Record<string, unknown>;
 }
 
-export interface ProviderAuth {
-  oauth: {
-    supported: boolean;
-    configured: boolean;
-    pkce?: string;
-    client_id?: string | null;
-    authorization_endpoint?: string | null;
-    token_endpoint?: string | null;
-    revocation_endpoint?: string | null;
-    redirect_uri?: string | null;
-    scopes?: string[];
-  };
-  api_key: {
-    supported: boolean;
-    validation_url?: string;
-    storage?: string;
-  };
-  native?: {
-    supported: boolean;
-    description?: string;
-  };
-}
-
-export interface ProviderCapability {
-  id: string;
-  name: string;
-  auth: ProviderAuth;
-}
-
 export interface EnvironmentSummary {
   platform: string;
   shell: string;
@@ -109,7 +80,6 @@ export interface Capabilities {
   host: HostInfo;
   environment?: EnvironmentSummary;
   harnesses: HarnessCapability[];
-  providers: Record<string, ProviderCapability>;
 }
 
 export interface AutoConnectResult {
@@ -234,6 +204,25 @@ export function defaultSelectionForHarness(harness: HarnessCapability): Selectio
   return selectionForProfile(harness);
 }
 
+/** The agent, model, effort and permission a new thread starts with: the choices in Settings, or
+ * the first agent that can work when the chosen one cannot. */
+export function startSelection(capabilities: Capabilities, prefs: Record<string, unknown>): Selection | null {
+  const chosen = capabilities.harnesses.find((harness) => harness.id === prefs.default_harness);
+  const harness = chosen?.supports.agent_run
+    ? chosen
+    : capabilities.harnesses.find((item) => item.supports.agent_run) ?? chosen ?? capabilities.harnesses[0];
+  if (!harness) return null;
+  const permission = typeof prefs.default_permission_mode === "string" ? prefs.default_permission_mode : null;
+  const base = selectionForProfile(harness, typeof prefs.default_profile === "string" ? prefs.default_profile : null, permission);
+  const models = modelsForProfile(harness, base.profile_id);
+  const model = [prefs.default_model, prefs.fallback_model, base.model_id]
+    .map((id) => models.find((item) => item.id === id))
+    .find(Boolean);
+  if (!model) return base;
+  const effort = [prefs.default_effort, base.effort_id].map((id) => model.efforts.find((item) => item.id === id)).find(Boolean) ?? model.efforts[0];
+  return { ...base, model_id: model.id, effort_id: effort?.id ?? base.effort_id, provider_id: model.provider };
+}
+
 export interface BrowserRequest {
   id: string;
   method: string;
@@ -286,12 +275,12 @@ export interface BrokerErrorGuidance {
 
 const BROKER_ERROR_GUIDANCE: Record<BrokerErrorCode, BrokerErrorGuidance> = {
   permission_denied: {
-    message: "The runtime denied permission for this operation.",
-    action: "Review the request and grant only the access you intend to allow.",
+    message: "OpenBrowser did not allow this.",
+    action: "Allow it only when you want it.",
   },
   invalid_request: {
-    message: "The runtime rejected the request as invalid.",
-    action: "Review the inputs and protocol version, then try again.",
+    message: "OpenBrowser could not read this request.",
+    action: "Check what you typed, then try again.",
   },
   folder_missing: {
     message: "OpenBrowser cannot find this folder.",
@@ -302,19 +291,30 @@ const BROKER_ERROR_GUIDANCE: Record<BrokerErrorCode, BrokerErrorGuidance> = {
     action: "Change it in another program.",
   },
   retryable: {
-    message: "The runtime could not complete the operation yet.",
-    action: "Retry the same operation with the same idempotency key.",
+    message: "This did not finish yet.",
+    action: "Try again.",
   },
   internal_error: {
-    message: "The runtime encountered an internal error.",
-    action: "Retry once, then inspect the runtime logs if the problem continues.",
+    message: "Something went wrong inside OpenBrowser.",
+    action: "Try again. If it happens again, look in the log under Settings, Connection.",
   },
 };
 
 const GENERIC_BROKER_ERROR: BrokerErrorGuidance = {
-  message: "The runtime could not complete the request.",
-  action: "Review the runtime audit log before trying again.",
+  message: "OpenBrowser could not do this.",
+  action: "Look in the log under Settings, Connection, then try again.",
 };
+
+/** What a person reads when OpenBrowser on this computer ends the connection. */
+const CLOSE_MESSAGES: Record<string, string> = {
+  "pairing denied": "That code is not right. Copy the code again.",
+  "pairing code expired": "That code ran out. Copy the new code.",
+  "resume denied": "OpenBrowser asks for the code again.",
+};
+
+function closeMessage(reason: unknown): string {
+  return CLOSE_MESSAGES[String(reason ?? "").trim()] ?? "The connection to OpenBrowser on this computer closed.";
+}
 
 export function brokerErrorGuidance(error: BrokerError | string): BrokerErrorGuidance {
   const code = typeof error === "string" ? error : error.code;
@@ -409,6 +409,11 @@ export class BrokerClient {
   lastAutoConnectError: string | null = null;
 
   /** URL of the active or last broker connection. Never includes credentials. */
+  /** This page's own session with the local program. */
+  get ownClientId(): string | null {
+    return this.clientId;
+  }
+
   get connectedUrl(): string | null {
     return this.currentUrl;
   }
@@ -894,7 +899,7 @@ export class BrokerClient {
       };
       const timer = setTimeout(() => {
         try { socket.close(); } catch { /* ignore */ }
-        rejectOpen(new Error("Broker connection timed out."));
+        rejectOpen(new Error("OpenBrowser on this computer did not answer in time."));
       }, 10000);
       socket.onopen = () => {
         if (!this.isCurrentEpoch(epoch)) {
@@ -905,13 +910,13 @@ export class BrokerClient {
         resolveOpen();
       };
       socket.onerror = () => {
-        rejectOpen(new Error("Broker connection failed."));
+        rejectOpen(new Error("Could not reach OpenBrowser on this computer."));
       };
       socket.onclose = (event) => {
-        rejectOpen(new Error(event.reason || "Broker connection closed."));
+        rejectOpen(new Error(closeMessage(event.reason)));
         if (this.socket !== socket) return;
         this.socket = null;
-        this.rejectPending(new Error("Broker connection closed."));
+        this.rejectPending(new Error(closeMessage(event.reason)));
         if (!this.isCurrentEpoch(epoch)) return;
         if (this.intentionalClose) {
           this.setStatus("disconnected");

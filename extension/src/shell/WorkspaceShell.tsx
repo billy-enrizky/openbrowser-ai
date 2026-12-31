@@ -1,10 +1,10 @@
-import { Activity, ChevronLeft, ChevronRight, Command, FolderPlus, Moon, PanelRight, Search, SlidersHorizontal, Sun } from "lucide-react";
+import { Activity, ChevronLeft, ChevronRight, Moon, PanelRight, Search, SlidersHorizontal, Sun } from "lucide-react";
 import { Component, useCallback, useEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type ErrorInfo, type ReactNode } from "react";
 import { Toaster, toast } from "sonner";
 import { CommandPalette, type CommandAction } from "../components/CommandPalette";
 import { StarPrompt } from "../components/StarPrompt";
 import { Button, LoadingState } from "../components/ui";
-import { activeProfileForHarness, BrokerClient, MAX_ATTACHMENT_CONTENT_CHARS, modelsForProfile, selectionForProfile, usageBreakdown, userErrorMessage, type Capabilities, type Selection, type UsageBreakdown } from "../lib/protocol";
+import { BrokerClient, MAX_ATTACHMENT_CONTENT_CHARS, startSelection, usageBreakdown, userErrorMessage, type Capabilities, type UsageBreakdown } from "../lib/protocol";
 import { captureTab, focusTab, listTabsAndWindows, readTab, type BrowserTab } from "../lib/chrome";
 import { createAuditedTab } from "../lib/tab-actions";
 import { flushPendingTabAudits, subscribePendingTabAuditCount, tabAuditOrigin } from "../lib/tab-audit";
@@ -14,7 +14,7 @@ import { formatKeybinding, KEYBINDING_ACTIONS, KEYBINDING_LABELS, keybindingMatc
 import { isThemePreference, nextThemePreference, resolveTheme, type ResolvedTheme, type ThemePreference } from "../lib/theme";
 import { initWasmCore } from "../lib/wasm-core";
 import { clampInspectorWidth, clampThreadSidebarWidth, INSPECTOR_DEFAULT, THREAD_SIDEBAR_DEFAULT, useWorkspaceStore } from "../state/store";
-import { approvalPending, eventLabel, terminalOutputText, type Orchestrator, type Project, type Thread, type Worktree } from "../lib/workspace-types";
+import { approvalPending, eventLabel, terminalOutputText, type ImportedSession, type Orchestrator, type Project, type Thread, type Worktree } from "../lib/workspace-types";
 import { workerCountsByThread } from "./OrchestratorPanel";
 import { initialOverlayState, overlayBlocksShortcuts, overlayIsOpen, overlayReducer, type WorkspaceOverlay } from "./overlayState";
 import { isViewId, type ViewId } from "./view-types";
@@ -22,20 +22,16 @@ import { SetupPage, SetupReminder } from "../setup/SetupPage";
 import { TOUR_STOPS, Tour } from "../setup/Tour";
 import { useSetup } from "../setup/useSetup";
 import { showsStarBanner } from "../setup/steps";
-import { ArtifactsView } from "./ArtifactsView";
-import { BoardsView } from "./BoardsView";
-import { BotsView } from "./BotsView";
-import { EnvironmentPopover } from "./EnvironmentPopover";
-import { PluginsView } from "./PluginsView";
 import { NewThreadModal } from "./NewThreadModal";
 import { ProjectSourceSheet } from "./ProjectSourceSheet";
-import { SessionVaultView } from "./SessionVaultView";
 import { SettingsModal, type SettingsSectionId } from "./SettingsModal";
 import { ThreadList, type ThreadRowAction } from "./ThreadList";
 import { useThreadList } from "./useThreadList";
 import { ViewsMenu } from "./ViewsMenu";
-import { INSPECTOR_TABS, RightInspector, type InspectorTab } from "./RightInspector";
-import { AutomationsView, ConnectorsView, ImportsView, ProjectsView, SearchView, SettingsView, SkillsView, ThreadsView } from "./Views";
+import { HistoryView } from "./HistoryView";
+import { inspectorSlug, inspectorTabOf, type InspectorTab } from "./inspector-tabs";
+import { RightInspector, type ChangesPart } from "./RightInspector";
+import { AutomationsView, ProjectsView, ThreadsView } from "./Views";
 
 class ViewErrorBoundary extends Component<
   { label: string; children: ReactNode; resetKey?: string },
@@ -132,6 +128,14 @@ const ORCHESTRATOR_REFRESH_EVENTS = new Set([
   "worker.error",
 ]);
 
+/** After these, other agents and models are there to choose. */
+const AGENT_CHANGE_EVENTS = new Set([
+  "agent.install.progress",
+  "agent.sign_in.progress",
+  "agent.account.saved",
+  "agent.account.cleared",
+]);
+
 const THREAD_REFRESH_EVENTS = new Set([
   "thread.created",
   "thread.updated",
@@ -149,22 +153,16 @@ const THREAD_REFRESH_EVENTS = new Set([
   "run.stopped",
 ]);
 
-function inspectorSlug(tab: InspectorTab): string {
-  return tab.toLowerCase().replaceAll(" ", "-");
-}
-
 function readWorkspaceUrl() {
   const params = new URLSearchParams(window.location.search);
   const view = params.get("view");
-  const inspector = params.get("inspector");
-  const inspectorTab = INSPECTOR_TABS.find((tab) => inspectorSlug(tab) === inspector) ?? "Browser";
+  const inspectorTab = inspectorTabOf(params.get("inspector"));
   return {
     view: isViewId(view) ? view : "threads",
-    inspectorOpen: Boolean(inspector && INSPECTOR_TABS.some((tab) => inspectorSlug(tab) === inspector)),
-    inspectorTab,
+    inspectorOpen: inspectorTab !== null,
+    inspectorTab: inspectorTab ?? "Browser",
     threadId: params.get("thread"),
     threadQuery: params.get("threadQ") ?? "",
-    searchQuery: params.get("q") ?? "",
   };
 }
 
@@ -176,6 +174,21 @@ function writeWorkspaceUrl(updates: Record<string, string | null>, push = false)
   }
   window.history[push ? "pushState" : "replaceState"](null, "", url);
 }
+
+const CONNECTION_WORDS: Partial<Record<string, string>> = {
+  connected: "Connected",
+  connecting: "Connecting",
+  reconnecting: "Connecting again",
+  disconnected: "Not connected",
+};
+
+const RUN_WORDS: Partial<Record<string, string>> = {
+  idle: "Ready",
+  completed: "Finished",
+  failed: "The last answer failed",
+  stopped: "Stopped",
+  stopping: "Stopping",
+};
 
 export function runStateEventThreadMatches(payload: Record<string, unknown>, activeThreadId: string | null): boolean {
   if (String(payload.surface ?? "") === "side") return false;
@@ -213,18 +226,23 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
   const [inspectorOpen, setInspectorOpen] = useState(initialUrl.inspectorOpen);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>(initialUrl.inspectorTab);
   const [threadQuery, setThreadQuery] = useState(initialUrl.threadQuery);
-  const [searchQuery, setSearchQuery] = useState(initialUrl.searchQuery);
+  const [changesPart, setChangesPart] = useState<ChangesPart>("changes");
+  const [waitingCommands, setWaitingCommands] = useState(0);
   const [reviewApprovalId, setReviewApprovalId] = useState<string | null>(null);
   const [threadAction, setThreadAction] = useState<ThreadRowAction | null>(null);
+  const [historyQuery, setHistoryQuery] = useState("");
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId | null>(null);
   const threadActionRef = useRef<ThreadRowAction | null>(null);
 
   const refreshApprovals = useCallback(async () => {
     try {
       const approvals = await broker.request("approval.list");
-      setApprovalThreadIds(new Set((approvals.approvals ?? []).filter((item: any) => approvalPending(item) && item.thread_id).map((item: any) => String(item.thread_id))));
+      const waiting = (approvals.approvals ?? []).filter((item: any) => approvalPending(item));
+      setApprovalThreadIds(new Set(waiting.filter((item: any) => item.thread_id).map((item: any) => String(item.thread_id))));
+      setWaitingCommands(waiting.length);
     } catch {
       setApprovalThreadIds(new Set());
+      setWaitingCommands(0);
     }
   }, [broker]);
 
@@ -269,7 +287,6 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
   const preferences = store.preferences;
   const keybindings = useMemo(() => resolveKeybindings(preferences.keybindings), [preferences.keybindings]);
   const density = preferences.density === "compact" ? "compact" : "comfortable";
-  const toastLeft = (threadListOpen ? threadListWidth : 0) + 16;
 
   const activeThreadIdRef = useRef<string | null>(activeThreadId);
   activeThreadIdRef.current = activeThreadId;
@@ -313,28 +330,8 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
       const hadRunnable = (previousCapabilities?.harnesses ?? []).some((harness) => harness.supports.agent_run);
       const upgradeFallback = Boolean(currentHarness) && !currentHarness?.supports.agent_run && !hadRunnable && runnable.length > 0;
       if ((!current || !currentHarness || upgradeFallback) && capabilities.harnesses.length) {
-        const defaultHarness = capabilities.harnesses.find((harness) => harness.id === prefs.default_harness);
-        const preferredHarness = upgradeFallback
-          ? (defaultHarness?.supports.agent_run ? defaultHarness : runnable[0] ?? capabilities.harnesses[0])
-          : defaultHarness ?? capabilities.harnesses[0];
-        const preferredProfile = typeof prefs.default_profile === "string"
-          ? activeProfileForHarness(preferredHarness, prefs.default_profile)
-          : activeProfileForHarness(preferredHarness);
-        const base: Selection = selectionForProfile(preferredHarness, preferredProfile?.id);
-        const scopedModels = modelsForProfile(preferredHarness, base.profile_id);
-        const model = scopedModels.find((item) => item.id === prefs.default_model)
-          ?? scopedModels.find((item) => item.id === prefs.fallback_model)
-          ?? scopedModels.find((item) => item.id === base.model_id)
-          ?? scopedModels[0];
-        const effort = model?.efforts.find((item) => item.id === prefs.default_effort)?.id ?? base.effort_id;
-        const permission = preferredHarness.permission_modes.find((item) => item.id === prefs.default_permission_mode)?.id ?? base.permission_mode;
-        const selection: Selection = {
-          ...base,
-          model_id: model?.id ?? base.model_id,
-          effort_id: effort,
-          permission_mode: permission,
-          provider_id: model?.provider ?? base.provider_id,
-        };
+        const selection = startSelection(capabilities, prefs);
+        if (!selection) return;
         useWorkspaceStore.getState().setSelection(selection);
         await broker.request("selection.set", selection);
       }
@@ -460,7 +457,7 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
         return;
       }
       setReviewApprovalId(String(pending.request_id));
-      openInspector("Approvals");
+      openInspector("Terminal");
     } catch (error) {
       toast.error(userErrorMessage(error, "Could not load approvals"));
     }
@@ -669,6 +666,9 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
         }
         void refreshApprovals();
       }
+      if (AGENT_CHANGE_EVENTS.has(event.event) && (!("state" in event.payload) || event.payload.state === "done")) {
+        void loadCapabilities();
+      }
       if (THREAD_REFRESH_EVENTS.has(event.event)) {
         void refreshThreads();
       }
@@ -830,7 +830,6 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
       setInspectorTab(next.inspectorTab);
       setActiveThreadId(next.threadId);
       setThreadQuery(next.threadQuery);
-      setSearchQuery(next.searchQuery);
     };
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
@@ -843,12 +842,13 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
   ) => {
     if (!options?.fromSetup && needsSetup()) return;
     if (broker.status !== "connected") {
-      toast.error("Connect the runtime first");
+      toast.error("OpenBrowser is not connected. Connect it in Settings.");
       return;
     }
     const chosen = targetProject ?? project;
     const worktree = targetWorktree ?? null;
-    const selection = useWorkspaceStore.getState().selection;
+    const { capabilities, preferences: prefs, selection: lastUsed } = useWorkspaceStore.getState();
+    const selection = capabilities ? startSelection(capabilities, prefs) : lastUsed;
     const thread = await broker.request("thread.create", {
       title: chosen?.name
         ? `${worktree ? `${worktree.slug} · ` : ""}${chosen.name} thread`
@@ -872,7 +872,7 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
   const openNewThread = useCallback(() => {
     if (needsSetup()) return;
     if (broker.status !== "connected") {
-      toast.error("Connect the runtime first");
+      toast.error("OpenBrowser is not connected. Connect it in Settings.");
       return;
     }
     openOverlay("new-thread");
@@ -961,11 +961,6 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
     writeWorkspaceUrl({ threadQ: query.trim() ? query : null });
   };
 
-  const updateSearchQuery = (query: string) => {
-    setSearchQuery(query);
-    writeWorkspaceUrl({ q: query.trim() ? query : null });
-  };
-
   const dropFile = async (threadId: string, file: File) => {
     if (!beginThreadAction({ kind: "attach", threadId })) {
       toast.error("Wait for the current thread action to finish.");
@@ -1001,46 +996,48 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
   const toggleTerminal = () => (inspectorOpen && inspectorTab === "Terminal" ? closeInspector() : openInspector("Terminal"));
   const hint = (label: string, action: KeybindingAction) => `${label} (${formatKeybinding(keybindings[action])})`;
 
+  const openThread = (threadId: string) => {
+    setActiveThreadId(threadId);
+    navigate("threads");
+    writeWorkspaceUrl({ thread: threadId });
+  };
+
   const commandActions: CommandAction[] = [
-    { id: "new-thread", label: "New thread", shortcut: formatKeybinding(keybindings.newThread), run: openNewThread },
-    { id: "new-terminal", label: KEYBINDING_LABELS.toggleTerminal, shortcut: formatKeybinding(keybindings.toggleTerminal), run: toggleTerminal },
-    { id: "new-browser-tab", label: "New browser tab", run: createBrowserTab },
-    { id: "approve", label: "Review first pending approval", run: reviewFirstPending },
-    { id: "stop", label: "Stop active terminal", run: stopActiveTerminal },
-    { id: "projects", label: "Go to Projects", run: () => navigate("projects") },
-    { id: "threads", label: "Go to Threads and Tasks", run: () => navigate("threads") },
-    { id: "bots", label: "Go to Bots", run: () => navigate("bots") },
-    { id: "automations", label: "Go to Automations and Bots", run: () => navigate("automations") },
-    { id: "connectors", label: "Go to Connectors", run: () => navigate("connectors") },
-    { id: "artifacts", label: "Go to Artifacts", run: () => navigate("artifacts") },
-    { id: "skills", label: "Go to Skills, Extensions, Plugins", run: () => navigate("skills") },
-    { id: "plugins", label: "Go to Plugins", run: () => navigate("plugins") },
-    { id: "boards", label: "Go to Boards", run: () => navigate("boards") },
-    { id: "imports", label: "Go to Imports", run: () => navigate("imports") },
-    { id: "session-vault", label: "Go to Session Vault", run: () => navigate("session-vault") },
-    { id: "search", label: "Search workspace", run: () => navigate("search") },
-    { id: "settings", label: "Open settings", shortcut: formatKeybinding(keybindings.openSettings), run: () => openSettings() },
-    { id: "add-project-source", label: "Add project source", run: () => openOverlay("project-source") },
-    { id: "inspector", label: inspectorOpen ? "Hide inspector" : "Show inspector", run: toggleInspector },
-    { id: "threads-panel", label: threadListOpen ? "Hide threads" : "Show threads", shortcut: formatKeybinding(keybindings.toggleThreads), run: toggleThreads },
+    { id: "new-thread", label: KEYBINDING_LABELS.newThread, shortcut: formatKeybinding(keybindings.newThread), run: openNewThread },
+    { id: "add-project", label: "Add a project", run: () => openOverlay("project-source") },
+    { id: "projects", label: "Projects", run: () => navigate("projects") },
+    { id: "automations", label: "Automations", run: () => navigate("automations") },
+    { id: "history", label: "History", run: () => navigate("history") },
+    { id: "settings", label: KEYBINDING_LABELS.openSettings, shortcut: formatKeybinding(keybindings.openSettings), run: () => openSettings() },
     { id: "shortcuts", label: KEYBINDING_LABELS.showShortcuts, shortcut: formatKeybinding(keybindings.showShortcuts), run: () => openSettings("shortcuts") },
-    { id: "theme", label: theme === "dark" ? "Switch to light theme" : "Switch to dark theme", run: () => setTheme(nextThemePreference(theme)) },
-    ...projects.slice(0, 40).map((item) => ({
-      id: `project-${item.id || item.path}`,
-      label: `Open project: ${item.name || item.path}`,
-      keywords: item.path,
-      run: () => void openProjectWorkspace(item),
-    })),
-    ...threads.slice(0, 40).map((item) => ({
-      id: `thread-${item.thread_id}`,
-      label: `Open thread: ${item.title}`,
-      run: () => {
-        setActiveThreadId(item.thread_id);
-        navigate("threads");
-        writeWorkspaceUrl({ thread: item.thread_id });
-      },
-    })),
+    { id: "threads-panel", label: threadListOpen ? "Hide threads" : "Show threads", shortcut: formatKeybinding(keybindings.toggleThreads), run: toggleThreads },
+    { id: "terminal", label: KEYBINDING_LABELS.toggleTerminal, shortcut: formatKeybinding(keybindings.toggleTerminal), run: toggleTerminal },
+    { id: "sidebar", label: inspectorOpen ? "Hide the right sidebar" : "Show the right sidebar", run: toggleInspector },
+    { id: "new-browser-tab", label: "New browser tab", run: createBrowserTab },
+    ...(waitingCommands ? [{ id: "approve", label: "Show the command that waits for you", run: reviewFirstPending }] : []),
+    { id: "theme", label: theme === "dark" ? "Light theme" : "Dark theme", run: () => setTheme(nextThemePreference(theme)) },
   ];
+
+  const searchEverything = async (query: string): Promise<CommandAction[]> => {
+    if (broker.status !== "connected") return [];
+    const [found, earlier] = await Promise.all([
+      broker.request("search.query", { query }),
+      broker.request("imports.sessions", { query, limit: 6 }).catch(() => null),
+    ]);
+    return [
+      ...((found?.threads ?? []) as Thread[]).slice(0, 12).map((item) => ({ id: `thread-${item.thread_id}`, label: item.title, hint: "Thread", run: () => openThread(item.thread_id) })),
+      ...((found?.projects ?? []) as Project[]).slice(0, 6).map((item) => ({ id: `project-${item.id || item.path}`, label: item.name || item.path, hint: "Project", run: () => void openProjectWorkspace(item) })),
+      ...((earlier?.sessions ?? []) as ImportedSession[]).map((item) => ({
+        id: `history-${item.source}-${item.session_id}`,
+        label: item.title,
+        hint: "History",
+        run: () => {
+          setHistoryQuery(item.title);
+          navigate("history");
+        },
+      })),
+    ];
+  };
 
   const shortcutActions: Record<KeybindingAction, () => void> = {
     commandPalette: () => openOverlay("palette"),
@@ -1070,6 +1067,9 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
     return () => window.removeEventListener("keydown", listener);
   }, []);
 
+  const canStop = Boolean(store.terminal && !store.stop) || Boolean(runState.runId && !["idle", "completed", "failed", "stopped"].includes(runState.status));
+  const runWords = store.terminal && !store.stop ? "A command is running" : RUN_WORDS[runState.status] ?? "The agent is working";
+
   const finishSetup = useCallback(async () => {
     await loadCapabilities();
     await setup.finish();
@@ -1085,25 +1085,24 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
   });
 
   return (
-    <div className="ide-shell" data-wasm-engine={wasmEngine} data-density={density} style={{ "--ob-toast-left": `${toastLeft}px` } as CSSProperties}>
-      <Toaster position="top-left" offset={{ top: 148, left: toastLeft }} mobileOffset={{ top: 132, left: 12, right: 12 }} richColors closeButton />
+    <div className="ide-shell" data-wasm-engine={wasmEngine} data-density={density}>
+      <Toaster position="bottom-left" offset={{ bottom: 40, left: 12 }} mobileOffset={{ bottom: 40, left: 12, right: 12 }} richColors closeButton />
       <CommandPalette
         open={paletteOpen}
         onOpenChange={(open) => (open ? openOverlay("palette") : closeOverlay())}
         actions={commandActions}
+        search={searchEverything}
       />
       <SettingsModal
         open={settingsModalOpen}
         onClose={closeOverlay}
         broker={broker}
         capabilities={store.capabilities}
+        setup={setup}
         theme={theme}
         themePreference={themePreference}
         onThemeChange={setTheme}
         onPreferencesChange={(next) => useWorkspaceStore.getState().setPreferences(next)}
-        onOpenProjectSource={() => openOverlay("project-source")}
-        onOpenView={(view) => { closeOverlay(); navigate(view); }}
-        onOpenInspector={(tab) => { closeOverlay(); openInspector(tab); }}
         onShowTour={showTourAgain}
         requestedSection={settingsSection}
       />
@@ -1143,19 +1142,11 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
           <div><p className="brand-name">OpenBrowser</p></div>
         </div>
         <div className="topbar-actions">
-          {!threadListOpen && (
-            <EnvironmentPopover
-              broker={broker}
-              projectId={project ? project.id || project.path : undefined}
-              worktreeId={inspectorWorktreeId || undefined}
-              onAddProjectScript={() => openSettings()}
-            />
-          )}
           <Button
             className="topbar-toggle"
             variant="ghost"
             size="icon"
-            aria-label={threadListOpen ? "Hide thread list" : "Show thread list"}
+            aria-label={threadListOpen ? "Hide threads" : "Show threads"}
             title={hint(threadListOpen ? "Hide threads" : "Show threads", "toggleThreads")}
             aria-controls="workspace-thread-list"
             aria-expanded={threadListOpen}
@@ -1164,21 +1155,15 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
           >
             {threadListOpen ? <ChevronLeft size={15} /> : <ChevronRight size={15} />}
           </Button>
-          <Button variant="ghost" size="icon" aria-label="Add project source" title="Add project source" data-testid="topbar-add-project" onClick={() => openOverlay("project-source")}>
-            <FolderPlus size={15} />
-          </Button>
           <ViewsMenu active={activeView} onNavigate={navigate} />
-          <Button variant="ghost" size="icon" aria-label="Open settings" title={hint("Settings", "openSettings")} data-testid="topbar-settings-modal" onClick={() => openSettings()}>
-            <SlidersHorizontal size={15} />
-          </Button>
-          <Button className="topbar-command" variant="ghost" size="icon" aria-label="Commands" title={hint("Search and commands", "commandPalette")} onClick={() => dispatchOverlay({ type: "toggle-palette" })}>
-            <Command size={15} />
-          </Button>
-          <Button className="topbar-search" variant="ghost" size="icon" aria-label="Search" title="Search workspace" onClick={() => navigate("search")}>
+          <Button className="topbar-search" variant="ghost" size="icon" aria-label="Search and commands" title={hint("Search and commands", "commandPalette")} onClick={() => dispatchOverlay({ type: "toggle-palette" })}>
             <Search size={15} />
           </Button>
-          <Button variant="ghost" size="icon" aria-label="Toggle theme" title="Toggle theme" onClick={() => setTheme(nextThemePreference(theme))}>{theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}</Button>
-          <Button variant="ghost" size="icon" aria-label={inspectorOpen ? "Hide inspector" : "Show inspector"} title={inspectorOpen ? "Hide inspector" : "Show inspector"} onClick={toggleInspector}><PanelRight size={15} /></Button>
+          <Button variant="ghost" size="icon" aria-label="Settings" title={hint("Settings", "openSettings")} data-testid="topbar-settings-modal" onClick={() => openSettings()}>
+            <SlidersHorizontal size={15} />
+          </Button>
+          <Button variant="ghost" size="icon" aria-label={theme === "dark" ? "Light theme" : "Dark theme"} title={theme === "dark" ? "Light theme" : "Dark theme"} data-testid="topbar-theme" onClick={() => setTheme(nextThemePreference(theme))}>{theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}</Button>
+          <Button variant="ghost" size="icon" aria-label={inspectorOpen ? "Hide the right sidebar" : "Show the right sidebar"} title={inspectorOpen ? "Hide the right sidebar" : "Show the right sidebar"} data-testid="toggle-inspector" onClick={toggleInspector}><PanelRight size={15} /></Button>
         </div>
       </header>
       <div
@@ -1192,7 +1177,7 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
           threads={threads}
           activeThreadId={activeThreadId}
           query={threadQuery}
-          onSelect={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }}
+          onSelect={openThread}
           onCreate={openNewThread}
           onSearch={searchThreads}
           onTogglePin={togglePin}
@@ -1219,43 +1204,27 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
                 onOpenProject={(nextProject, tab, worktree) => {
                   setProject(nextProject);
                   setInspectorWorktreeId(worktree?.id ?? "");
-                  openInspector(tab === "files" ? "Files" : tab === "diff" ? "Diff" : "Pull Request");
+                  if (tab !== "files") setChangesPart(tab === "diff" ? "changes" : "pull-request");
+                  openInspector(tab === "files" ? "Files" : "Changes");
                 }}
               />
             ) : null}
             {activeView === "threads" && showReminder ? <SetupReminder onResume={() => void setup.resume()} /> : null}
-            {activeView === "threads" && !showReminder ? <ThreadsView key={activeThreadId ?? "none"} broker={broker} thread={activeThread} onNeedsSetup={needsSetup} onRefresh={refreshThreads} onRunTerminal={() => openInspector("Terminal")} onOpenWorkers={() => openInspector("Subagents")} onOpenBrowser={() => openInspector("Browser")} onRunChange={(run) => setRunState({ status: run.status, runId: run.run_id, usage: usageBreakdown(run.usage) })} /> : null}
-            {activeView === "bots" ? <BotsView broker={broker} project={project} onOpenThread={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }} onOpenView={navigate} onOpenExplorer={() => openInspector("Files")} /> : null}
+            {activeView === "threads" && !showReminder ? <ThreadsView key={activeThreadId ?? "none"} broker={broker} thread={activeThread} onNeedsSetup={needsSetup} onRefresh={refreshThreads} onRunTerminal={() => openInspector("Terminal")} onOpenWorkers={() => openInspector("Workers")} onOpenBrowser={() => openInspector("Browser")} onRunChange={(run) => setRunState({ status: run.status, runId: run.run_id, usage: usageBreakdown(run.usage) })} /> : null}
             {activeView === "automations" ? <AutomationsView broker={broker} /> : null}
-            {activeView === "connectors" ? <ConnectorsView broker={broker} /> : null}
-            {activeView === "artifacts" ? <ArtifactsView broker={broker} /> : null}
-            {activeView === "skills" ? <SkillsView broker={broker} /> : null}
-            {activeView === "plugins" ? <PluginsView broker={broker}  /> : null}
-            {activeView === "boards" ? <BoardsView broker={broker} /> : null}
-            {activeView === "imports" ? <ImportsView broker={broker} /> : null}
-            {activeView === "session-vault" ? <SessionVaultView broker={broker} onOpenThread={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }} /> : null}
-            {activeView === "search" ? <SearchView broker={broker} query={searchQuery} onQueryChange={updateSearchQuery} onOpenThread={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }} /> : null}
-            {activeView === "settings" ? <SettingsView broker={broker} theme={theme} themePreference={themePreference} setTheme={setTheme} /> : null}
+            {activeView === "history" ? <HistoryView key={historyQuery} broker={broker} initialQuery={historyQuery} onOpenThread={(threadId) => { openThread(threadId); void refreshThreads(); }} /> : null}
           </ViewErrorBoundary>
         </main>
         <ViewErrorBoundary label="inspector" resetKey={inspectorTab}>
-          <RightInspector broker={broker} tab={inspectorTab} onTabChange={openInspector} onClose={closeInspector} project={project} worktreeId={inspectorWorktreeId || undefined} thread={activeThread} focusRequestId={reviewApprovalId} width={inspectorWidth} onWidthChange={setInspectorWidth} onOpenThread={(threadId) => { setActiveThreadId(threadId); navigate("threads"); writeWorkspaceUrl({ thread: threadId }); }} onProjectChanged={refreshProject} hidden={!inspectorOpen} />
+          <RightInspector broker={broker} tab={inspectorTab} onTabChange={openInspector} onClose={closeInspector} project={project} worktreeId={inspectorWorktreeId || undefined} thread={activeThread} focusRequestId={reviewApprovalId} waitingCommands={waitingCommands} changesPart={changesPart} onChangesPart={setChangesPart} width={inspectorWidth} onWidthChange={setInspectorWidth} onOpenThread={openThread} onProjectChanged={refreshProject} hidden={!inspectorOpen} />
         </ViewErrorBoundary>
       </div>
       <footer className="statusbar" aria-label="Workspace status">
-        <span className="statusbar-host">Host: {store.host?.name ?? "none"}</span>
-        <span data-testid="connection-status" data-status={status}>Connection: {status}</span>
-        <span className="statusbar-optional">Harness: {store.selection?.harness_id ?? "none"}</span>
-        {store.selection?.profile_id ? <span className="statusbar-optional" data-testid="statusbar-profile">Profile: {store.selection.profile_id}</span> : null}
-        <span className="statusbar-optional">Model: {store.selection?.model_id ?? "none"}</span>
-        <span className="statusbar-optional">Effort: {store.selection?.effort_id ?? "default"}</span>
-        <span className="statusbar-optional">Mode: {store.selection?.permission_mode ?? "none"}</span>
-        <span className="statusbar-run" data-testid="run-status">Run: {store.terminal ? (store.stop ? "stopped" : "terminal-running") : runState.status}</span>
-        <span className="statusbar-usage" data-testid="token-usage">Usage: {statusTokenLabel(runState.usage)}</span>
-        <span className="statusbar-optional">Memory: {store.host ? `${Math.round(store.host.broker_rss_bytes / 1024 / 1024)} MiB` : "unavailable"}</span>
+        <span data-testid="connection-status" data-status={status}>{CONNECTION_WORDS[status] ?? status}</span>
+        <span className="statusbar-run" data-testid="run-status" data-status={runState.status}>{runWords}</span>
         <span className="statusbar-spacer" aria-hidden="true" />
-        <Button variant="ghost" size="sm" onClick={() => void stopActiveTerminal()} loading={stoppingRun} disabled={!store.terminal && (!runState.runId || ["idle", "completed", "failed", "stopped"].includes(runState.status))}>Stop</Button>
-        <Button variant="ghost" size="sm" onClick={() => void broker.resume()} loading={status === "connecting" || status === "reconnecting"} disabled={status === "connected" || status === "disconnected"}>Reconnect</Button>
+        {canStop ? <Button variant="ghost" size="sm" onClick={() => void stopActiveTerminal()} loading={stoppingRun}>Stop</Button> : null}
+        {status === "connected" || status === "disconnected" ? null : <Button variant="ghost" size="sm" onClick={() => void broker.resume()} loading={status === "connecting" || status === "reconnecting"}>Connect again</Button>}
           </footer>
         </>
       )}

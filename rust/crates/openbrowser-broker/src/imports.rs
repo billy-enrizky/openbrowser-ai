@@ -26,14 +26,6 @@ pub struct SkippedFile {
     pub reason: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
-pub struct VaultRetentionPolicy {
-    #[serde(default)]
-    pub max_age_days: u32,
-    #[serde(default)]
-    pub max_count: u32,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ImportStoreState {
@@ -48,7 +40,6 @@ pub struct ImportStoreState {
     pub scan_limited: bool,
     pub last_run_ms: Option<i64>,
     pub last_error: Option<String>,
-    pub vault_retention: VaultRetentionPolicy,
     pub session_tombstones: BTreeMap<String, i64>, // import_key -> removed_at_ms
 }
 
@@ -65,7 +56,6 @@ impl Default for ImportStoreState {
             scan_limited: false,
             last_run_ms: None,
             last_error: None,
-            vault_retention: VaultRetentionPolicy::default(),
             session_tombstones: BTreeMap::new(),
         }
     }
@@ -179,6 +169,14 @@ fn record(
     })
 }
 
+/// An earlier conversation of an agent, ready to go on in a thread.
+pub struct Earlier {
+    pub agent_session_id: String,
+    pub title: String,
+    pub folder: String,
+    pub messages: Value,
+}
+
 fn value_string(record: &Value, key: &str) -> String {
     record
         .get(key)
@@ -225,6 +223,7 @@ fn public_session_record(record: &Value) -> Value {
         "harness_id": if !text("harness_id").is_empty() { text("harness_id") } else { text("source") },
         "session_id": text("session_id"),
         "group_id": if !text("group_id").is_empty() { text("group_id") } else { text("session_id") },
+        "can_continue": history::can_continue(&text("source"), &text("agent_session_id")),
         "project": text("project"),
         "branch": text("branch"),
         "model": text("model"),
@@ -523,7 +522,7 @@ impl HarnessImportManager {
         Ok(self.settings_summary())
     }
 
-    /// EX40: Bounded, redacted Session Vault projection. Never returns local transcript paths.
+    /// EX40: One page of the redacted list. Never returns local transcript paths.
     pub fn list_sessions(
         &self,
         query: &str,
@@ -568,7 +567,6 @@ impl HarnessImportManager {
             "total": total,
             "next_offset": next_offset,
             "has_more": next_offset < total,
-            "retention": self.state.vault_retention,
             "source_files_changed": false,
         })
     }
@@ -581,6 +579,36 @@ impl HarnessImportManager {
         redactor: &Redactor,
     ) -> Result<Value, String> {
         self.session_reader(source, session_id)?(redactor)
+    }
+
+    /// Returns the work that finds what a thread needs to go on with a session.
+    pub fn earlier_reader(
+        &self,
+        source: &str,
+        session_id: &str,
+    ) -> Result<impl FnOnce(&Redactor) -> Result<Earlier, String> + Send + 'static, String> {
+        let read = self.session_reader(source, session_id)?;
+        let wanted = (source.to_string(), session_id.to_string());
+        let sessions = &self.state.sessions;
+        let record = sessions
+            .iter()
+            .find(|item| session_identity(item) == wanted);
+        let record = record.ok_or("unknown_session")?;
+        let agent = history::agent(source).ok_or("unknown_session")?;
+        let [key, agent_session_id, title] =
+            ["import_key", "agent_session_id", "title"].map(|name| value_string(record, name));
+        if !history::can_continue(source, &agent_session_id) {
+            return Err("this conversation cannot go on in OpenBrowser".into());
+        }
+        let home = self.home.clone();
+        Ok(move |redactor: &Redactor| {
+            Ok(Earlier {
+                folder: history::folder(&home, agent, &key, redactor)?,
+                messages: read(redactor)?["messages"].take(),
+                agent_session_id,
+                title,
+            })
+        })
     }
 
     /// Returns the work that opens a session. It reads files, so it runs without the broker state.
@@ -600,7 +628,7 @@ impl HarnessImportManager {
         let agent = history::agent(source).ok_or("unknown_session")?;
         let key = value_string(record, "import_key");
         let session = public_session_record(record);
-        let (home, retention) = (self.home.clone(), self.state.vault_retention.clone());
+        let home = self.home.clone();
         Ok(move |redactor: &Redactor| {
             let opened = history::open(&home, agent, &key, OPEN_MESSAGES, redactor)?;
             Ok(json!({
@@ -610,35 +638,11 @@ impl HarnessImportManager {
                 "messages": opened.messages,
                 "has_earlier": opened.has_earlier,
                 "source_files_changed": false,
-                "retention": retention,
             }))
         })
     }
 
-    pub fn vault_retention(&self) -> Value {
-        serde_json::to_value(&self.state.vault_retention).unwrap_or_else(|_| json!({}))
-    }
-
-    pub fn set_vault_retention(
-        &mut self,
-        max_age_days: u32,
-        max_count: u32,
-    ) -> Result<Value, String> {
-        if max_age_days > 3650 {
-            return Err("invalid_retention: max_age_days must be at most 3650".into());
-        }
-        if max_count > 10_000 {
-            return Err("invalid_retention: max_count must be at most 10000".into());
-        }
-        self.state.vault_retention = VaultRetentionPolicy {
-            max_age_days,
-            max_count,
-        };
-        self.save()?;
-        Ok(self.vault_retention())
-    }
-
-    /// EX40: Approved removal from the vault projection only. Source transcript files stay untouched.
+    /// EX40: Approved removal from the list only. Source transcript files stay untouched.
     pub fn delete_session(
         &mut self,
         source: &str,
@@ -690,106 +694,6 @@ impl HarnessImportManager {
             "tombstoned": !import_key.is_empty(),
             "source_files_changed": false,
             "session": public,
-        }))
-    }
-
-    /// EX40: Approved deterministic pruning by newest count and maximum age. Never touches source files.
-    pub fn prune_sessions(
-        &mut self,
-        approved: bool,
-        protected: &BTreeSet<(String, String)>,
-    ) -> Result<Value, String> {
-        if !approved {
-            return Err(
-                "session_prune_requires_approval: retention pruning requires explicit approval"
-                    .into(),
-            );
-        }
-        let policy = self.state.vault_retention.clone();
-        if policy.max_age_days == 0 && policy.max_count == 0 {
-            return Err("retention_no_limits: set max_count or max_age_days before pruning".into());
-        }
-        let now = now_ms();
-        let cutoff = if policy.max_age_days > 0 {
-            Some(now.saturating_sub(i64::from(policy.max_age_days) * 86_400_000))
-        } else {
-            None
-        };
-        let mut order: Vec<(usize, i64, String)> = self
-            .state
-            .sessions
-            .iter()
-            .enumerate()
-            .map(|(index, record)| {
-                let updated = record
-                    .get("updated_at_ms")
-                    .and_then(Value::as_i64)
-                    .filter(|value| *value > 0)
-                    .or_else(|| record.get("imported_at_ms").and_then(Value::as_i64))
-                    .unwrap_or(0);
-                let id = value_string(record, "session_id");
-                (index, updated, id)
-            })
-            .collect();
-        order.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.2.cmp(&b.2)));
-        let mut remove = BTreeSet::new();
-        if policy.max_count > 0 {
-            for (position, (index, _, _)) in order.iter().enumerate() {
-                if position >= policy.max_count as usize {
-                    remove.insert(*index);
-                }
-            }
-        }
-        if let Some(cutoff) = cutoff {
-            for (index, updated, _) in &order {
-                if *updated > 0 && *updated < cutoff {
-                    remove.insert(*index);
-                }
-            }
-        }
-        let mut indices: Vec<usize> = remove.into_iter().collect();
-        indices.sort_unstable();
-        let mut removed_public = Vec::new();
-        let mut skipped_active = Vec::new();
-        for index in indices.into_iter().rev() {
-            if index >= self.state.sessions.len() {
-                continue;
-            }
-            let record = &self.state.sessions[index];
-            if protected.contains(&session_identity(record)) {
-                skipped_active.push(public_session_record(record));
-                continue;
-            }
-            let removed = self.state.sessions.remove(index);
-            let public = public_session_record(&removed);
-            let import_key = removed
-                .get("import_key")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            if !import_key.is_empty() {
-                self.state.session_tombstones.insert(import_key, now);
-            }
-            removed_public.push(public);
-        }
-        skipped_active.sort_by(|a, b| {
-            value_string(a, "source")
-                .cmp(&value_string(b, "source"))
-                .then_with(|| value_string(a, "session_id").cmp(&value_string(b, "session_id")))
-        });
-        self.save()?;
-        Ok(json!({
-            "receipt_id": new_id(),
-            "issuer": "openbrowser-broker",
-            "action": "agent_session.pruned",
-            "pruned_at_ms": now,
-            "removed_count": removed_public.len(),
-            "removed": removed_public,
-            "skipped_active_count": skipped_active.len(),
-            "skipped_active": skipped_active,
-            "remaining": self.state.sessions.len(),
-            "policy": policy,
-            "source_files_changed": false,
         }))
     }
 

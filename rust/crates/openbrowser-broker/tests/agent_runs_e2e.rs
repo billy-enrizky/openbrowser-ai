@@ -330,11 +330,10 @@ async fn a_long_reply_is_cut_and_still_read_as_a_reply() {
     assert!(!text.contains("item.completed"));
     let detail = ok(&mut ws, "thread.get", json!({"thread_id": thread})).await;
     assert_eq!(detail["messages"][1]["content"], run["assistant_text"]);
-    let sessions = ok(&mut ws, "agent_sessions.list", json!({})).await;
-    let listed = &sessions["runs"][0];
+    let listed = ok(&mut ws, "run.list", json!({})).await["runs"][0].clone();
     assert_eq!(listed["run_id"], run["run_id"]);
     assert_eq!(
-        (&listed["assistant_text"], &listed["tools"]),
+        (&listed["assistant_text"], &listed["raw_output"]),
         (&Value::Null, &Value::Null)
     );
 }
@@ -1428,4 +1427,111 @@ async fn changing_the_several_agents_switch_starts_a_fresh_session_with_the_earl
     assert!(prompt.contains("Remember the word alpha."), "{prompt}");
     assert!(prompt.contains("What was the word?"), "{prompt}");
     assert!(!prompt.contains(SEVERAL_AGENTS_INSTRUCTION), "{prompt}");
+}
+
+/// A conversation that Codex saved earlier, before OpenBrowser was used.
+fn earlier_codex_session(home: &Home, folder: &Path) {
+    let file = home
+        .path()
+        .join(".codex/sessions/2026/01/01/rollout-old.jsonl");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let said = |role: &str, kind: &str, text: &str| {
+        json!({"type": "response_item", "payload": {"type": "message", "role": role,
+            "content": [{"type": kind, "text": text}]}})
+    };
+    let lines = [
+        json!({"type": "session_meta", "payload": {"id": "old-session", "cwd": folder}}),
+        said("user", "input_text", "Plan the trip."),
+        said("assistant", "output_text", "Three days in Kyoto."),
+    ];
+    let text: Vec<String> = lines.iter().map(Value::to_string).collect();
+    fs::write(file, text.join("\n") + "\n").unwrap();
+}
+
+#[tokio::test]
+async fn an_earlier_conversation_goes_on_in_a_thread() {
+    let home = Home::new(&[
+        json!({"type": "thread.started", "thread_id": "old-session"}),
+        says("Day one: temples."),
+        json!({"type": "turn.completed"}),
+    ]);
+    let folder = home.path().join("trip");
+    fs::create_dir_all(&folder).unwrap();
+    earlier_codex_session(&home, &folder);
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    ok(&mut ws, "imports.run", json!({"reimport": true})).await;
+    let found = ok(&mut ws, "imports.sessions", json!({"query": "TRIP"})).await;
+    let session = &found["sessions"][0];
+    assert_eq!(session["can_continue"], true, "{found}");
+    let none = ok(
+        &mut ws,
+        "imports.sessions",
+        json!({"query": "TRIP", "source": "cursor"}),
+    )
+    .await;
+    assert_eq!(none["total"], 0, "{none}");
+
+    let which = json!({"source": session["source"], "session_id": session["session_id"]});
+    let made = ok(&mut ws, "history.continue", which.clone()).await;
+    let thread = made["thread_id"].clone();
+    assert_eq!(made["thread"]["title"], "Plan the trip.");
+    assert_eq!(made["thread"]["harness_id"], "codex");
+    let page = ok(&mut ws, "thread.get", json!({"thread_id": thread})).await;
+    let texts: Vec<_> = page["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| (message["role"].clone(), message["content"].clone()))
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            (json!("user"), json!("Plan the trip.")),
+            (json!("assistant"), json!("Three days in Kyoto.")),
+        ]
+    );
+    let again = ok(&mut ws, "history.continue", which).await;
+    assert_eq!(
+        again["thread_id"], thread,
+        "one conversation has one thread"
+    );
+
+    let run = start(&mut ws, &thread, "And day one?").await;
+    let run = end(&mut ws, &run).await;
+    assert_eq!(run["status"], "completed", "{run}");
+    let real = |path: &str| dunce::canonicalize(path).unwrap();
+    assert_eq!(
+        real(run["cwd"].as_str().unwrap()),
+        dunce::canonicalize(&folder).unwrap()
+    );
+    let args = home.args_for("codex");
+    let resumed = args
+        .windows(2)
+        .any(|pair| pair[0] == "resume" && pair[1] == "old-session");
+    assert!(resumed, "{args:?}");
+    let prompt = home.prompt_for("codex");
+    assert!(prompt.starts_with("And day one?"), "{prompt}");
+}
+
+#[tokio::test]
+async fn a_conversation_whose_folder_is_gone_says_so() {
+    let home = Home::new(&[]);
+    earlier_codex_session(&home, &home.path().join("deleted"));
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    ok(&mut ws, "imports.run", json!({"reimport": true})).await;
+    let reply = rpc(
+        &mut ws,
+        "history.continue",
+        json!({"source": "codex", "session_id": "old-session"}),
+    )
+    .await;
+    assert_eq!(reply["type"], "history.continue.error", "{reply}");
+    assert_eq!(
+        reply["error"], "The folder of this conversation is no longer on this computer.",
+        "{reply}"
+    );
+    let threads = ok(&mut ws, "thread.list", json!({})).await;
+    assert_eq!(threads["threads"], json!([]), "nothing is left behind");
 }

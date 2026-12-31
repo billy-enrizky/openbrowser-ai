@@ -52,7 +52,6 @@ const testCapabilities: Capabilities = {
   protocol: 1,
   host: { id: "host-1", name: "test-host", platform: "darwin", release: "test", pid: 1, default_cwd: "/tmp", broker_rss_bytes: 1 },
   harnesses: [testHarness],
-  providers: {},
 };
 
 const testSelection: Selection = {

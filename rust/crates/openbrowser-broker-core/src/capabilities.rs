@@ -77,13 +77,6 @@ fn default_true() -> bool {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ProviderCapability {
-    pub id: String,
-    pub name: String,
-    pub auth: Value,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Selection {
     pub harness_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -104,7 +97,6 @@ pub struct AtomicHarnessSwitchResult {
     pub model: ModelCapability,
     pub effort: Effort,
     pub permission_mode: PermissionMode,
-    pub provider: ProviderCapability,
     pub stale_fields_cleared: Vec<String>,
 }
 
@@ -188,7 +180,6 @@ pub fn default_selection_for_harness(harness: &HarnessCapability) -> Result<Sele
 /// against the live capability descriptor. Never invents models or efforts.
 pub fn resolve_selection(
     harnesses: &[HarnessCapability],
-    providers: &BTreeMap<String, ProviderCapability>,
     harness_id: &str,
     model_id: &str,
     effort_id: &str,
@@ -196,7 +187,6 @@ pub fn resolve_selection(
 ) -> Result<AtomicHarnessSwitchResult, String> {
     resolve_selection_with_profile(
         harnesses,
-        providers,
         harness_id,
         None,
         model_id,
@@ -207,7 +197,6 @@ pub fn resolve_selection(
 
 pub fn resolve_selection_with_profile(
     harnesses: &[HarnessCapability],
-    providers: &BTreeMap<String, ProviderCapability>,
     harness_id: &str,
     profile_id: Option<&str>,
     model_id: &str,
@@ -259,18 +248,6 @@ pub fn resolve_selection_with_profile(
         .iter()
         .find(|p| p.id == permission_mode)
         .ok_or_else(|| "permission mode is not in the harness capability descriptor".to_string())?;
-    let provider = providers
-        .get(&model.provider)
-        .cloned()
-        .unwrap_or_else(|| ProviderCapability {
-            id: "none".into(),
-            name: "None".into(),
-            auth: serde_json::json!({
-                "oauth": {"supported": false, "configured": false},
-                "api_key": {"supported": false},
-                "native": {"supported": false},
-            }),
-        });
     Ok(AtomicHarnessSwitchResult {
         state: "model_bound".into(),
         selection: Selection {
@@ -286,7 +263,6 @@ pub fn resolve_selection_with_profile(
         model: model.clone(),
         effort: effort.clone(),
         permission_mode: mode.clone(),
-        provider,
         stale_fields_cleared: vec![],
     })
 }
@@ -295,10 +271,8 @@ pub fn resolve_selection_with_profile(
 /// preserving any field only if it is validly declared by the target harness descriptor
 /// (and bounded by `permission_ceiling` if provided), otherwise replacing with target defaults
 /// so no stale profile, model, effort, auth path, or permission mode remains selectable.
-#[allow(clippy::too_many_arguments)]
 pub fn atomic_switch_harness(
     harnesses: &[HarnessCapability],
-    providers: &BTreeMap<String, ProviderCapability>,
     previous: Option<&Selection>,
     target_harness_id: &str,
     preferred_model: Option<&str>,
@@ -308,7 +282,6 @@ pub fn atomic_switch_harness(
 ) -> Result<AtomicHarnessSwitchResult, String> {
     atomic_switch_harness_with_profile(
         harnesses,
-        providers,
         previous,
         target_harness_id,
         None,
@@ -322,7 +295,6 @@ pub fn atomic_switch_harness(
 #[allow(clippy::too_many_arguments)]
 pub fn atomic_switch_harness_with_profile(
     harnesses: &[HarnessCapability],
-    providers: &BTreeMap<String, ProviderCapability>,
     previous: Option<&Selection>,
     target_harness_id: &str,
     preferred_profile: Option<&str>,
@@ -461,7 +433,6 @@ pub fn atomic_switch_harness_with_profile(
 
     let mut resolved = resolve_selection_with_profile(
         harnesses,
-        providers,
         &harness.id,
         profile.map(|p| p.id.as_str()),
         &model.id,
@@ -497,7 +468,7 @@ pub fn validate_run_prompt(prompt: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    fn fixture_harnesses() -> (Vec<HarnessCapability>, BTreeMap<String, ProviderCapability>) {
+    fn fixture_harnesses() -> Vec<HarnessCapability> {
         let codex = HarnessCapability {
             id: "codex".into(),
             name: "Codex".into(),
@@ -640,29 +611,12 @@ mod tests {
             execution: None,
             catalog: None,
         };
-        let mut providers = BTreeMap::new();
-        providers.insert(
-            "codex".into(),
-            ProviderCapability {
-                id: "codex".into(),
-                name: "Codex".into(),
-                auth: serde_json::json!({"native":{"supported":true}}),
-            },
-        );
-        providers.insert(
-            "claude-code".into(),
-            ProviderCapability {
-                id: "claude-code".into(),
-                name: "Claude Code".into(),
-                auth: serde_json::json!({"native":{"supported":true}}),
-            },
-        );
-        (vec![codex, claude], providers)
+        vec![codex, claude]
     }
 
     #[test]
     fn atomic_switch_replaces_stale_model_effort_and_permission() {
-        let (harnesses, providers) = fixture_harnesses();
+        let harnesses = fixture_harnesses();
         let prev = Selection {
             harness_id: "codex".into(),
             profile_id: Some("default".into()),
@@ -673,7 +627,6 @@ mod tests {
         };
         let switched = atomic_switch_harness(
             &harnesses,
-            &providers,
             Some(&prev),
             "claude-code",
             None,
@@ -700,7 +653,7 @@ mod tests {
 
     #[test]
     fn profile_switch_rebinds_models_and_default_effort() {
-        let (harnesses, providers) = fixture_harnesses();
+        let harnesses = fixture_harnesses();
         let prev = Selection {
             harness_id: "codex".into(),
             profile_id: Some("default".into()),
@@ -711,7 +664,6 @@ mod tests {
         };
         let switched = atomic_switch_harness_with_profile(
             &harnesses,
-            &providers,
             Some(&prev),
             "codex",
             Some("litellm-team"),
@@ -732,7 +684,6 @@ mod tests {
             .contains(&"model_id".to_string()));
         assert!(resolve_selection_with_profile(
             &harnesses,
-            &providers,
             "codex",
             Some("litellm-team"),
             "gpt-5.6-luna",

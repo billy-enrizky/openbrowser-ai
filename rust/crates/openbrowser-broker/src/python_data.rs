@@ -183,6 +183,7 @@ fn thread_record(
         permission_mode: text("permission_mode"),
         several_agents: is_true("several_agents"),
         pr_url: text("pr_url"),
+        continues: None,
         messages,
         created_at_ms: time("created_at_ms"),
         updated_at_ms: time("updated_at_ms"),

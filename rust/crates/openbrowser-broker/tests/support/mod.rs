@@ -6,7 +6,7 @@ use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::fs;
 use std::io::Read;
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -167,11 +167,6 @@ pub fn spawn_broker_child_with_args(
         .env_remove("OPENBROWSER_CLI_BIN")
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    // A test that needs its own sign-in or key addresses puts this file into the home.
-    let providers = home.join("providers.json");
-    if providers.is_file() {
-        command.arg("--provider-config").arg(providers);
-    }
     if let (Some(cert), Some(key)) = (tls_cert, tls_key) {
         command
             .arg("--tls-cert")
@@ -349,56 +344,6 @@ pub fn files_under(root: &Path) -> Vec<PathBuf> {
         }
     }
     found
-}
-
-/// A loopback web server that records each request and answers with a fixed response.
-pub struct HookServer {
-    pub port: u16,
-    requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-}
-
-impl HookServer {
-    pub fn start(response: &'static str) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let seen = requests.clone();
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let mut stream = stream.unwrap();
-                let request = read_http_request(&mut stream);
-                seen.lock().unwrap().push(request);
-                let _ = std::io::Write::write_all(&mut stream, response.as_bytes());
-            }
-        });
-        Self { port, requests }
-    }
-
-    pub fn requests(&self) -> Vec<String> {
-        self.requests.lock().unwrap().clone()
-    }
-}
-
-fn read_http_request(stream: &mut TcpStream) -> String {
-    let mut data = Vec::new();
-    let mut chunk = [0u8; 4096];
-    loop {
-        let read = stream.read(&mut chunk).unwrap_or(0);
-        data.extend_from_slice(&chunk[..read]);
-        let text = String::from_utf8_lossy(&data).to_string();
-        let done = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
-            let expected = head
-                .lines()
-                .filter_map(|line| line.split_once(':'))
-                .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-                .and_then(|(_, value)| value.trim().parse::<usize>().ok())
-                .unwrap_or(0);
-            body.len() >= expected
-        });
-        if done || read == 0 {
-            return text;
-        }
-    }
 }
 
 /// The compiled `stand_in_agent` example. Cargo does not build examples when a single test

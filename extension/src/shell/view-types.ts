@@ -1,18 +1,4 @@
-export const VIEW_IDS = [
-  "threads",
-  "projects",
-  "search",
-  "automations",
-  "connectors",
-  "artifacts",
-  "skills",
-  "plugins",
-  "boards",
-  "imports",
-  "session-vault",
-  "bots",
-  "settings",
-] as const;
+export const VIEW_IDS = ["threads", "projects", "automations", "history"] as const;
 
 export type ViewId = (typeof VIEW_IDS)[number];
 

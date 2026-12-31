@@ -589,8 +589,11 @@ async fn saved_keys_are_hidden_in_everything_after_a_restart() {
     let folder = broker.data_dir().join("secrets");
     fs::create_dir_all(&folder).unwrap();
     let access = "opaque-access-token";
-    let tokens = json!({"access_token": access, "refresh_token": "opaque-refresh"}).to_string();
-    for (account, value) in [("api-key:openai", secret), ("oauth:google:tokens", &tokens)] {
+    let fields = json!({"key": access, "key_file": "opaque-key-file"}).to_string();
+    for (account, value) in [
+        ("agent-account:codex", secret),
+        ("agent-account:claude-code", &fields),
+    ] {
         let file = folder.join(format!("{}.json", account.replace(':', "_")));
         fs::write(
             file,

@@ -98,7 +98,7 @@ def test_docs_navigation_root_readme_and_skill_reference_extension() -> None:
     )
     assert "customize/integrations/chrome-extension" in integration["pages"]
     page = (ROOT / "docs/customize/integrations/chrome-extension.mdx").read_text(encoding="utf-8")
-    assert "0.2.0" in page and "PKCE" in page and "permission-justifications.md" in page
+    assert "0.2.0" in page and "permission-justifications.md" in page
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert re.search(r"^## \d+\. Chrome extension agent workspace$", readme, re.MULTILINE)
     assert "extension/README.md" in readme

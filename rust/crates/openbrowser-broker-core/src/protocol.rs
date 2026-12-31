@@ -89,12 +89,12 @@ pub struct ErrorGuidance {
 pub fn broker_error_guidance(code: &str) -> ErrorGuidance {
     match code {
         "permission_denied" => ErrorGuidance {
-            message: "The runtime denied permission for this operation.".into(),
-            action: "Review the request and grant only the access you intend to allow.".into(),
+            message: "OpenBrowser did not allow this.".into(),
+            action: "Allow it only when you want it.".into(),
         },
         "invalid_request" => ErrorGuidance {
-            message: "The runtime rejected the request as invalid.".into(),
-            action: "Review the inputs and protocol version, then try again.".into(),
+            message: "OpenBrowser could not read this request.".into(),
+            action: "Check what you typed, then try again.".into(),
         },
         "folder_missing" => ErrorGuidance {
             message: "OpenBrowser cannot find this folder.".into(),
@@ -105,16 +105,17 @@ pub fn broker_error_guidance(code: &str) -> ErrorGuidance {
             action: "Change it in another program.".into(),
         },
         "retryable" => ErrorGuidance {
-            message: "The runtime could not complete the operation yet.".into(),
-            action: "Retry the same operation with the same idempotency key.".into(),
+            message: "This did not finish yet.".into(),
+            action: "Try again.".into(),
         },
         "internal_error" => ErrorGuidance {
-            message: "The runtime encountered an internal error.".into(),
-            action: "Retry once, then inspect the runtime logs if the problem continues.".into(),
+            message: "Something went wrong inside OpenBrowser.".into(),
+            action: "Try again. If it happens again, look in the log under Settings, Connection."
+                .into(),
         },
         _ => ErrorGuidance {
-            message: "The runtime could not complete the request.".into(),
-            action: "Review the runtime audit log before trying again.".into(),
+            message: "OpenBrowser could not do this.".into(),
+            action: "Look in the log under Settings, Connection, then try again.".into(),
         },
     }
 }

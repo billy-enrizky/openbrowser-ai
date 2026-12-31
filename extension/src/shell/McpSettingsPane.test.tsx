@@ -2,7 +2,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrokerClient } from "../lib/protocol";
-import type { McpApplyReceipt, McpDiffPreview, McpTarget } from "../lib/mcp";
+import type { McpDiffPreview, McpTarget } from "../lib/mcp";
 import { McpSettingsPane } from "./McpSettingsPane";
 
 function setNativeValue(el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, value: string) {
@@ -107,9 +107,9 @@ const openCodeTarget: McpTarget = {
 };
 
 const unsafeTarget: McpTarget = {
-  harness_id: "antigravity",
-  relative_path: ".gemini/config/mcp_config.json",
-  label: "Antigravity MCP config",
+  harness_id: "cursor",
+  relative_path: ".cursor/mcp.json",
+  label: "Cursor MCP config",
   format: "json",
   servers_key: "mcpServers",
   command_style: "string_args",
@@ -154,23 +154,13 @@ function diffPreview(overrides: Partial<McpDiffPreview> = {}): McpDiffPreview {
   };
 }
 
-function applyReceipt(overrides: Partial<McpApplyReceipt> = {}): McpApplyReceipt {
-  return {
-    applied: true,
-    changed: true,
-    harness_id: "claude-code",
-    relative_path: ".claude.json",
-    servers_key: "mcpServers",
-    base_sha256: "a".repeat(64),
-    next_sha256: "b".repeat(64),
-    added_servers: [],
-    updated_servers: [],
-    removed_servers: [],
-    preserved_unknown_keys: ["customUserSetting"],
-    receipt_id: "receipt-1",
-    applied_at_ms: 1_700_000_000_000,
-    ...overrides,
-  };
+const q = <T extends HTMLElement>(container: HTMLElement, id: string) => container.querySelector(`[data-testid="${id}"]`) as T;
+
+async function click(container: HTMLElement, id: string) {
+  await act(async () => {
+    q<HTMLButtonElement>(container, id).click();
+  });
+  await settle();
 }
 
 describe("McpSettingsPane", () => {
@@ -192,355 +182,107 @@ describe("McpSettingsPane", () => {
     vi.restoreAllMocks();
   });
 
-  it("discovers canonical targets, shows redacted server summaries, and refuses unsafe targets", async () => {
-    const broker = makeMockBroker(async (method) => {
-      if (method === "mcp.inspect") return { targets: targetsFixture() };
-      return {};
-    });
-
+  async function open(handler: (method: string, params?: Record<string, unknown>) => Promise<any>) {
+    const broker = makeMockBroker(async (method, params) => (method === "mcp.inspect" ? (await handler(method, params)) ?? { targets: targetsFixture() } : handler(method, params)));
     await act(async () => {
-      root.render(<McpSettingsPane broker={broker} active />);
+      root.render(<McpSettingsPane broker={broker} />);
     });
     await settle();
+    return broker;
+  }
 
-    expect(container.querySelector("[data-testid=settings-mcp-pane]")).not.toBeNull();
-    expect(container.querySelector("[data-testid=mcp-target-codex-codex-config-toml]")).not.toBeNull();
-    expect(container.querySelector("[data-testid=mcp-target-claude-code-claude-json]")).not.toBeNull();
-    expect(container.querySelector("[data-testid=mcp-target-opencode-config-opencode-opencode-json]")).not.toBeNull();
-    expect(container.querySelector("[data-testid=mcp-target-antigravity-gemini-config-mcp-config-json]")).not.toBeNull();
-    expect(container.querySelector("[data-testid=mcp-server-existing]")?.textContent).toContain("node server.js --stdio");
-    expect(container.querySelector("[data-testid=mcp-server-existing]")?.textContent).toContain("Env keys: API_TOKEN");
-    expect(container.textContent).not.toContain("sk-canary-secret-value");
-
-    await act(async () => {
-      (container.querySelector("[data-testid=mcp-target-antigravity-gemini-config-mcp-config-json]") as HTMLButtonElement).click();
-    });
-    expect(container.querySelector("[data-testid=mcp-target-error]")?.textContent).toContain("not safe to edit");
-
-    await act(async () => {
-      (container.querySelector("[data-testid=mcp-target-opencode-config-opencode-opencode-json]") as HTMLButtonElement).click();
-    });
-    expect(container.querySelector("[data-testid=mcp-missing-notice]")?.textContent).toContain("creates .config/opencode/opencode.json");
-
-    await act(async () => {
-      (container.querySelector("[data-testid=mcp-target-claude-code-claude-json]") as HTMLButtonElement).click();
-    });
-    expect(container.textContent).toContain("No MCP servers in this config.");
+  it("shows the servers of each agent, hides values and refuses a file it cannot change safely", async () => {
+    await open(async () => undefined);
+    const row = q(container, "mcp-server-existing").textContent;
+    expect(row).toContain("node server.js --stdio");
+    expect(row).toContain("Hidden values: API_TOKEN");
+    expect(row).not.toContain("REDACTED");
+    await click(container, "mcp-target-cursor-cursor-mcp-json");
+    expect(q(container, "mcp-target-error").textContent).toContain("cannot change this file safely");
+    expect(q(container, "mcp-add-server")).toBeNull();
+    await click(container, "mcp-target-claude-code-claude-json");
+    expect(container.textContent).toContain("Claude Code has no servers.");
   });
 
-  it("adds a server through redacted review, explicit consent, and an apply receipt", async () => {
-    let inspectCalls = 0;
-    const broker = makeMockBroker(async (method, params) => {
-      if (method === "mcp.inspect") {
-        inspectCalls += 1;
-        if (inspectCalls === 1) return { targets: targetsFixture() };
-        const targets = targetsFixture();
-        targets[1].server_count = 1;
-        targets[1].servers = [
-          {
-            name: "openbrowser",
-            transport: "stdio",
-            enabled: true,
-            command: "openbrowser-ai",
-            args: ["--mcp"],
-            url: null,
-            url_field: null,
-            env_keys: ["MODE"],
-            header_keys: [],
-            redacted_config: { command: "openbrowser-ai", args: ["--mcp"], env: { MODE: "[REDACTED]" } },
-          },
-        ];
-        return { targets };
-      }
-      if (method === "mcp.diff") {
-        expect(params).toEqual({
-          harness_id: "claude-code",
-          relative_path: ".claude.json",
-          servers: { openbrowser: { command: "openbrowser-ai", args: ["--mcp"], env: { MODE: "strict" } } },
-        });
-        return diffPreview({ added_servers: ["openbrowser"] });
-      }
-      if (method === "mcp.apply") {
-        expect(params).toMatchObject({
-          harness_id: "claude-code",
-          relative_path: ".claude.json",
-          confirmed: true,
-          base_sha256: "a".repeat(64),
-          next_sha256: "b".repeat(64),
-          servers: { openbrowser: { command: "openbrowser-ai", args: ["--mcp"], env: { MODE: "strict" } } },
-        });
-        return applyReceipt({ added_servers: ["openbrowser"], receipt_id: "receipt-add" });
-      }
-      return {};
-    });
-
+  it("adds a server with one click on the button that names the agent", async () => {
+    const servers = { notes: { command: "notes-server", args: ["--stdio"], env: { MODE: "strict" } } };
+    const file = { harness_id: "claude-code", relative_path: ".claude.json" };
+    const broker = await open(async (method) => (method === "mcp.diff" ? diffPreview({ added_servers: ["notes"] }) : undefined));
+    await click(container, "mcp-target-claude-code-claude-json");
+    await click(container, "mcp-add-server");
     await act(async () => {
-      root.render(<McpSettingsPane broker={broker} active />);
+      setNativeValue(q<HTMLInputElement>(container, "mcp-server-name"), "notes");
+      setNativeValue(q<HTMLInputElement>(container, "mcp-command-input"), "notes-server");
+      setNativeValue(q<HTMLTextAreaElement>(container, "mcp-args-input"), "--stdio");
+      setNativeValue(q<HTMLTextAreaElement>(container, "mcp-env-input"), "MODE=strict");
     });
-    await settle();
-
-    await act(async () => {
-      (container.querySelector("[data-testid=mcp-target-claude-code-claude-json]") as HTMLButtonElement).click();
-      (container.querySelector("[data-testid=mcp-add-server]") as HTMLButtonElement).click();
-    });
-    await act(async () => {
-      setNativeValue(container.querySelector("[data-testid=mcp-server-name]") as HTMLInputElement, "openbrowser");
-      setNativeValue(container.querySelector("[data-testid=mcp-command-input]") as HTMLInputElement, "openbrowser-ai");
-      setNativeValue(container.querySelector("[data-testid=mcp-args-input]") as HTMLTextAreaElement, "--mcp");
-      setNativeValue(container.querySelector("[data-testid=mcp-env-input]") as HTMLTextAreaElement, "MODE=strict");
-    });
-    await act(async () => {
-      (container.querySelector("[data-testid=mcp-preview-diff]") as HTMLButtonElement).click();
-    });
-    await settle();
-
-    expect(container.querySelector("[data-testid=mcp-review-card]")?.textContent).toContain("Add: openbrowser");
-    expect(container.querySelector("[data-testid=mcp-review-card]")?.textContent).toContain("Preserve top-level keys: customUserSetting");
-    expect(container.querySelector("[data-testid=mcp-diff-output]")?.textContent).toContain('"changed": true');
-    const applyButton = container.querySelector("[data-testid=mcp-apply-confirmed]") as HTMLButtonElement;
-    expect(applyButton.disabled).toBe(true);
-
-    await act(async () => {
-      (container.querySelector("[data-testid=mcp-consent-checkbox]") as HTMLInputElement).click();
-    });
-    expect(applyButton.disabled).toBe(false);
-    await act(async () => {
-      applyButton.click();
-    });
-    await settle();
-
-    expect(container.querySelector("[data-testid=mcp-apply-receipt]")?.textContent).toContain("receipt-add");
-    expect(container.querySelector("[data-testid=mcp-apply-receipt]")?.textContent).toContain("Added: 1");
-    expect(container.querySelector("[data-testid=mcp-review-card]")).toBeNull();
-    expect(broker.request.mock.calls.filter(([method]) => method === "mcp.inspect").length).toBeGreaterThanOrEqual(2);
+    expect(q(container, "mcp-save").textContent).toBe("Add to Claude Code");
+    await click(container, "mcp-save");
+    expect(broker.request).toHaveBeenCalledWith("mcp.diff", { ...file, servers });
+    expect(broker.request).toHaveBeenCalledWith("mcp.apply", { ...file, confirmed: true, base_sha256: "a".repeat(64), next_sha256: "b".repeat(64), servers });
+    expect(q(container, "mcp-form")).toBeNull();
   });
 
-  it("edits a server with a shallow patch that preserves hidden env values", async () => {
-    const broker = makeMockBroker(async (method, params) => {
-      if (method === "mcp.inspect") return { targets: targetsFixture() };
-      if (method === "mcp.diff") {
-        expect(params).toEqual({
-          harness_id: "codex",
-          relative_path: ".codex/config.toml",
-          server_patches: { existing: { args: ["server.js", "--verbose"] } },
-        });
-        return diffPreview({
-          harness_id: "codex",
-          relative_path: ".codex/config.toml",
-          servers_key: "mcp_servers",
-          updated_servers: ["existing"],
-          redacted_before: { servers_key: "mcp_servers", servers: { existing: { command: "node", args: ["server.js", "--stdio"], env: { API_TOKEN: "[REDACTED]" } } } },
-          redacted_after: { servers_key: "mcp_servers", servers: { existing: { command: "node", args: ["server.js", "--verbose"], env: { API_TOKEN: "[REDACTED]" } } } },
-        });
-      }
-      if (method === "mcp.apply") {
-        expect(params).toMatchObject({
-          harness_id: "codex",
-          relative_path: ".codex/config.toml",
-          confirmed: true,
-          server_patches: { existing: { args: ["server.js", "--verbose"] } },
-        });
-        return applyReceipt({
-          harness_id: "codex",
-          relative_path: ".codex/config.toml",
-          servers_key: "mcp_servers",
-          updated_servers: ["existing"],
-          receipt_id: "receipt-edit",
-        });
-      }
-      return {};
-    });
-
-    await act(async () => {
-      root.render(<McpSettingsPane broker={broker} active />);
-    });
-    await settle();
-
-    await act(async () => {
-      (container.querySelector("[data-testid=mcp-edit-existing]") as HTMLButtonElement).click();
-    });
-    const transport = container.querySelector("[data-testid=mcp-transport-select]") as HTMLSelectElement;
-    expect(transport.disabled).toBe(true);
-    const envInput = container.querySelector("[data-testid=mcp-env-input]") as HTMLTextAreaElement;
-    expect(envInput.value).toBe("");
-    expect(envInput.placeholder).toContain("preserve hidden values");
-    expect(container.querySelector("[data-testid=mcp-redacted-config]")?.textContent).toContain("API_TOKEN");
-
-    await act(async () => {
-      setNativeValue(container.querySelector("[data-testid=mcp-args-input]") as HTMLTextAreaElement, "server.js\n--verbose");
-    });
-    await act(async () => {
-      (container.querySelector("[data-testid=mcp-preview-diff]") as HTMLButtonElement).click();
-    });
-    await settle();
-
-    expect(container.querySelector("[data-testid=mcp-review-card]")?.textContent).toContain("Update: existing");
-    expect(container.querySelector("[data-testid=mcp-diff-output]")?.textContent).toContain("[REDACTED]");
-    expect(container.textContent).not.toContain("sk-canary-secret-value");
-
-    await act(async () => {
-      (container.querySelector("[data-testid=mcp-consent-checkbox]") as HTMLInputElement).click();
-      (container.querySelector("[data-testid=mcp-apply-confirmed]") as HTMLButtonElement).click();
-    });
-    await settle();
-
-    expect(container.querySelector("[data-testid=mcp-apply-receipt]")?.textContent).toContain("Updated: 1");
-    expect(container.querySelector("[data-testid=mcp-apply-receipt]")?.textContent).toContain("receipt-edit");
+  it("adds OpenBrowser itself without a form", async () => {
+    const broker = await open(async (method) => (method === "mcp.diff" ? diffPreview() : undefined));
+    await click(container, "mcp-target-claude-code-claude-json");
+    await click(container, "mcp-add-openbrowser");
+    expect(broker.request).toHaveBeenCalledWith("mcp.apply", expect.objectContaining({ servers: { openbrowser: { command: "openbrowser-ai", args: ["--mcp"] } } }));
   });
 
-  it("removes a server only after reviewing the diff and granting consent", async () => {
-    let inspectCalls = 0;
-    const broker = makeMockBroker(async (method, params) => {
-      if (method === "mcp.inspect") {
-        inspectCalls += 1;
-        if (inspectCalls === 1) return { targets: targetsFixture() };
-        const targets = targetsFixture();
-        targets[0].server_count = 0;
-        targets[0].servers = [];
-        return { targets };
-      }
-      if (method === "mcp.diff") {
-        expect(params).toEqual({
-          harness_id: "codex",
-          relative_path: ".codex/config.toml",
-          remove: ["existing"],
-        });
-        return diffPreview({
-          harness_id: "codex",
-          relative_path: ".codex/config.toml",
-          servers_key: "mcp_servers",
-          removed_servers: ["existing"],
-          redacted_after: { servers_key: "mcp_servers", servers: {}, preserved_unknown_keys: ["customUserSetting"] },
-        });
-      }
-      if (method === "mcp.apply") {
-        expect(params).toMatchObject({
-          harness_id: "codex",
-          relative_path: ".codex/config.toml",
-          confirmed: true,
-          remove: ["existing"],
-        });
-        return applyReceipt({
-          harness_id: "codex",
-          relative_path: ".codex/config.toml",
-          servers_key: "mcp_servers",
-          removed_servers: ["existing"],
-          receipt_id: "receipt-remove",
-        });
-      }
-      return {};
-    });
-
+  it("sends only what changed, so hidden values stay", async () => {
+    const broker = await open(async (method) => (method === "mcp.diff" ? diffPreview({ updated_servers: ["existing"] }) : undefined));
+    await click(container, "mcp-edit-existing");
+    expect(q<HTMLInputElement>(container, "mcp-server-name").disabled).toBe(true);
+    expect(q<HTMLTextAreaElement>(container, "mcp-env-input").value).toBe("");
+    expect(q<HTMLTextAreaElement>(container, "mcp-env-input").placeholder).toBe("Saved values stay when this is empty");
     await act(async () => {
-      root.render(<McpSettingsPane broker={broker} active />);
+      setNativeValue(q<HTMLTextAreaElement>(container, "mcp-args-input"), "server.js\n--http");
     });
-    await settle();
-
-    await act(async () => {
-      (container.querySelector("[data-testid=mcp-remove-existing]") as HTMLButtonElement).click();
+    await click(container, "mcp-save");
+    expect(broker.request).toHaveBeenCalledWith("mcp.diff", {
+      harness_id: "codex", relative_path: ".codex/config.toml", server_patches: { existing: { args: ["server.js", "--http"] } },
     });
-    await settle();
-
-    expect(container.querySelector("[data-testid=mcp-review-card]")?.textContent).toContain("Remove: existing");
-    expect((container.querySelector("[data-testid=mcp-apply-confirmed]") as HTMLButtonElement).disabled).toBe(true);
-    await act(async () => {
-      (container.querySelector("[data-testid=mcp-consent-checkbox]") as HTMLInputElement).click();
-      (container.querySelector("[data-testid=mcp-apply-confirmed]") as HTMLButtonElement).click();
-    });
-    await settle();
-
-    expect(container.querySelector("[data-testid=mcp-apply-receipt]")?.textContent).toContain("Removed: 1");
-    expect(container.querySelector("[data-testid=mcp-server-existing]")).toBeNull();
   });
 
-  it("disables argument editing when discovery truncated a long argument list", async () => {
-    const broker = makeMockBroker(async (method) => {
-      if (method === "mcp.inspect") {
-        const targets = targetsFixture();
-        targets[0].servers[0].args = ["a", "b", "c", "d", "e", "f", "g", "h"];
-        targets[0].servers[0].redacted_config = {
-          command: "node",
-          args: ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"],
-        };
-        return { targets };
-      }
-      return {};
-    });
-
-    await act(async () => {
-      root.render(<McpSettingsPane broker={broker} active />);
-    });
-    await settle();
-    await act(async () => {
-      (container.querySelector("[data-testid=mcp-edit-existing]") as HTMLButtonElement).click();
-    });
-
-    const argsInput = container.querySelector("[data-testid=mcp-args-input]") as HTMLTextAreaElement;
-    expect(argsInput.disabled).toBe(true);
-    expect(container.textContent).toContain("argument editing is disabled");
+  it("asks before it removes a server", async () => {
+    const broker = await open(async (method) => (method === "mcp.diff" ? diffPreview({ removed_servers: ["existing"] }) : undefined));
+    await click(container, "mcp-remove-existing");
+    expect(broker.request).not.toHaveBeenCalledWith("mcp.diff", expect.anything());
+    expect(q(container, "mcp-remove-confirm-existing").textContent).toBe("Remove from Codex");
+    await click(container, "mcp-remove-confirm-existing");
+    expect(broker.request).toHaveBeenCalledWith("mcp.apply", expect.objectContaining({ remove: ["existing"], confirmed: true }));
   });
 
-  it("refuses an externally edited config, clears the stale review, and refreshes discovery", async () => {
-    const broker = makeMockBroker(async (method) => {
-      if (method === "mcp.inspect") return { targets: targetsFixture() };
-      if (method === "mcp.diff") {
-        return diffPreview({
-          harness_id: "codex",
-          relative_path: ".codex/config.toml",
-          servers_key: "mcp_servers",
-          removed_servers: ["existing"],
-        });
-      }
-      if (method === "mcp.apply") {
-        throw new Error("conflict: target MCP config changed on disk since diff was computed");
-      }
-      return {};
+  it("does not let a person cut a list of arguments that is longer than shown", async () => {
+    await open(async () => {
+      const targets = targetsFixture();
+      targets[0].servers[0].redacted_config = { command: "node", args: ["server.js", "--stdio", "third"] };
+      return { targets };
     });
-
-    await act(async () => {
-      root.render(<McpSettingsPane broker={broker} active />);
-    });
-    await settle();
-
-    await act(async () => {
-      (container.querySelector("[data-testid=mcp-remove-existing]") as HTMLButtonElement).click();
-    });
-    await settle();
-    await act(async () => {
-      (container.querySelector("[data-testid=mcp-consent-checkbox]") as HTMLInputElement).click();
-      (container.querySelector("[data-testid=mcp-apply-confirmed]") as HTMLButtonElement).click();
-    });
-    await settle();
-
-    expect(container.querySelector("[data-testid=mcp-action-error]")?.textContent).toContain("changed on disk after the preview");
-    expect(container.querySelector("[data-testid=mcp-review-card]")).toBeNull();
-    expect(container.querySelector("[data-testid=mcp-apply-receipt]")).toBeNull();
-    expect(broker.request.mock.calls.filter(([method]) => method === "mcp.inspect").length).toBeGreaterThanOrEqual(2);
+    await click(container, "mcp-edit-existing");
+    expect(q<HTMLTextAreaElement>(container, "mcp-args-input").disabled).toBe(true);
   });
 
-  it("recovers from an inspect failure through retry", async () => {
-    let inspectCalls = 0;
-    const broker = makeMockBroker(async (method) => {
-      if (method === "mcp.inspect") {
-        inspectCalls += 1;
-        if (inspectCalls === 1) throw new Error("broker unavailable");
-        return { targets: targetsFixture() };
-      }
-      return {};
+  it("says when the file changed in the meantime and loads it again", async () => {
+    const broker = await open(async (method) => {
+      if (method === "mcp.diff") return diffPreview();
+      if (method === "mcp.apply") throw new Error("conflict: base_sha256 does not match");
+      return undefined;
     });
+    await click(container, "mcp-remove-existing");
+    await click(container, "mcp-remove-confirm-existing");
+    expect(q(container, "mcp-action-error").textContent).toBe("The file changed in the meantime. Nothing was saved. Try again.");
+    expect(broker.request.mock.calls.filter(([method]) => method === "mcp.inspect")).toHaveLength(2);
+  });
 
-    await act(async () => {
-      root.render(<McpSettingsPane broker={broker} active />);
+  it("offers another try when the list does not load", async () => {
+    let calls = 0;
+    await open(async (method) => {
+      if (method === "mcp.inspect" && ++calls === 1) throw new Error("no answer");
+      return undefined;
     });
-    await settle();
-
-    expect(container.querySelector("[role=alert]")?.textContent).toContain("broker unavailable");
-    await act(async () => {
-      (container.querySelector("[data-testid=mcp-retry]") as HTMLButtonElement).click();
-    });
-    await settle();
-
-    expect(container.querySelector("[data-testid=mcp-target-codex-codex-config-toml]")).not.toBeNull();
-    expect(inspectCalls).toBe(2);
+    await click(container, "mcp-retry");
+    expect(q(container, "mcp-server-existing")).not.toBeNull();
   });
 });

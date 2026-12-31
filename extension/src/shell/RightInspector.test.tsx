@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BrokerError, type BrokerClient } from "../lib/protocol";
 import type { Thread } from "../lib/workspace-types";
 import { useWorkspaceStore } from "../state/store";
+import { inspectorTabOf, type InspectorTab } from "./inspector-tabs";
 import { RightInspector } from "./RightInspector";
 
 function setNativeValue(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
@@ -60,332 +61,59 @@ describe("RightInspector icon tab bar", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders icon-only tabs with a visible active label and keyboard navigation", async () => {
+  const show = (tab: InspectorTab, more: Partial<Parameters<typeof RightInspector>[0]> = {}) => act(async () => root.render(
+    <RightInspector
+      broker={makeBroker(async () => ({}))}
+      tab={tab}
+      onTabChange={() => {}}
+      onClose={() => {}}
+      project={null}
+      thread={null}
+      width={420}
+      onWidthChange={() => {}}
+      onOpenThread={() => {}}
+      {...more}
+    />,
+  ));
+  const tabs = () => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+
+  it("has six tabs with names, also for the keyboard", async () => {
     const onTabChange = vi.fn();
-    const broker = makeBroker(async () => ({ events: [] }));
-    act(() => {
-      root.render(
-        <RightInspector
-          broker={broker}
-          tab="Logs"
-          onTabChange={onTabChange}
-          onClose={() => {}}
-          project={null}
-          thread={null}
-          width={420}
-          onWidthChange={() => {}}
-          onOpenThread={() => {}}
-        />,
-      );
-    });
-    await settle();
-
-    const tablist = container.querySelector<HTMLDivElement>('[role="tablist"]');
-    const tabs = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
-    expect(tabs.map((item) => item.getAttribute("aria-label"))).toEqual([
-      "Browser",
-      "Terminal",
-      "Files",
-      "Diff",
-      "Pull Request",
-      "Workers",
-      "Approvals",
-      "Logs",
-      "Devices and Hosts",
-      "Side Chat",
-    ]);
-    for (const item of tabs) {
-      const label = item.getAttribute("aria-label") ?? "";
-      expect(item.querySelector("svg")).not.toBeNull();
-      expect(item.querySelector(".inspector-tab-label")?.textContent).toBe(label);
-      expect(item.getAttribute("title")).toBe(label);
-      expect(item.getAttribute("aria-controls")).toBe("inspector-panel");
-      expect(item.tabIndex).toBe(label === "Logs" ? 0 : -1);
-    }
-    const active = tabs.find((item) => item.getAttribute("aria-label") === "Logs");
-    expect(active?.getAttribute("aria-selected")).toBe("true");
-    expect(active?.className).toContain("active");
-    expect(container.querySelector("#inspector-panel")?.getAttribute("aria-labelledby")).toBe("inspector-tab-logs");
-
-    await act(async () => {
-      tabs.find((item) => item.getAttribute("aria-label") === "Diff")?.click();
-    });
-    expect(onTabChange).toHaveBeenCalledWith("Diff");
-
-    await act(async () => {
-      tablist?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
-    });
-    expect(onTabChange).toHaveBeenCalledWith("Devices and Hosts");
-    expect(document.activeElement).toBe(tabs.find((item) => item.getAttribute("aria-label") === "Devices and Hosts"));
-  });
-});
-
-describe("RightInspector logs panel states", () => {
-  let container: HTMLDivElement;
-  let root: Root;
-
-  beforeEach(() => {
-    (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    useWorkspaceStore.setState({ log: [] });
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
+    await show("Changes", { onTabChange });
+    expect(tabs().map((item) => item.getAttribute("aria-label"))).toEqual(["Browser", "Files", "Changes", "Terminal", "Workers", "Side chat"]);
+    expect(tabs().map((item) => item.tabIndex)).toEqual([-1, -1, 0, -1, -1, -1]);
+    expect(tabs()[2].getAttribute("aria-selected")).toBe("true");
+    expect(container.querySelector("#inspector-panel")?.getAttribute("aria-labelledby")).toBe("inspector-tab-changes");
+    await act(async () => tabs()[5].click());
+    expect(onTabChange).toHaveBeenLastCalledWith("Side chat");
+    await act(async () => container.querySelector('[role="tablist"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })));
+    expect(onTabChange).toHaveBeenLastCalledWith("Terminal");
+    expect(document.activeElement).toBe(tabs()[3]);
   });
 
-  afterEach(async () => {
-    await act(async () => {
-      root.unmount();
-    });
-    container.remove();
-    vi.restoreAllMocks();
+  it("marks the terminal when a command waits", async () => {
+    await show("Browser");
+    expect(container.querySelector(".inspector-tab-mark")).toBeNull();
+    await show("Browser", { waitingCommands: 1 });
+    expect(tabs()[3].querySelector(".inspector-tab-mark")).not.toBeNull();
+    expect(tabs()[3].getAttribute("aria-label")).toBe("Terminal, a command waits for you");
   });
 
-  function render(broker: BrokerClient) {
-    act(() => {
-      root.render(
-        <RightInspector
-          broker={broker}
-          tab="Logs"
-          onTabChange={() => {}}
-          onClose={() => {}}
-          project={null}
-          thread={null}
-          width={420}
-          onWidthChange={() => {}}
-          onOpenThread={() => {}}
-        />,
-      );
-    });
-  }
-
-  it("shows a dedicated empty state when connected with no activity", async () => {
-    const broker = makeBroker(async () => ({ events: [] }));
-    render(broker);
-    await settle();
-    const empty = document.querySelector("[data-testid=logs-empty]");
-    expect(empty?.textContent ?? "").toContain("No activity yet");
+  it("shows changes and the pull request in one tab", async () => {
+    const onChangesPart = vi.fn();
+    await show("Changes", { onChangesPart });
+    const part = (name: string) => container.querySelector<HTMLButtonElement>(`[data-testid=changes-part-${name}]`)!;
+    expect(part("changes").getAttribute("aria-pressed")).toBe("true");
+    await act(async () => part("pull-request").click());
+    expect(onChangesPart).toHaveBeenCalledWith("pull-request");
+    await show("Changes", { changesPart: "pull-request" });
+    expect(part("pull-request").getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("shows the disconnected empty state before the runtime is reachable", async () => {
-    const broker = makeBroker(async () => ({ events: [] }), "reconnecting");
-    render(broker);
-    await settle();
-    expect(document.querySelector("[data-testid=logs-empty]")?.textContent ?? "").toContain("Connect the runtime to load logs.");
-    expect(document.querySelector("[data-testid=logs-error]")).toBeNull();
-  });
-
-  it("shows an inline error on a failed refresh and keeps the loaded rows", async () => {
-    let fail = false;
-    const broker = makeBroker(async () => {
-      if (fail) throw new Error("Broker is not connected.");
-      return { events: [{ seq: 1, event: "thread.created" }] };
-    });
-    render(broker);
-    await settle();
-    const before = document.querySelectorAll("[data-testid=logs-list] p").length;
-    expect(before).toBeGreaterThan(0);
-
-    fail = true;
-    await act(async () => {
-      document.querySelector<HTMLButtonElement>("[data-testid=logs-refresh]")?.click();
-    });
-    await settle();
-    expect(document.querySelector("[data-testid=logs-error]")?.textContent ?? "").toContain("Broker is not connected.");
-    expect(document.querySelectorAll("[data-testid=logs-list] p").length).toBe(before);
-  });
-
-  it("clears the inline error when Retry succeeds", async () => {
-    let fail = true;
-    const broker = makeBroker(async () => {
-      if (fail) throw new Error("Broker is not connected.");
-      return { events: [{ seq: 1, event: "thread.created" }] };
-    });
-    render(broker);
-    await settle();
-    expect(document.querySelector("[data-testid=logs-error]")).not.toBeNull();
-
-    fail = false;
-    await act(async () => {
-      document.querySelector<HTMLButtonElement>("[data-testid=logs-retry]")?.click();
-    });
-    await settle();
-    expect(document.querySelector("[data-testid=logs-error]")).toBeNull();
-    expect(document.querySelectorAll("[data-testid=logs-list] p").length).toBe(1);
-  });
-});
-
-describe("RightInspector approvals panel states", () => {
-  let container: HTMLDivElement;
-  let root: Root;
-
-  beforeEach(() => {
-    (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-  });
-
-  afterEach(async () => {
-    await act(async () => {
-      root.unmount();
-    });
-    container.remove();
-    vi.restoreAllMocks();
-  });
-
-  function renderApprovals(broker: BrokerClient) {
-    act(() => {
-      root.render(
-        <RightInspector
-          broker={broker}
-          tab="Approvals"
-          onTabChange={() => {}}
-          onClose={() => {}}
-          project={null}
-          thread={null}
-          width={420}
-          onWidthChange={() => {}}
-          onOpenThread={() => {}}
-        />,
-      );
-    });
-  }
-
-  const pendingApproval = {
-    request_id: "req-pending",
-    argv: ["/bin/sleep", "30"],
-    cwd: "/tmp",
-    env_keys: [],
-    permission_mode: "supervised",
-    provenance: { kind: "user" },
-    timeout_seconds: 60,
-    command_hash: "hash-pending",
-    requires_approval: true,
-    status: "pending",
-  };
-  const declinedApproval = {
-    request_id: "req-declined",
-    argv: ["printf", "old"],
-    cwd: "/tmp",
-    env_keys: [],
-    permission_mode: "supervised",
-    provenance: { kind: "automation" },
-    timeout_seconds: 60,
-    command_hash: "hash-declined",
-    requires_approval: true,
-    status: "declined",
-  };
-
-  it("keeps only pending approvals in the queue and moves decided ones to history without actions", async () => {
-    const broker = makeBroker(async (method) => {
-      if (method === "approval.list") return { approvals: [pendingApproval, declinedApproval] };
-      return {};
-    });
-    renderApprovals(broker);
-    await settle();
-    const pendingRow = document.querySelector("[data-testid=approval-pending-req-pending]");
-    expect(pendingRow).not.toBeNull();
-    expect(pendingRow?.querySelectorAll("button").length).toBe(2);
-    expect(document.querySelector("[data-testid=approval-pending-req-declined]")).toBeNull();
-    const history = document.querySelector("[data-testid=approval-history]");
-    expect(history?.textContent ?? "").toContain("printf old");
-    expect(history?.textContent ?? "").toContain("Declined");
-    const historyRow = document.querySelector("[data-testid=approval-history-req-declined]");
-    expect(historyRow?.querySelectorAll("button").length).toBe(0);
-  });
-
-  it("reads the Rust broker status field for pending approvals", async () => {
-    const rustPending = { ...pendingApproval, status: "pending" };
-    const rustDeclined = { request_id: "req-rust-declined", argv: ["printf", "rust"], cwd: "/tmp", env_keys: [], permission_mode: "supervised", provenance: { kind: "automation" }, timeout_seconds: 60, command_hash: "hash-rust", requires_approval: true, status: "declined" };
-    const broker = makeBroker(async (method) => {
-      if (method === "approval.list") return { approvals: [rustPending, rustDeclined] };
-      return {};
-    });
-    renderApprovals(broker);
-    await settle();
-    expect(document.querySelector("[data-testid=approval-pending-req-pending]")).not.toBeNull();
-    expect(document.querySelector("[data-testid=approval-pending-req-rust-declined]")).toBeNull();
-    expect(document.querySelector("[data-testid=approval-history-req-rust-declined]")?.textContent ?? "").toContain("Declined");
-  });
-
-  it("approves, starts the terminal, and reloads into history", async () => {
-    const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
-    let listed = 0;
-    const broker = makeBroker(async (method, params) => {
-      calls.push({ method, params });
-      if (method === "approval.list") {
-        listed += 1;
-        return { approvals: listed === 1 ? [pendingApproval] : [{ ...pendingApproval, status: "approved" }] };
-      }
-      return {};
-    });
-    renderApprovals(broker);
-    await settle();
-    await act(async () => {
-      document.querySelector<HTMLButtonElement>("[data-testid=approval-approve-req-pending]")?.click();
-    });
-    await settle();
-    expect(calls.some((call) => call.method === "approval.decide" && call.params?.decision === "approved")).toBe(true);
-    const started = calls.find((call) => call.method === "terminal.start");
-    expect(started?.params?.request_id).toBe("req-pending");
-    expect(started?.params?.command_hash).toBe("hash-pending");
-    expect(document.querySelector("[data-testid=approval-pending-req-pending]")).toBeNull();
-    expect(document.querySelector("[data-testid=approval-history-req-pending]")?.textContent ?? "").toContain("Approved");
-  });
-
-  it("shows an inline error when a decision fails and keeps the approval in the queue", async () => {
-    const broker = makeBroker(async (method) => {
-      if (method === "approval.list") return { approvals: [pendingApproval] };
-      if (method === "approval.decide") throw new Error("approval already decided with status 'approved'");
-      return {};
-    });
-    renderApprovals(broker);
-    await settle();
-    await act(async () => {
-      document.querySelector<HTMLButtonElement>("[data-testid=approval-decline-req-pending]")?.click();
-    });
-    await settle();
-    const error = document.querySelector("[data-testid=approval-error]");
-    expect(error?.getAttribute("role")).toBe("alert");
-    expect(error?.textContent ?? "").toContain("already decided");
-    expect(document.querySelector("[data-testid=approval-pending-req-pending]")).not.toBeNull();
-  });
-
-  it("shows an inline error with Retry when loading approvals fails", async () => {
-    let fail = true;
-    const broker = makeBroker(async (method) => {
-      if (method === "approval.list") {
-        if (fail) throw new Error("Broker is not connected.");
-        return { approvals: [pendingApproval] };
-      }
-      return {};
-    });
-    renderApprovals(broker);
-    await settle();
-    expect(document.querySelector("[data-testid=approval-error]")?.textContent ?? "").toContain("Broker is not connected.");
-    fail = false;
-    await act(async () => {
-      document.querySelector<HTMLButtonElement>("[data-testid=approval-error-retry]")?.click();
-    });
-    await settle();
-    expect(document.querySelector("[data-testid=approval-error]")).toBeNull();
-    expect(document.querySelector("[data-testid=approval-pending-req-pending]")).not.toBeNull();
-  });
-
-  it("keeps Refresh enabled when approvals mounts while the broker is disconnected", async () => {
-    const broker = makeBroker(async (method) => {
-      if (method === "approval.list") throw new Error("Broker is not connected.");
-      return {};
-    }, "reconnecting");
-    renderApprovals(broker);
-    await settle();
-    const refresh = document.querySelector<HTMLButtonElement>("[data-testid=approvals-refresh]");
-    expect(refresh?.disabled).toBe(false);
-    await act(async () => {
-      refresh?.click();
-    });
-    await settle();
-    expect(document.querySelector("[data-testid=approval-error]")?.textContent ?? "").toContain("Broker is not connected.");
+  it("opens old links at the new place", () => {
+    expect(["browser", "side-chat", "diff", "pull-request", "subagents", "approvals", "logs", "x", null].map(inspectorTabOf)).toEqual(
+      ["Browser", "Side chat", "Changes", "Changes", "Workers", "Terminal", null, null, null],
+    );
   });
 });
 
@@ -431,7 +159,7 @@ describe("RightInspector side chat panel states", () => {
       root.render(
         <RightInspector
           broker={broker}
-          tab="Side Chat"
+          tab="Side chat"
           onTabChange={() => {}}
           onClose={() => {}}
           project={null}
@@ -695,54 +423,6 @@ describe("RightInspector side chat panel states", () => {
   });
 });
 
-describe("RightInspector browser panel states", () => {
-  let container: HTMLDivElement;
-  let root: Root;
-
-  beforeEach(() => {
-    (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    useWorkspaceStore.setState({ tabs: [], windows: [], scope: new Map(), preferences: { browser_profile: "Work Laptop" } });
-    vi.stubGlobal("chrome", {
-      tabs: { query: vi.fn().mockResolvedValue([]) },
-      windows: { getAll: vi.fn().mockResolvedValue([]) },
-      runtime: { sendMessage: vi.fn().mockResolvedValue({ ok: true, grants: [] }) },
-    });
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-  });
-
-  afterEach(async () => {
-    await act(async () => {
-      root.unmount();
-    });
-    container.remove();
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-  });
-
-  it("shows the stored Chrome profile label in the Browser inspector", async () => {
-    const broker = makeBroker(async () => ({}));
-    act(() => {
-      root.render(
-        <RightInspector
-          broker={broker}
-          tab="Browser"
-          onTabChange={() => {}}
-          onClose={() => {}}
-          project={null}
-          thread={null}
-          width={420}
-          onWidthChange={() => {}}
-          onOpenThread={() => {}}
-        />,
-      );
-    });
-    await settle();
-    expect(document.querySelector("[data-testid=browser-profile-label]")?.textContent ?? "").toContain("Chrome profile: Work Laptop");
-  });
-});
-
 describe("RightInspector subagents panel states", () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -801,7 +481,7 @@ describe("RightInspector subagents panel states", () => {
       root.render(
         <RightInspector
           broker={broker}
-          tab="Subagents"
+          tab="Workers"
           onTabChange={() => {}}
           onClose={() => {}}
           project={null}
@@ -988,116 +668,6 @@ describe("RightInspector subagents panel states", () => {
     await settle();
     dialog = document.querySelector("[data-testid=subagent-work-dialog]");
     expect(dialog?.textContent ?? "").toContain("The provider has no record of which subagents this call started.");
-  });
-});
-
-describe("RightInspector devices panel states", () => {
-  let container: HTMLDivElement;
-  let root: Root;
-  const session = {
-    client_id: "client-1",
-    owner: "owner@example.invalid",
-    created_at_ms: 1,
-    last_seen_at_ms: 2,
-    connected: true,
-  };
-
-  beforeEach(() => {
-    (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    useWorkspaceStore.setState({ runSnapshot: null, capabilities: null, selection: null, host: null });
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-  });
-
-  afterEach(async () => {
-    await act(async () => {
-      root.unmount();
-    });
-    container.remove();
-    vi.restoreAllMocks();
-  });
-
-  function render(broker: BrokerClient) {
-    act(() => {
-      root.render(
-        <RightInspector
-          broker={broker}
-          tab="Devices and Hosts"
-          onTabChange={() => {}}
-          onClose={() => {}}
-          project={null}
-          thread={null}
-          width={420}
-          onWidthChange={() => {}}
-          onOpenThread={() => {}}
-        />,
-      );
-    });
-  }
-
-  it("shows the disconnected empty state before the runtime is reachable", async () => {
-    const broker = makeBroker(async () => ({}), "reconnecting");
-    render(broker);
-    await settle();
-    expect(document.querySelector(".inspector .empty-state")?.textContent ?? "").toContain("Connect the runtime to load sessions");
-    expect(document.querySelector("[data-testid=sessions-error]")).toBeNull();
-  });
-
-  it("shows an inline error on a failed sessions load, keeps sessions, and clears on Retry", async () => {
-    let fail = false;
-    const broker = makeBroker(async (method) => {
-      if (method === "sessions.list") {
-        if (fail) throw new Error("Broker is not connected.");
-        return { sessions: [session] };
-      }
-      if (method === "remote.hosts.list") return { remote_opt_in: false, hosts: [], devices: [], routes: [] };
-      return {};
-    });
-    render(broker);
-    await settle();
-    expect(document.body.textContent).toContain("client-1");
-
-    fail = true;
-    await act(async () => {
-      document.querySelector<HTMLButtonElement>("[data-testid=sessions-refresh]")?.click();
-    });
-    await settle();
-    expect(document.querySelector("[data-testid=sessions-error]")?.textContent ?? "").toContain("Broker is not connected.");
-    expect(document.querySelector("[data-testid=sessions-retry]")).not.toBeNull();
-    expect(document.body.textContent).toContain("client-1");
-
-    fail = false;
-    await act(async () => {
-      document.querySelector<HTMLButtonElement>("[data-testid=sessions-retry]")?.click();
-    });
-    await settle();
-    expect(document.querySelector("[data-testid=sessions-error]")).toBeNull();
-    expect(document.body.textContent).toContain("client-1");
-  });
-
-  it("shows a dismissible inline action error when session revoke fails", async () => {
-    const broker = makeBroker(async (method) => {
-      if (method === "sessions.list") return { sessions: [session] };
-      if (method === "sessions.revoke") throw new Error("revoke denied");
-      if (method === "remote.hosts.list") return { remote_opt_in: false, hosts: [], devices: [], routes: [] };
-      return {};
-    });
-    render(broker);
-    await settle();
-    const revokeButton = [...document.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Revoke") as HTMLButtonElement;
-    expect(revokeButton).not.toBeUndefined();
-    await act(async () => {
-      revokeButton.click();
-    });
-    await settle();
-    expect(document.querySelector("[data-testid=sessions-error]")?.textContent ?? "").toContain("revoke denied");
-    expect(document.querySelector("[data-testid=sessions-error-dismiss]")).not.toBeNull();
-    expect(document.body.textContent).toContain("client-1");
-    await act(async () => {
-      document.querySelector<HTMLButtonElement>("[data-testid=sessions-error-dismiss]")?.click();
-    });
-    expect(document.querySelector("[data-testid=sessions-error]")).toBeNull();
   });
 });
 

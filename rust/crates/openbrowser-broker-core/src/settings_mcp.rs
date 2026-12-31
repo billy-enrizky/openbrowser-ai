@@ -12,8 +12,6 @@ pub struct BrokerPreferences {
     pub theme: String,
     #[serde(default = "default_density")]
     pub density: String,
-    #[serde(default)]
-    pub reduced_motion: bool,
     #[serde(default = "default_harness")]
     pub default_harness: String,
     #[serde(default)]
@@ -26,14 +24,10 @@ pub struct BrokerPreferences {
     pub fallback_model: Option<String>,
     #[serde(default = "default_permission")]
     pub default_permission_mode: String,
-    #[serde(default = "default_followup")]
-    pub followup_mode: String,
     #[serde(default = "default_subagent_surface")]
     pub subagent_surface: String,
     #[serde(default = "default_true")]
     pub agent_browser_access: bool,
-    #[serde(default = "default_profile")]
-    pub browser_profile: String,
     #[serde(default = "default_true")]
     pub auto_show_preview: bool,
     #[serde(default = "default_search_engine")]
@@ -43,8 +37,6 @@ pub struct BrokerPreferences {
     #[serde(default = "default_max_workers")]
     pub max_parallel_workers: u32,
     #[serde(default)]
-    pub snapshots_enabled: bool,
-    #[serde(default)]
     pub remote_opt_in: bool,
     #[serde(default = "default_remote_permission_ceiling")]
     pub remote_permission_ceiling: String,
@@ -52,10 +44,6 @@ pub struct BrokerPreferences {
     pub keybindings: BTreeMap<String, String>,
     #[serde(default)]
     pub diff_defaults: BTreeMap<String, Value>,
-    #[serde(default = "default_voice_status")]
-    pub voice_status: String,
-    #[serde(default = "default_people_status")]
-    pub people_sharing_status: String,
     #[serde(default = "default_mcp_allowlist")]
     pub mcp_target_allowlist: Vec<String>,
 }
@@ -72,17 +60,11 @@ fn default_harness() -> String {
 fn default_permission() -> String {
     "supervised".into()
 }
-fn default_followup() -> String {
-    "queue".into()
-}
 fn default_subagent_surface() -> String {
     "side-panel".into()
 }
 fn default_true() -> bool {
     true
-}
-fn default_profile() -> String {
-    "Default".into()
 }
 fn default_search_engine() -> String {
     "DuckDuckGo".into()
@@ -96,12 +78,6 @@ fn default_max_workers() -> u32 {
 fn default_remote_permission_ceiling() -> String {
     "supervised".into()
 }
-fn default_voice_status() -> String {
-    "not_applicable_no_microphone_permission".into()
-}
-fn default_people_status() -> String {
-    "not_applicable_single_user_local_broker".into()
-}
 fn default_mcp_allowlist() -> Vec<String> {
     mcp_target_allowlist()
 }
@@ -111,28 +87,22 @@ impl Default for BrokerPreferences {
         Self {
             theme: default_theme(),
             density: default_density(),
-            reduced_motion: false,
             default_harness: default_harness(),
             default_model: None,
             default_effort: None,
             default_profile: None,
             fallback_model: None,
             default_permission_mode: default_permission(),
-            followup_mode: default_followup(),
             subagent_surface: default_subagent_surface(),
             agent_browser_access: true,
-            browser_profile: default_profile(),
             auto_show_preview: true,
             search_engine: default_search_engine(),
             open_links_behavior: default_open_links_behavior(),
             max_parallel_workers: default_max_workers(),
-            snapshots_enabled: false,
             remote_opt_in: false,
             remote_permission_ceiling: default_remote_permission_ceiling(),
             keybindings: BTreeMap::new(),
             diff_defaults: BTreeMap::new(),
-            voice_status: default_voice_status(),
-            people_sharing_status: default_people_status(),
             mcp_target_allowlist: default_mcp_allowlist(),
         }
     }
@@ -163,9 +133,6 @@ impl BrokerPreferences {
             }
             self.density = v.into();
         }
-        if let Some(v) = obj.get("reduced_motion").and_then(Value::as_bool) {
-            self.reduced_motion = v;
-        }
         if let Some(v) = obj.get("default_harness").and_then(Value::as_str) {
             if v.trim().is_empty() || v.len() > 64 {
                 return Err("invalid default_harness".into());
@@ -193,12 +160,6 @@ impl BrokerPreferences {
             }
             self.default_permission_mode = v.into();
         }
-        if let Some(v) = obj.get("followup_mode").and_then(Value::as_str) {
-            if !matches!(v, "steer" | "queue") {
-                return Err("followup_mode must be steer or queue".into());
-            }
-            self.followup_mode = v.into();
-        }
         if let Some(v) = obj.get("subagent_surface").and_then(Value::as_str) {
             if !matches!(v, "side-panel" | "inline") {
                 return Err("subagent_surface must be side-panel or inline".into());
@@ -207,12 +168,6 @@ impl BrokerPreferences {
         }
         if let Some(v) = obj.get("agent_browser_access").and_then(Value::as_bool) {
             self.agent_browser_access = v;
-        }
-        if let Some(v) = obj.get("browser_profile").and_then(Value::as_str) {
-            if v.trim().is_empty() || v.len() > 128 {
-                return Err("invalid browser_profile".into());
-            }
-            self.browser_profile = v.trim().into();
         }
         if let Some(v) = obj.get("auto_show_preview").and_then(Value::as_bool) {
             self.auto_show_preview = v;
@@ -234,9 +189,6 @@ impl BrokerPreferences {
                 return Err("max_parallel_workers must be between 1 and 16".into());
             }
             self.max_parallel_workers = v as u32;
-        }
-        if let Some(v) = obj.get("snapshots_enabled").and_then(Value::as_bool) {
-            self.snapshots_enabled = v;
         }
         if let Some(v) = obj.get("remote_opt_in").and_then(Value::as_bool) {
             self.remote_opt_in = v;

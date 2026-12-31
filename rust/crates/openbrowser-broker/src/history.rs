@@ -300,6 +300,30 @@ pub struct Opened {
     pub has_earlier: bool,
 }
 
+/// Agents that can go on with one of their own sessions, and that save its folder.
+const CONTINUES: [&str; 3] = ["codex", "claude-code", OPENCODE];
+
+/// An id that was replaced by its digest means nothing to the agent.
+pub fn can_continue(agent_id: &str, session_id: &str) -> bool {
+    CONTINUES.contains(&agent_id) && !session_id.is_empty() && !session_id.starts_with("sha256-")
+}
+
+/// The folder where the session with this key took place.
+pub fn folder(
+    home: &Path,
+    agent: &Agent,
+    key: &str,
+    redactor: &Redactor,
+) -> Result<String, String> {
+    let places = list(home, agent, Limits::default(), redactor)?.places;
+    places
+        .iter()
+        .find(|place| place.key == key)
+        .and_then(|place| describe(agent, place, redactor))
+        .map(|found| found.cwd)
+        .ok_or_else(|| "this session is no longer on the computer".into())
+}
+
 /// Reads the newest messages of the session with this key.
 pub fn open(
     home: &Path,

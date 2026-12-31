@@ -174,7 +174,7 @@ async function connectedShell(next: SetupNext, options: { later?: boolean; proje
   broker.handlers.set("setup.status", () => setupStatus(next, options.project === true));
   broker.handlers.set("thread.list", () => ({ threads: [] }));
   broker.handlers.set("project.list", () => ({ projects: [] }));
-  broker.handlers.set("capabilities.get", () => ({ protocol: 1, host: null, harnesses: [], providers: {} }));
+  broker.handlers.set("capabilities.get", () => ({ protocol: 1, host: null, harnesses: [] }));
   broker.handlers.set("settings.get", () => ({ preferences: {} }));
   broker.handlers.set("orchestrator.list", () => ({ orchestrators: [] }));
   broker.handlers.set("approval.list", () => ({ approvals: [] }));
@@ -224,8 +224,8 @@ describe("WorkspaceShell setup flow", () => {
     expect(setupPage()?.getAttribute("data-step")).toBe("agents");
     await finishSetupLater();
     expect(setupPage()).toBeNull();
-    await openWorkspaceView("search");
-    expect(container.querySelector(".view-header h1")?.textContent).toBe("Search");
+    await openWorkspaceView("history");
+    expect(container.querySelector(".view-header h1")?.textContent).toBe("History");
 
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "O", ctrlKey: true, shiftKey: true, bubbles: true }));
@@ -319,7 +319,7 @@ describe("WorkspaceShell setup flow", () => {
       rate_limits: {},
     };
     let harnesses: HarnessCapability[] = [notesOnly];
-    broker.handlers.set("capabilities.get", () => ({ protocol: 1, host: null, harnesses, providers: {} }) as unknown as Capabilities);
+    broker.handlers.set("capabilities.get", () => ({ protocol: 1, host: null, harnesses }) as unknown as Capabilities);
 
     await mountShell(broker);
     expect(setupPage()?.getAttribute("data-step")).toBe("example");
@@ -363,7 +363,7 @@ describe("WorkspaceShell setup flow", () => {
     const broker = makeBroker("reconnecting");
     installBaseHandlers(broker);
     await mountShell(broker);
-    const reconnect = buttonWithText("Reconnect");
+    const reconnect = buttonWithText("Connect again");
     expect(reconnect).toBeDefined();
     expect(reconnect?.disabled).toBe(true);
     expect(reconnect?.querySelector(".spinner")).not.toBeNull();
@@ -436,7 +436,7 @@ function installBaseHandlers(broker: ReturnType<typeof makeBroker>) {
   broker.handlers.set("run.list", () => ({ runs: [] }));
   broker.handlers.set("audit.list", () => ({ events: [] }));
   broker.handlers.set("thread.queue.list", () => ({ queue: null }));
-  broker.handlers.set("capabilities.get", () => ({ protocol: 1, host: null, harnesses: [RUNNABLE_CODEX], providers: {} }));
+  broker.handlers.set("capabilities.get", () => ({ protocol: 1, host: null, harnesses: [RUNNABLE_CODEX] }));
   broker.handlers.set("settings.get", () => ({ preferences: {} }));
   broker.handlers.set("orchestrator.list", () => ({ orchestrators: [] }));
   broker.handlers.set("approval.list", () => ({ approvals: [] }));
@@ -749,7 +749,7 @@ describe("the example, the tour and settings", () => {
   it("keeps a theme picked with the button in the top bar when the settings load again", async () => {
     const { broker } = await connectedShell("agents", { later: true });
     broker.handlers.set("settings.get", () => ({ preferences: { theme: "dark" } }));
-    const toggle = () => container.querySelector<HTMLButtonElement>("[aria-label='Toggle theme']")!;
+    const toggle = () => container.querySelector<HTMLButtonElement>("[data-testid=topbar-theme]")!;
     await act(async () => broker.setStatus("connected"));
     await settle();
     const before = document.documentElement.dataset.theme;

@@ -4,7 +4,6 @@
 mod support;
 
 use async_tungstenite::tokio::connect_async;
-use base64::Engine as _;
 use openbrowser_broker_core::mention_context::{
     MENTION_BLOCK_BEGIN_PREFIX, MENTION_BLOCK_END_PREFIX, MENTION_CONTEXT_MARKER,
 };
@@ -415,142 +414,7 @@ async fn rust_broker_end_to_end_security_and_parity_rpcs() {
     assert_eq!(wlisted["type"], "worker.list.ok", "{wlisted}");
     assert_eq!(wlisted["payload"]["workers"].as_array().unwrap().len(), 0);
 
-    // 9. EX34/EX35/EX36 Artifacts, Plugins, Boards
-    let art = rpc(
-        &mut ws,
-        "artifacts.ingest",
-        json!({
-            "name": "report.txt",
-            "mime_type": "text/plain",
-            "source_kind": "run",
-            "source_id": "e2e-run",
-            "content": "clean artifact"
-        }),
-    )
-    .await;
-    assert_eq!(art["type"], "artifacts.ingest.ok");
-    let artifact_id = art["payload"]["artifact"]["artifact_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let chunk = rpc(
-        &mut ws,
-        "artifacts.read",
-        json!({"artifact_id": artifact_id, "offset": 0, "max_bytes": 65536}),
-    )
-    .await;
-    assert_eq!(chunk["type"], "artifacts.read.ok");
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(chunk["payload"]["data_base64"].as_str().unwrap())
-        .unwrap();
-    assert_eq!(String::from_utf8(decoded).unwrap(), "clean artifact");
-    assert_eq!(chunk["payload"]["eof"], true);
-    let updated = rpc(
-        &mut ws,
-        "artifacts.provenance.update",
-        json!({
-            "artifact_id": artifact_id,
-            "name": "renamed-report.txt",
-            "mime_type": "text/plain",
-            "source_kind": "manual",
-            "source_id": "e2e-annotated"
-        }),
-    )
-    .await;
-    assert_eq!(updated["type"], "artifacts.provenance.update.ok");
-    assert_eq!(updated["payload"]["artifact"]["name"], "renamed-report.txt");
-    assert_eq!(updated["payload"]["artifact"]["source_id"], "e2e-annotated");
-    assert_eq!(
-        rpc(
-            &mut ws,
-            "artifacts.ingest",
-            json!({"name": "secret.txt", "content": "token sk-live-secret-value-1234567890"})
-        )
-        .await["type"],
-        "artifacts.ingest.error"
-    );
-    let manifest_fields = json!({
-        "plugin_id": "p1",
-        "name": "DiffFmt",
-        "version": "1.0.0",
-        "capabilities": ["format_diff"],
-        "remote_code_url": null
-    });
-    let digest = rpc(&mut ws, "plugins.manifest_digest", manifest_fields.clone()).await;
-    assert_eq!(digest["type"], "plugins.manifest_digest.ok");
-    let pinned = digest["payload"]["manifest_sha256"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert_eq!(pinned.len(), 64);
-    assert_eq!(
-        rpc(
-            &mut ws,
-            "plugins.install",
-            json!({
-                "plugin_id": "p1",
-                "name": "DiffFmt",
-                "version": "1.0.0",
-                "pinned_sha256": "deadbeef",
-                "capabilities": ["format_diff"],
-                "remote_code_url": null
-            }),
-        )
-        .await["type"],
-        "plugins.install.error"
-    );
-    let plug = rpc(
-        &mut ws,
-        "plugins.install",
-        json!({
-            "plugin_id": "p1",
-            "name": "DiffFmt",
-            "version": "1.0.0",
-            "pinned_sha256": pinned,
-            "capabilities": ["format_diff"],
-            "remote_code_url": null,
-            "state": "verifying",
-            "worker_capabilities_active": false
-        }),
-    )
-    .await;
-    assert_eq!(plug["type"], "plugins.install.ok");
-    assert_eq!(plug["payload"]["receipt"]["issuer"], "openbrowser-broker");
-    assert_eq!(plug["payload"]["receipt"]["action"], "installed");
-    assert_eq!(
-        rpc(
-            &mut ws,
-            "plugins.enable",
-            json!({"plugin_id": "p1", "verified_sha256": "wrong"})
-        )
-        .await["type"],
-        "plugins.enable.error"
-    );
-    assert_eq!(
-        rpc(
-            &mut ws,
-            "plugins.enable",
-            json!({"plugin_id": "p1", "verified_sha256": pinned})
-        )
-        .await["type"],
-        "plugins.enable.ok"
-    );
-    let disabled = rpc(&mut ws, "plugins.disable", json!({"plugin_id": "p1"})).await;
-    assert_eq!(disabled["type"], "plugins.disable.ok");
-    assert_eq!(disabled["payload"]["plugin"]["state"], "disabled");
-    let receipts = rpc(&mut ws, "plugins.receipts", json!({"plugin_id": "p1"})).await;
-    assert_eq!(receipts["type"], "plugins.receipts.ok");
-    let actions: Vec<String> = receipts["payload"]["receipts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|item| item["action"].as_str().map(str::to_string))
-        .collect();
-    assert!(actions.contains(&"installed".to_string()));
-    assert!(actions.contains(&"enabled".to_string()));
-    assert!(actions.contains(&"disabled".to_string()));
-
-    // 10. EX13 Remote host pairing requires consent and a pairing code. The full
+    // 9. EX13 Remote host pairing requires consent and a pairing code. The full
     // paired broker-to-broker lifecycle runs in remote_host_two_broker_lifecycle.
     let pin = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     let rh = rpc(
@@ -737,7 +601,7 @@ async fn rust_broker_end_to_end_security_and_parity_rpcs() {
     }
     assert_eq!(opened_wt_target, expected_editor_worktree);
 
-    // 11. EX23 Local harness import: redacts secret, skips auth.json & symlink escape, rolls back
+    // 10. EX23 Local harness import: redacts secret, skips auth.json & symlink escape, rolls back
     let imp = rpc(&mut ws, "imports.run", json!({"harnesses": ["codex"]})).await;
     assert_eq!(imp["type"], "imports.run.ok");
     assert_eq!(imp["payload"]["newly_imported"], 1);
@@ -750,7 +614,7 @@ async fn rust_broker_end_to_end_security_and_parity_rpcs() {
     let purged = rpc(&mut ws, "imports.purge", json!({"harnesses": ["codex"]})).await;
     assert_eq!(purged["payload"]["deleted"], 1);
 
-    // 12. EX19 Resume token reconnect & rotation
+    // 11. EX19 Resume token reconnect & rotation
     drop(ws);
     let mut req2 = url.as_str().into_client_request().unwrap();
     req2.headers_mut()
@@ -3655,31 +3519,22 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":12,"output_tokens":8}
 }
 
 #[tokio::test]
-async fn rust_broker_notes_snapshots_and_editor_contracts() {
+async fn rust_broker_editor_contracts() {
     let fake_home = TempDir::new().unwrap();
     let repo_a = TempDir::new().unwrap();
-    let repo_b = TempDir::new().unwrap();
-    for repo in [&repo_a, &repo_b] {
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.email", "runtime@openbrowser.test"],
+        &["config", "user.name", "OpenBrowser Runtime"],
+    ] {
         assert!(Command::new("git")
-            .args(["init", "-q", "-b", "main"])
-            .current_dir(repo.path())
-            .status()
-            .unwrap()
-            .success());
-        assert!(Command::new("git")
-            .args(["config", "user.email", "runtime@openbrowser.test"])
-            .current_dir(repo.path())
-            .status()
-            .unwrap()
-            .success());
-        assert!(Command::new("git")
-            .args(["config", "user.name", "OpenBrowser Runtime"])
-            .current_dir(repo.path())
+            .args(args)
+            .current_dir(repo_a.path())
             .status()
             .unwrap()
             .success());
     }
-    fs::write(repo_a.path().join("README.md"), "snapshot v1\n").unwrap();
+    fs::write(repo_a.path().join("README.md"), "first version\n").unwrap();
     assert!(Command::new("git")
         .args(["add", "README.md"])
         .current_dir(repo_a.path())
@@ -3720,188 +3575,6 @@ async fn rust_broker_notes_snapshots_and_editor_contracts() {
         .as_str()
         .unwrap()
         .to_string();
-    let added_b = rpc(
-        &mut ws,
-        "project.add_source.commit",
-        json!({
-            "source_kind": "local_folder",
-            "target": repo_b.path().to_string_lossy(),
-            "name": "workspace-b",
-            "confirmed": true
-        }),
-    )
-    .await;
-    assert_eq!(added_b["type"], "project.add_source.commit.ok", "{added_b}");
-    let project_b = added_b["payload"]["project"]["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-
-    // Notes: project scoping, explicit delete confirmation, and workspace binding.
-    let saved_note = rpc(
-        &mut ws,
-        "notes.save",
-        json!({"project_id": project_a, "title": "Runtime note", "body": "workspace a body"}),
-    )
-    .await;
-    assert_eq!(saved_note["type"], "notes.save.ok", "{saved_note}");
-    let note_id = saved_note["payload"]["note"]["note_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert_eq!(saved_note["payload"]["note"]["project_id"], project_a);
-    let filtered_a = rpc(&mut ws, "notes.list", json!({"project_id": project_a})).await;
-    assert_eq!(filtered_a["payload"]["notes"].as_array().unwrap().len(), 1);
-    let filtered_b = rpc(&mut ws, "notes.list", json!({"project_id": project_b})).await;
-    assert!(filtered_b["payload"]["notes"]
-        .as_array()
-        .unwrap()
-        .is_empty());
-    let cross_update = rpc(
-        &mut ws,
-        "notes.save",
-        json!({"note_id": note_id, "project_id": project_b, "title": "Moved", "body": "bad"}),
-    )
-    .await;
-    assert_eq!(cross_update["type"], "notes.save.error", "{cross_update}");
-    assert!(cross_update["error"]
-        .as_str()
-        .unwrap()
-        .contains("workspace_mismatch"));
-    let delete_unapproved = rpc(
-        &mut ws,
-        "notes.delete",
-        json!({"note_id": note_id, "project_id": project_a}),
-    )
-    .await;
-    assert_eq!(delete_unapproved["type"], "notes.delete.error");
-    assert!(delete_unapproved["error"]
-        .as_str()
-        .unwrap()
-        .contains("save_without_approval"));
-    let delete_cross = rpc(
-        &mut ws,
-        "notes.delete",
-        json!({"note_id": note_id, "project_id": project_b, "approved": true}),
-    )
-    .await;
-    assert_eq!(delete_cross["type"], "notes.delete.error");
-    assert!(delete_cross["error"]
-        .as_str()
-        .unwrap()
-        .contains("workspace_mismatch"));
-    let deleted_note = rpc(
-        &mut ws,
-        "notes.delete",
-        json!({"note_id": note_id, "project_id": project_a, "approved": true}),
-    )
-    .await;
-    assert_eq!(deleted_note["type"], "notes.delete.ok", "{deleted_note}");
-    assert_eq!(deleted_note["payload"]["deleted"], true);
-
-    // Snapshots: opt-in, explicit restore/delete, workspace binding.
-    let disabled_create = rpc(
-        &mut ws,
-        "snapshots.create",
-        json!({"project_id": project_a, "label": "Blocked"}),
-    )
-    .await;
-    assert_eq!(disabled_create["type"], "snapshots.create.error");
-    assert!(disabled_create["error"]
-        .as_str()
-        .unwrap()
-        .contains("snapshots_disabled"));
-    let enabled = rpc(
-        &mut ws,
-        "settings.patch",
-        json!({"snapshots_enabled": true}),
-    )
-    .await;
-    assert_eq!(enabled["type"], "settings.patch.ok", "{enabled}");
-    assert_eq!(enabled["payload"]["preferences"]["snapshots_enabled"], true);
-    let created = rpc(
-        &mut ws,
-        "snapshots.create",
-        json!({"project_id": project_a, "label": "Before edit"}),
-    )
-    .await;
-    assert_eq!(created["type"], "snapshots.create.ok", "{created}");
-    let snapshot_id = created["payload"]["snapshot"]["snapshot_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert_eq!(created["payload"]["snapshot"]["file_count"], 1);
-    assert_eq!(created["payload"]["retention_limit"], 20);
-    assert!(created["payload"]["pruned_snapshot_ids"]
-        .as_array()
-        .unwrap()
-        .is_empty());
-    let listed = rpc(&mut ws, "snapshots.list", json!({"project_id": project_a})).await;
-    assert_eq!(listed["payload"]["snapshots"].as_array().unwrap().len(), 1);
-    assert_eq!(listed["payload"]["retention_limit"], 20);
-
-    fs::write(repo_a.path().join("README.md"), "mutated after snapshot\n").unwrap();
-    let restore_unapproved = rpc(
-        &mut ws,
-        "snapshots.restore",
-        json!({"snapshot_id": snapshot_id, "project_id": project_a}),
-    )
-    .await;
-    assert_eq!(restore_unapproved["type"], "snapshots.restore.error");
-    let restore_cross = rpc(
-        &mut ws,
-        "snapshots.restore",
-        json!({"snapshot_id": snapshot_id, "project_id": project_b, "approved": true}),
-    )
-    .await;
-    assert_eq!(restore_cross["type"], "snapshots.restore.error");
-    assert!(restore_cross["error"]
-        .as_str()
-        .unwrap()
-        .contains("workspace_mismatch"));
-    let restored = rpc(
-        &mut ws,
-        "snapshots.restore",
-        json!({"snapshot_id": snapshot_id, "project_id": project_a, "approved": true}),
-    )
-    .await;
-    assert_eq!(restored["type"], "snapshots.restore.ok", "{restored}");
-    assert_eq!(restored["payload"]["restored_files"], 1);
-    assert_eq!(
-        fs::read_to_string(repo_a.path().join("README.md")).unwrap(),
-        "snapshot v1\n"
-    );
-    let delete_unapproved = rpc(
-        &mut ws,
-        "snapshots.delete",
-        json!({"snapshot_id": snapshot_id, "project_id": project_a}),
-    )
-    .await;
-    assert_eq!(delete_unapproved["type"], "snapshots.delete.error");
-    let delete_cross = rpc(
-        &mut ws,
-        "snapshots.delete",
-        json!({"snapshot_id": snapshot_id, "project_id": project_b, "approved": true}),
-    )
-    .await;
-    assert_eq!(delete_cross["type"], "snapshots.delete.error");
-    let deleted_snapshot = rpc(
-        &mut ws,
-        "snapshots.delete",
-        json!({"snapshot_id": snapshot_id, "project_id": project_a, "approved": true}),
-    )
-    .await;
-    assert_eq!(
-        deleted_snapshot["type"], "snapshots.delete.ok",
-        "{deleted_snapshot}"
-    );
-    assert_eq!(deleted_snapshot["payload"]["deleted"], true);
-    let after_delete = rpc(&mut ws, "snapshots.list", json!({"project_id": project_a})).await;
-    assert!(after_delete["payload"]["snapshots"]
-        .as_array()
-        .unwrap()
-        .is_empty());
-
     // Editor save: approval, base hash conflict, containment, secret refusal.
     let read = rpc(
         &mut ws,
@@ -4076,11 +3749,6 @@ async fn rust_broker_notes_snapshots_and_editor_contracts() {
         .filter_map(|event| event["event"].as_str())
         .collect();
     for expected in [
-        "notes.saved",
-        "notes.deleted",
-        "snapshot.created",
-        "snapshot.restored",
-        "snapshot.deleted",
         "editor.file_saved",
         "editor.file_created",
         "editor.file_deleted",
@@ -4093,7 +3761,7 @@ async fn rust_broker_notes_snapshots_and_editor_contracts() {
 }
 
 #[tokio::test]
-async fn rust_broker_board_grouping_and_session_vault_retention() {
+async fn rust_broker_saved_session_removal() {
     let fake_home = TempDir::new().unwrap();
 
     // Fake Codex harness that announces a known session id and waits on a gate.
@@ -4170,149 +3838,13 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
     let pair = rpc(&mut ws, "pair", json!({"secret": broker.secret})).await;
     assert_eq!(pair["type"], "pair.ok");
 
-    // --- EX36 Boards: metadata, grouping, stale version conflict, duplicates, moved metadata. ---
-    let board = rpc(&mut ws, "boards.get", json!({"workspace_id": "default"})).await;
-    assert_eq!(board["type"], "boards.get.ok", "{board}");
-    let board0 = &board["payload"]["board"];
-    assert_eq!(board0["group_by"], "none");
-    let version = board0["version"].as_u64().unwrap();
-
-    let direct = json!({
-        "workspace_id": "default",
-        "columns": {"backlog": ["Worktree card"], "in_progress": [], "review": [], "done": []},
-        "cards": {
-            "Worktree card": {
-                "card_id": "Worktree card",
-                "title": "Worktree card",
-                "kind": "worktree",
-                "project_id": "project-1",
-                "branch": "feat/x",
-                "worktree": "wt-1",
-                "thread_id": "thread-1"
-            }
-        },
-        "group_by": "project",
-        "version": version + 1
-    });
-    let saved = rpc(
-        &mut ws,
-        "boards.layout.set",
-        json!({"workspace_id": "default", "board": direct}),
-    )
-    .await;
-    assert_eq!(saved["type"], "boards.layout.set.ok", "{saved}");
-    assert_eq!(saved["payload"]["board"]["group_by"], "project");
-    assert_eq!(
-        saved["payload"]["board"]["cards"]["Worktree card"]["project_id"],
-        "project-1"
-    );
-    assert_eq!(
-        saved["payload"]["board"]["cards"]["Worktree card"]["kind"],
-        "worktree"
-    );
-    let saved_version = saved["payload"]["board"]["version"].as_u64().unwrap();
-
-    // Replaying the same version is a stale-version conflict.
-    let stale = rpc(
-        &mut ws,
-        "boards.layout.set",
-        json!({"workspace_id": "default", "board": direct}),
-    )
-    .await;
-    assert_eq!(stale["type"], "boards.layout.set.error", "{stale}");
-    assert!(
-        stale["error"]
-            .as_str()
-            .unwrap()
-            .contains("board_version_conflict"),
-        "{stale}"
-    );
-
-    // Duplicate cards are refused even at the correct next version.
-    let mut duplicate = direct.clone();
-    duplicate["columns"]["backlog"] = json!(["Worktree card", "Worktree card"]);
-    duplicate["version"] = json!(saved_version + 1);
-    let dup = rpc(
-        &mut ws,
-        "boards.layout.set",
-        json!({"workspace_id": "default", "board": duplicate}),
-    )
-    .await;
-    assert_eq!(dup["type"], "boards.layout.set.error", "{dup}");
-    assert!(
-        dup["error"]
-            .as_str()
-            .unwrap()
-            .contains("duplicate_card_on_board"),
-        "{dup}"
-    );
-
-    // Cross-workspace card move is refused when the move targets another workspace.
-    let cross = rpc(
-        &mut ws,
-        "boards.layout.set",
-        json!({
-            "workspace_id": "default",
-            "move": {
-                "workspace_id": "other-workspace",
-                "card_id": "Worktree card",
-                "from_column": "backlog",
-                "to_column": "done",
-                "to_index": 0,
-                "input_source": "keyboard"
-            }
-        }),
-    )
-    .await;
-    assert_eq!(cross["type"], "boards.layout.set.error", "{cross}");
-    assert!(
-        cross["error"]
-            .as_str()
-            .unwrap()
-            .contains("cross_board_move_leaks"),
-        "{cross}"
-    );
-
-    // A keyboard move preserves the persisted metadata.
-    let moved = rpc(
-        &mut ws,
-        "boards.layout.set",
-        json!({
-            "workspace_id": "default",
-            "move": {
-                "workspace_id": "default",
-                "card_id": "Worktree card",
-                "from_column": "backlog",
-                "to_column": "done",
-                "to_index": 0,
-                "input_source": "keyboard"
-            }
-        }),
-    )
-    .await;
-    assert_eq!(moved["type"], "boards.layout.set.ok", "{moved}");
-    assert_eq!(
-        moved["payload"]["board"]["columns"]["done"],
-        json!(["Worktree card"])
-    );
-    assert_eq!(
-        moved["payload"]["board"]["cards"]["Worktree card"]["branch"],
-        "feat/x"
-    );
-    assert_eq!(
-        moved["payload"]["board"]["cards"]["Worktree card"]["worktree"],
-        "wt-1"
-    );
-    assert_eq!(moved["payload"]["board"]["group_by"], "project");
-
-    // --- EX40 Session Vault ---
     let imp = rpc(&mut ws, "imports.run", json!({"harnesses": ["codex"]})).await;
     assert_eq!(imp["type"], "imports.run.ok", "{imp}");
     assert_eq!(imp["payload"]["newly_imported"], 3);
 
-    let list = rpc(&mut ws, "agent_sessions.list", json!({"limit": 10})).await;
-    assert_eq!(list["type"], "agent_sessions.list.ok", "{list}");
-    let sessions = list["payload"]["imported_sessions"].as_array().unwrap();
+    let list = rpc(&mut ws, "imports.sessions", json!({"limit": 10})).await;
+    assert_eq!(list["type"], "imports.sessions.ok", "{list}");
+    let sessions = list["payload"]["sessions"].as_array().unwrap();
     assert_eq!(sessions.len(), 3);
     let listed = sessions
         .iter()
@@ -4379,21 +3911,17 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
         "{unapproved}"
     );
 
-    // Threads are archived instead of deleted.
-    let thread_delete = rpc(
-        &mut ws,
-        "agent_sessions.delete",
-        json!({"kind": "thread", "thread_id": "any-thread", "approved": true}),
-    )
-    .await;
-    assert_eq!(
-        thread_delete["type"], "agent_sessions.delete.error",
-        "{thread_delete}"
-    );
-    assert_eq!(
-        thread_delete["code"], "thread_delete_refused",
-        "{thread_delete}"
-    );
+    // Only a session can be removed.
+    for kind in ["thread", "run"] {
+        let refused = rpc(
+            &mut ws,
+            "agent_sessions.delete",
+            json!({"kind": kind, "source": "codex", "session_id": "vault-session", "approved": true}),
+        )
+        .await;
+        assert_eq!(refused["type"], "agent_sessions.delete.error", "{refused}");
+        assert_eq!(refused["code"], "invalid_request", "{refused}");
+    }
 
     // Start a gated run whose harness session id matches the imported vault-session.
     let caps = rpc(&mut ws, "capabilities.get", json!({})).await;
@@ -4455,7 +3983,7 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
         "active run must carry the harness session id before vault refusal"
     );
 
-    // Active-run refusal for the linked session, the run record, and a settled run record later.
+    // A session cannot be removed while a run uses it.
     let active_session = rpc(
         &mut ws,
         "agent_sessions.delete",
@@ -4469,77 +3997,6 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
     assert_eq!(
         active_session["code"], "session_has_active_run",
         "{active_session}"
-    );
-
-    let active_run = rpc(
-        &mut ws,
-        "agent_sessions.delete",
-        json!({"kind": "run", "run_id": run_id, "approved": true}),
-    )
-    .await;
-    assert_eq!(
-        active_run["type"], "agent_sessions.delete.error",
-        "{active_run}"
-    );
-    assert_eq!(active_run["code"], "run_active", "{active_run}");
-
-    // Retention pruning skips a session linked to an active run and reports it.
-    let active_retention = rpc(
-        &mut ws,
-        "agent_sessions.retention.set",
-        json!({"max_age_days": 0, "max_count": 1}),
-    )
-    .await;
-    assert_eq!(
-        active_retention["type"], "agent_sessions.retention.set.ok",
-        "{active_retention}"
-    );
-    let active_prune = rpc(&mut ws, "agent_sessions.prune", json!({"approved": true})).await;
-    assert_eq!(
-        active_prune["type"], "agent_sessions.prune.ok",
-        "{active_prune}"
-    );
-    assert_eq!(
-        active_prune["payload"]["removed_count"], 1,
-        "{active_prune}"
-    );
-    assert_eq!(
-        active_prune["payload"]["skipped_active_count"], 1,
-        "{active_prune}"
-    );
-    assert_eq!(active_prune["payload"]["remaining"], 2, "{active_prune}");
-    let skipped_active = active_prune["payload"]["skipped_active"]
-        .as_array()
-        .unwrap();
-    assert_eq!(skipped_active.len(), 1);
-    assert_eq!(skipped_active[0]["session_id"], "vault-session");
-    assert!(!active_prune.to_string().contains("source_path"));
-    assert!(!active_prune.to_string().contains("/Users/private"));
-    let after_active_prune = rpc(&mut ws, "agent_sessions.list", json!({"limit": 10})).await;
-    let ids_after_active_prune: Vec<&str> = after_active_prune["payload"]["imported_sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|session| session["session_id"].as_str().unwrap())
-        .collect();
-    assert_eq!(ids_after_active_prune, vec!["vault-third", "vault-session"]);
-    assert_eq!(
-        fs::read_to_string(&session_one_path).unwrap(),
-        session_one_body
-    );
-    assert_eq!(
-        fs::read_to_string(&session_two_path).unwrap(),
-        session_two_body
-    );
-    let reset_retention = rpc(
-        &mut ws,
-        "agent_sessions.retention.set",
-        json!({"max_age_days": 0, "max_count": 0}),
-    )
-    .await;
-    assert_eq!(
-        reset_retention["type"], "agent_sessions.retention.set.ok",
-        "{reset_retention}"
     );
 
     // Release the run and confirm it completes.
@@ -4567,14 +4024,14 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
     let reimport = rpc(&mut ws, "imports.run", json!({"harnesses": ["codex"]})).await;
     assert_eq!(reimport["type"], "imports.run.ok", "{reimport}");
     assert_eq!(reimport["payload"]["newly_imported"], 0);
-    let list_after = rpc(&mut ws, "agent_sessions.list", json!({"limit": 10})).await;
-    let ids_after: Vec<&str> = list_after["payload"]["imported_sessions"]
+    let list_after = rpc(&mut ws, "imports.sessions", json!({"limit": 10})).await;
+    let ids_after: Vec<&str> = list_after["payload"]["sessions"]
         .as_array()
         .unwrap()
         .iter()
         .map(|session| session["session_id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids_after, vec!["vault-third"]);
+    assert_eq!(ids_after, vec!["vault-third", "vault-second"]);
     assert_eq!(
         fs::read_to_string(&session_one_path).unwrap(),
         session_one_body
@@ -4587,131 +4044,6 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
         fs::read_to_string(&session_three_path).unwrap(),
         session_three_body
     );
-
-    // Completed run records can be removed with approval.
-    let run_removed = rpc(
-        &mut ws,
-        "agent_sessions.delete",
-        json!({"kind": "run", "run_id": run_id, "approved": true}),
-    )
-    .await;
-    assert_eq!(
-        run_removed["type"], "agent_sessions.delete.ok",
-        "{run_removed}"
-    );
-    let runs_after = rpc(&mut ws, "run.list", json!({})).await;
-    assert!(
-        runs_after["payload"]["runs"].as_array().unwrap().is_empty(),
-        "{runs_after}"
-    );
-
-    // Deterministic count retention keeps the newest session and removes the older one.
-    let session_count_path = sessions_dir.join("rollout-count-old.jsonl");
-    let session_count_body = format!(
-        "{}\n{}\n",
-        json!({"type":"session_meta","payload":{"id":"vault-count-old","cwd":"/Users/private/count-project"}}),
-        json!({"type":"response_item","payload":{"role":"user","content":"older count prompt"}}),
-    );
-    fs::write(&session_count_path, &session_count_body).unwrap();
-    touch(&session_count_path, "202612240800");
-    let imported_count = rpc(&mut ws, "imports.run", json!({"harnesses": ["codex"]})).await;
-    assert_eq!(imported_count["type"], "imports.run.ok", "{imported_count}");
-    assert_eq!(imported_count["payload"]["newly_imported"], 1);
-    let set_count = rpc(
-        &mut ws,
-        "agent_sessions.retention.set",
-        json!({"max_age_days": 0, "max_count": 1}),
-    )
-    .await;
-    assert_eq!(
-        set_count["type"], "agent_sessions.retention.set.ok",
-        "{set_count}"
-    );
-    assert_eq!(set_count["payload"]["retention"]["max_count"], 1);
-    let prune_unapproved = rpc(&mut ws, "agent_sessions.prune", json!({"approved": false})).await;
-    assert_eq!(
-        prune_unapproved["type"], "agent_sessions.prune.error",
-        "{prune_unapproved}"
-    );
-    assert!(
-        prune_unapproved["error"]
-            .as_str()
-            .unwrap()
-            .contains("session_prune_requires_approval"),
-        "{prune_unapproved}"
-    );
-    let pruned_count = rpc(&mut ws, "agent_sessions.prune", json!({"approved": true})).await;
-    assert_eq!(
-        pruned_count["type"], "agent_sessions.prune.ok",
-        "{pruned_count}"
-    );
-    assert_eq!(pruned_count["payload"]["removed_count"], 1);
-    assert_eq!(pruned_count["payload"]["remaining"], 1);
-    assert_eq!(pruned_count["payload"]["source_files_changed"], false);
-    let remaining = rpc(&mut ws, "agent_sessions.list", json!({"limit": 10})).await;
-    let remaining_ids: Vec<&str> = remaining["payload"]["imported_sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|session| session["session_id"].as_str().unwrap())
-        .collect();
-    assert_eq!(remaining_ids, vec!["vault-third"]);
-    assert_eq!(
-        fs::read_to_string(&session_count_path).unwrap(),
-        session_count_body
-    );
-    assert_eq!(
-        fs::read_to_string(&session_three_path).unwrap(),
-        session_three_body
-    );
-
-    // Age retention removes only sessions older than the limit and reports exact counts.
-    let session_four_path = sessions_dir.join("rollout-four.jsonl");
-    fs::write(
-        &session_four_path,
-        format!(
-            "{}\n{}\n",
-            json!({"type":"session_meta","payload":{"id":"vault-fourth","cwd":"/Users/private/old-project"}}),
-            json!({"type":"response_item","payload":{"role":"user","content":"old prompt"}}),
-        ),
-    )
-    .unwrap();
-    touch(&session_four_path, "202001010000");
-    let imported_four = rpc(&mut ws, "imports.run", json!({"harnesses": ["codex"]})).await;
-    assert_eq!(imported_four["type"], "imports.run.ok", "{imported_four}");
-    assert_eq!(imported_four["payload"]["newly_imported"], 1);
-    let set_age = rpc(
-        &mut ws,
-        "agent_sessions.retention.set",
-        json!({"max_age_days": 30, "max_count": 0}),
-    )
-    .await;
-    assert_eq!(
-        set_age["type"], "agent_sessions.retention.set.ok",
-        "{set_age}"
-    );
-    let pruned_age = rpc(&mut ws, "agent_sessions.prune", json!({"approved": true})).await;
-    assert_eq!(
-        pruned_age["type"], "agent_sessions.prune.ok",
-        "{pruned_age}"
-    );
-    assert_eq!(pruned_age["payload"]["removed_count"], 1);
-    assert_eq!(pruned_age["payload"]["remaining"], 1);
-    let remaining_final = rpc(&mut ws, "agent_sessions.list", json!({"limit": 10})).await;
-    let remaining_final_ids: Vec<&str> = remaining_final["payload"]["imported_sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|session| session["session_id"].as_str().unwrap())
-        .collect();
-    assert_eq!(remaining_final_ids, vec!["vault-third"]);
-    // Source transcript files remain byte-for-byte unchanged.
-    assert!(fs::read_to_string(&session_three_path)
-        .unwrap()
-        .contains("vault-third"));
-    assert!(fs::read_to_string(&session_four_path)
-        .unwrap()
-        .contains("vault-fourth"));
 }
 
 #[tokio::test]

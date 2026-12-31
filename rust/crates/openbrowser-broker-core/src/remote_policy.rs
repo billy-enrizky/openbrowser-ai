@@ -389,7 +389,6 @@ pub const REMOTE_ALLOWED_METHODS: &[&str] = &[
     "git.status",
     "git.pr.checks",
     "checks.list",
-    "ports.list",
     "run.start",
     "run.stop",
     "run.get",

@@ -13,10 +13,6 @@ use tungstenite::Message;
 
 const LINEAR_KEY: &str = "lin_demo_not_a_real_key_12345";
 const HOOK_SECRET: &str = "demo-hook-secret-98765";
-const OK_REPLY: &str = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-const REDIRECT_REPLY: &str =
-    "HTTP/1.1 302 Found\r\nLocation: /elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-
 fn assert_absent_outside_secret_store(data_dir: &Path, value: &str) {
     for file in files_under(data_dir) {
         if file.starts_with(data_dir.join("secrets")) {
@@ -31,299 +27,158 @@ fn assert_absent_outside_secret_store(data_dir: &Path, value: &str) {
     }
 }
 
-fn connector<'a>(listed: &'a Value, id: &str) -> &'a Value {
-    listed["payload"]["connectors"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|item| item["id"] == id)
-        .unwrap_or_else(|| panic!("connector {id} is not listed: {listed}"))
-}
-
-async fn configure_webhook(ws: &mut Ws, port: u16) -> Value {
-    rpc(
-        ws,
-        "connector.configure",
-        json!({
-            "connector_id": "webhooks",
-            "webhook_url": format!("http://127.0.0.1:{port}/hook"),
-            "secret": HOOK_SECRET,
-        }),
-    )
-    .await
-}
-
 #[tokio::test]
-async fn connector_key_goes_only_to_the_secret_store() {
+async fn keys_of_removed_features_are_deleted_at_startup() {
     let home = TempDir::new().unwrap();
-    let broker = start_broker(home.path()).await;
-    let mut ws = pair(&broker).await;
+    let mut broker = start_broker(home.path()).await;
+    drop(pair(&broker).await);
+    broker.stop();
+    // The folder of an earlier version does not have this file.
+    fs::remove_file(broker.data_dir().join("provider-keys.deleted")).unwrap();
+    let secrets = broker.data_dir().join("secrets");
+    let saved = |account: &str, value: &str| {
+        let name = format!("{}.json", account.replace(':', "_"));
+        fs::write(
+            secrets.join(name),
+            json!({"account": account, "value": value}).to_string(),
+        )
+        .unwrap();
+    };
+    saved("connector:linear:credential", LINEAR_KEY);
+    saved("api-key:openai", "sk-demo-not-a-real-key-12345");
+    saved("oauth:google:tokens", "{}");
+    saved("agent-account:codex", "{}");
+    let file = broker.data_dir().join("connectors.json");
+    let connectors = json!({"schema_version": 1, "data": {
+        "linear": {"verified": false, "updated_at_ms": 1},
+        "webhooks": {"connector_id": "webhooks", "webhook_url": "http://127.0.0.1:9/hook", "secret": HOOK_SECRET},
+    }});
+    fs::write(&file, connectors.to_string()).unwrap();
+    broker.start().await;
 
-    let saved = rpc(
-        &mut ws,
-        "connector.configure",
-        json!({"connector_id": "linear", "api_key": LINEAR_KEY}),
-    )
-    .await;
-    assert_eq!(
-        saved["payload"],
-        json!({"connector_id": "linear", "configured": true, "verified": false}),
-        "{saved}"
-    );
-
-    let listed = rpc(&mut ws, "connector.list", json!({})).await;
-    let ids: Vec<&str> = listed["payload"]["connectors"]
-        .as_array()
+    assert!(!file.exists());
+    assert!(broker.data_dir().join("connectors.json.unused").is_file());
+    let left: Vec<_> = fs::read_dir(&secrets)
         .unwrap()
-        .iter()
-        .map(|item| item["id"].as_str().unwrap())
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
-    assert_eq!(
-        ids,
-        [
-            "slack", "linear", "github", "gmail", "calendar", "sentry", "vercel", "notion",
-            "webhooks"
-        ]
-    );
-    assert_eq!(connector(&listed, "linear")["configured"], true);
-    assert_eq!(connector(&listed, "slack")["configured"], false);
-    assert!(!listed.to_string().contains(LINEAR_KEY));
-    assert_absent_outside_secret_store(&broker.data_dir(), LINEAR_KEY);
-}
-
-#[tokio::test]
-async fn unknown_connector_is_rejected() {
-    let home = TempDir::new().unwrap();
-    let broker = start_broker(home.path()).await;
-    let mut ws = pair(&broker).await;
-    let reply = rpc(
-        &mut ws,
-        "connector.configure",
-        json!({"connector_id": "nope", "api_key": LINEAR_KEY}),
-    )
-    .await;
-    assert_eq!(reply["code"], "invalid_request", "{reply}");
-    assert_absent_outside_secret_store(&broker.data_dir(), LINEAR_KEY);
-}
-
-#[tokio::test]
-async fn webhook_test_sends_saved_token() {
-    let home = TempDir::new().unwrap();
-    let broker = start_broker(home.path()).await;
-    let mut ws = pair(&broker).await;
-    let hook = HookServer::start(OK_REPLY);
-    let saved = configure_webhook(&mut ws, hook.port).await;
-    assert_eq!(saved["payload"]["configured"], true, "{saved}");
-
-    let reply = rpc(
-        &mut ws,
-        "connector.test_webhook",
-        json!({"operation_id": "op-1"}),
-    )
-    .await;
-    assert_eq!(
-        reply["payload"],
-        json!({"delivered": true, "status": 200}),
-        "{reply}"
-    );
-    let requests = hook.requests();
-    assert_eq!(requests.len(), 1);
-    let (head, body) = requests[0].split_once("\r\n\r\n").unwrap();
-    assert!(head.starts_with("POST /hook HTTP/1.1"), "{head}");
-    assert!(head.lines().any(|line| {
-        line.to_ascii_lowercase()
-            == format!("x-openbrowser-token: {}", HOOK_SECRET.to_ascii_lowercase())
-    }));
-    let body: Value = serde_json::from_str(body).unwrap();
-    assert_eq!(body["type"], "openbrowser.connector.test");
-    assert!(body["ts"].is_i64());
+    assert_eq!(left, ["agent-account_codex.json"]);
     assert_absent_outside_secret_store(&broker.data_dir(), HOOK_SECRET);
 }
 
 #[tokio::test]
-async fn webhook_test_does_not_follow_redirects() {
-    let home = TempDir::new().unwrap();
-    let broker = start_broker(home.path()).await;
-    let mut ws = pair(&broker).await;
-    let hook = HookServer::start(REDIRECT_REPLY);
-    configure_webhook(&mut ws, hook.port).await;
-    let reply = rpc(
-        &mut ws,
-        "connector.test_webhook",
-        json!({"operation_id": "op-1"}),
-    )
-    .await;
-    assert_eq!(
-        reply["payload"],
-        json!({"delivered": false, "status": 302}),
-        "{reply}"
-    );
-    assert_eq!(hook.requests().len(), 1);
-}
-
-#[tokio::test]
-async fn webhook_test_runs_once_per_operation_id() {
-    let home = TempDir::new().unwrap();
-    let broker = start_broker(home.path()).await;
-    let mut ws = pair(&broker).await;
-    let hook = HookServer::start(OK_REPLY);
-    configure_webhook(&mut ws, hook.port).await;
-    for payload in [
-        json!({}),
-        json!({"operation_id": ""}),
-        json!({"operation_id": "x".repeat(129)}),
-    ] {
-        let reply = rpc(&mut ws, "connector.test_webhook", payload).await;
-        assert_eq!(reply["code"], "invalid_request", "{reply}");
-        assert!(reply["error"].as_str().unwrap().contains("operation_id"));
-    }
-    let first = rpc(
-        &mut ws,
-        "connector.test_webhook",
-        json!({"operation_id": "op-1"}),
-    )
-    .await;
-    let again = rpc(
-        &mut ws,
-        "connector.test_webhook",
-        json!({"operation_id": "op-1"}),
-    )
-    .await;
-    assert_eq!(first["payload"], again["payload"]);
-    assert_eq!(first["payload"]["delivered"], true, "{first}");
-    assert_eq!(hook.requests().len(), 1);
-}
-
-#[tokio::test]
-async fn remote_and_plain_http_webhooks_are_refused() {
-    let home = TempDir::new().unwrap();
-    let broker = start_broker(home.path()).await;
-    let mut ws = pair(&broker).await;
-    for (url, code) in [
-        ("https://example.com/h", "permission_denied"),
-        ("http://example.com/h", "invalid_request"),
-        ("ftp://127.0.0.1/h", "invalid_request"),
-        ("not a url", "invalid_request"),
-    ] {
-        let reply = rpc(
-            &mut ws,
-            "connector.configure",
-            json!({"connector_id": "webhooks", "webhook_url": url, "secret": HOOK_SECRET}),
-        )
-        .await;
-        assert_eq!(reply["code"], code, "{url}: {reply}");
-    }
-    let listed = rpc(&mut ws, "connector.list", json!({})).await;
-    assert_eq!(connector(&listed, "webhooks")["configured"], false);
-}
-
-#[tokio::test]
-async fn connector_clear_removes_key() {
-    let home = TempDir::new().unwrap();
-    let broker = start_broker(home.path()).await;
-    let mut ws = pair(&broker).await;
-    rpc(
-        &mut ws,
-        "connector.configure",
-        json!({"connector_id": "linear", "api_key": LINEAR_KEY}),
-    )
-    .await;
-    let cleared = rpc(
-        &mut ws,
-        "connector.clear",
-        json!({"connector_id": "linear"}),
-    )
-    .await;
-    assert_eq!(
-        cleared["payload"],
-        json!({"connector_id": "linear", "configured": false}),
-        "{cleared}"
-    );
-    let listed = rpc(&mut ws, "connector.list", json!({})).await;
-    assert_eq!(connector(&listed, "linear")["configured"], false);
-    for file in files_under(&broker.data_dir()) {
-        let content = fs::read(&file).unwrap();
-        assert!(!String::from_utf8_lossy(&content).contains(LINEAR_KEY));
-    }
-}
-
-fn old_connector_file() -> String {
-    json!({"schema_version": 1, "data": {
-        "linear": {"connector_id": "linear", "api_key": LINEAR_KEY},
-        "webhooks": {"connector_id": "webhooks", "webhook_url": "http://127.0.0.1:9/hook", "secret": HOOK_SECRET},
-    }})
-    .to_string()
-}
-
-#[tokio::test]
-async fn old_plain_keys_move_at_startup() {
+async fn a_connector_file_that_cannot_be_read_does_not_stop_the_broker() {
     let home = TempDir::new().unwrap();
     let mut broker = start_broker(home.path()).await;
-    broker.stop();
-    fs::write(
-        broker.data_dir().join("connectors.json"),
-        old_connector_file(),
-    )
-    .unwrap();
-    broker.start().await;
-
-    let mut ws = pair(&broker).await;
-    let listed = rpc(&mut ws, "connector.list", json!({})).await;
-    assert_eq!(connector(&listed, "linear")["configured"], true);
-    assert_eq!(
-        connector(&listed, "webhooks")["config"]["url"],
-        "http://127.0.0.1:9/hook"
-    );
-    for key in [LINEAR_KEY, HOOK_SECRET] {
-        assert!(!listed.to_string().contains(key));
-        assert_absent_outside_secret_store(&broker.data_dir(), key);
-    }
-}
-
-#[tokio::test]
-async fn interrupted_move_finishes_next_start() {
-    let home = TempDir::new().unwrap();
-    let mut broker = start_broker(home.path()).await;
-    let mut ws = pair(&broker).await;
-    rpc(
-        &mut ws,
-        "connector.configure",
-        json!({"connector_id": "linear", "api_key": LINEAR_KEY}),
-    )
-    .await;
-    drop(ws);
-    broker.stop();
-    fs::write(
-        broker.data_dir().join("connectors.json"),
-        old_connector_file(),
-    )
-    .unwrap();
-    broker.start().await;
-
-    let mut ws = pair(&broker).await;
-    let listed = rpc(&mut ws, "connector.list", json!({})).await;
-    assert_eq!(connector(&listed, "linear")["configured"], true);
-    assert_absent_outside_secret_store(&broker.data_dir(), LINEAR_KEY);
-}
-
-#[tokio::test]
-async fn damaged_connector_file_does_not_stop_the_broker() {
-    let home = TempDir::new().unwrap();
-    let mut broker = start_broker(home.path()).await;
-    broker.stop();
     let file = broker.data_dir().join("connectors.json");
-    fs::write(&file, "{\"data\": [").unwrap();
-    broker.start().await;
+    for text in ["{\"data\": [", r#"{"schema_version": 999, "data": {}}"#] {
+        broker.stop();
+        fs::write(&file, text).unwrap();
+        broker.start().await;
+        let mut ws = pair(&broker).await;
+        assert_eq!(rpc(&mut ws, "ping", json!({})).await["type"], "ping.ok");
+    }
+    let damaged = broker.data_dir().join("connectors.json.damaged");
+    assert_eq!(fs::read_to_string(damaged).unwrap(), "{\"data\": [");
+}
 
+#[tokio::test]
+async fn removed_methods_answer_like_unknown_ones() {
+    let home = TempDir::new().unwrap();
+    let broker = start_broker(home.path()).await;
     let mut ws = pair(&broker).await;
-    let listed = rpc(&mut ws, "connector.list", json!({})).await;
-    let items = listed["payload"]["connectors"].as_array().unwrap();
-    assert_eq!(items.len(), 9);
-    assert!(items.iter().all(|item| item["configured"] == false));
-    assert_eq!(
-        fs::read_to_string(broker.data_dir().join("connectors.json.damaged")).unwrap(),
-        "{\"data\": ["
-    );
+    for method in [
+        "no.such.method",
+        "connector.list",
+        "connector.configure",
+        "connector.clear",
+        "connector.test_webhook",
+        "ports.list",
+        "notes.list",
+        "notes.save",
+        "notes.delete",
+        "snapshots.create",
+        "snapshots.list",
+        "snapshots.delete",
+        "snapshots.restore",
+        "artifacts.list",
+        "artifacts.ingest",
+        "artifacts.inspect",
+        "artifacts.read",
+        "artifacts.provenance.update",
+        "plugins.list",
+        "plugins.receipts",
+        "plugins.manifest_digest",
+        "plugins.install",
+        "plugins.enable",
+        "plugins.disable",
+        "plugins.remove",
+        "boards.get",
+        "boards.layout.set",
+        "agent_sessions.list",
+        "agent_sessions.retention.get",
+        "agent_sessions.retention.set",
+        "agent_sessions.prune",
+        "auth.status",
+        "auth.api_key.validate",
+        "auth.api_key.clear",
+        "auth.oauth.start",
+        "auth.oauth.complete",
+        "auth.oauth.refresh",
+        "auth.oauth.revoke",
+    ] {
+        let reply = rpc(&mut ws, method, json!({})).await;
+        assert_eq!(reply["type"], format!("{method}.error"), "{reply}");
+        assert_eq!(reply["code"], "invalid_request", "{reply}");
+        assert_eq!(
+            reply["error"],
+            format!("unsupported message type: {method}"),
+            "{reply}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn files_of_removed_features_stay_and_are_not_read() {
+    let home = TempDir::new().unwrap();
+    let data = TempDir::new().unwrap();
+    // A file that is read and not understood gets another name, so these show any reading.
+    let left = [
+        "notes.json",
+        "snapshots.json",
+        "artifacts.json",
+        "plugins.json",
+        "plugin_receipts.json",
+        "boards.json",
+    ];
+    for name in left {
+        fs::write(data.path().join(name), "{\"data\": [").unwrap();
+    }
+    let removed = json!({
+        "snapshots_enabled": true,
+        "reduced_motion": true,
+        "followup_mode": "steer",
+        "browser_profile": "work",
+        "voice_status": "unavailable",
+        "people_sharing_status": "unavailable",
+    });
+    let mut settings = removed.clone();
+    settings["theme"] = json!("dark");
+    let settings = json!({"schema_version": 1, "data": settings});
+    fs::write(data.path().join("settings.json"), settings.to_string()).unwrap();
+    let broker = start_broker_in(home.path(), data.path()).await;
+    let mut ws = pair(&broker).await;
+    let changed = rpc(&mut ws, "settings.patch", json!({"density": "compact"})).await;
+    let preferences = &changed["payload"]["preferences"];
+    assert_eq!(preferences["theme"], "dark", "{changed}");
+    assert_eq!(preferences["density"], "compact", "{changed}");
+    for name in removed.as_object().unwrap().keys() {
+        assert!(preferences.get(name).is_none(), "{name}: {changed}");
+    }
+    for name in left {
+        let text = fs::read_to_string(data.path().join(name)).unwrap();
+        assert_eq!(text, "{\"data\": [", "{name}");
+    }
 }
 
 async fn request_command(ws: &mut Ws, cwd: &Path) -> Value {
@@ -1173,7 +1028,7 @@ async fn import_replies_have_the_fields_the_imports_page_reads() {
 }
 
 #[tokio::test]
-async fn session_vault_list_fits_chrome_with_many_sessions() {
+async fn session_list_fits_chrome_with_many_sessions() {
     let home = TempDir::new().unwrap();
     for number in 0..500 {
         let question = format!("{number:03} {}", "q".repeat(296));
@@ -1184,23 +1039,13 @@ async fn session_vault_list_fits_chrome_with_many_sessions() {
     let ran = rpc(&mut ws, "imports.run", json!({"harnesses": ["codex"]})).await;
     assert_eq!(ran["payload"]["newly_imported"], 500, "{ran}");
 
-    let listed = rpc(&mut ws, "agent_sessions.list", json!({"limit": 500})).await;
-    assert_eq!(listed["type"], "agent_sessions.list.ok", "{listed}");
+    let listed = rpc(&mut ws, "imports.sessions", json!({"limit": 500})).await;
+    assert_eq!(listed["type"], "imports.sessions.ok", "{listed}");
     let bytes = serde_json::to_vec(&listed).unwrap().len();
-    assert!(bytes < 1_048_576, "vault reply is {bytes} bytes");
+    assert!(bytes < 1_048_576, "the reply is {bytes} bytes");
     let payload = &listed["payload"];
-    let sessions = payload["imported_sessions"].as_array().unwrap();
-    assert!(!sessions.is_empty(), "{payload}");
-    assert!(
-        payload["vault"].get("sessions").is_none(),
-        "sessions were sent twice"
-    );
-    if sessions.len() < 500 {
-        assert_eq!(payload["has_more"], true, "{payload}");
-        assert_eq!(payload["next_offset"], json!(sessions.len()), "{payload}");
-    } else {
-        assert_eq!(payload["has_more"], false, "{payload}");
-    }
+    assert_eq!(payload["sessions"].as_array().unwrap().len(), 500);
+    assert_eq!(payload["has_more"], false);
 }
 
 #[tokio::test]
@@ -1270,14 +1115,13 @@ async fn skills_are_linked_only_into_the_home_of_the_agents() {
 #[tokio::test]
 async fn the_broker_answers_while_a_key_is_checked() {
     let silent = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}/models", silent.local_addr().unwrap());
+    let address = format!("http://{}", silent.local_addr().unwrap());
     let home = TempDir::new().unwrap();
-    let providers = json!({"openai": {"validation_url": address}});
-    fs::write(home.path().join("providers.json"), providers.to_string()).unwrap();
     let broker = start_broker(home.path()).await;
     let mut checking = pair(&broker).await;
-    let frame = json!({"v": 1, "type": "auth.api_key.validate", "id": "check",
-        "payload": {"provider": "openai", "api_key": "any text"}});
+    let account = json!({"agent_ids": ["codex"], "kind": "litellm",
+        "fields": {"address": address, "key": "any text"}});
+    let frame = json!({"v": 1, "type": "agent.account.save", "id": "check", "payload": account});
     checking
         .send(Message::Text(frame.to_string().into()))
         .await
@@ -1327,15 +1171,10 @@ async fn the_shell_file_of_the_user_is_read_and_its_key_is_never_shown() {
         "{environment}"
     );
 
-    let status =
-        ask(&mut ws, "auth.status", json!({"provider": "openai"})).await["api_key"].clone();
+    let shown = ask(&mut ws, "env.get", json!({})).await;
     assert_eq!(
-        (&status["authenticated"], &status["method"]),
-        (&json!(true), &json!("env"))
-    );
-    assert_eq!(
-        (&status["env_var"], &status["source"]),
-        (&json!("OPENAI_API_KEY"), &json!("~/.zshrc"))
+        shown["provider_keys_detected"]["openai"],
+        json!({"detected": true, "env_var": "OPENAI_API_KEY", "source": "~/.zshrc"})
     );
 
     let note = |shown: &Value| {
@@ -1639,134 +1478,16 @@ async fn a_broker_starts_when_a_state_file_is_not_text() {
     let home = TempDir::new().unwrap();
     let data = TempDir::new().unwrap();
     let bytes = [0xff_u8, 0xfe];
-    fs::write(data.path().join("connectors.json"), bytes).unwrap();
+    fs::write(data.path().join("automations.json"), bytes).unwrap();
     let broker = start_broker_in(home.path(), data.path()).await;
     let mut ws = pair(&broker).await;
-    let listed = rpc(&mut ws, "connector.list", json!({})).await;
-    assert_eq!(listed["type"], "connector.list.ok", "{listed}");
+    let listed = rpc(&mut ws, "automation.list", json!({})).await;
+    assert_eq!(listed["type"], "automation.list.ok", "{listed}");
     assert_eq!(
-        fs::read(data.path().join("connectors.json.damaged")).unwrap(),
+        fs::read(data.path().join("automations.json.damaged")).unwrap(),
         bytes
     );
-    assert!(!data.path().join("connectors.json").exists());
-}
-
-#[tokio::test]
-async fn snapshots_leave_out_images_and_restore_only_text() {
-    let home = TempDir::new().unwrap();
-    let mut broker = start_broker(home.path()).await;
-    let mut ws = pair(&broker).await;
-
-    let repo = home.path().join("snap-repo");
-    fs::create_dir_all(&repo).unwrap();
-    let git = |args: &[&str]| {
-        let out = std::process::Command::new("git")
-            .args(args)
-            .current_dir(&repo)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {:?}: {}",
-            args,
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
-    git(&["init", "-q", "-b", "main"]);
-    git(&["config", "user.email", "test@openbrowser.invalid"]);
-    git(&["config", "user.name", "OpenBrowser Test"]);
-    let png: Vec<u8> = vec![
-        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe, 0x00, 0x01,
-    ];
-    fs::write(repo.join("notes.md"), "first\n").unwrap();
-    fs::write(repo.join("pixel.png"), &png).unwrap();
-    git(&["add", "notes.md", "pixel.png"]);
-    git(&["commit", "-q", "-m", "seed"]);
-
-    let added = rpc(
-        &mut ws,
-        "project.add_source.commit",
-        json!({
-            "source_kind": "local_folder",
-            "target": repo.to_string_lossy(),
-            "confirmed": true,
-        }),
-    )
-    .await;
-    assert_eq!(added["type"], "project.add_source.commit.ok", "{added}");
-    let project_id = added["payload"]["project"]["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-
-    let patched = rpc(
-        &mut ws,
-        "settings.patch",
-        json!({"snapshots_enabled": true}),
-    )
-    .await;
-    assert_eq!(patched["type"], "settings.patch.ok", "{patched}");
-
-    let created = rpc(
-        &mut ws,
-        "snapshots.create",
-        json!({"project_id": project_id, "label": "before"}),
-    )
-    .await;
-    assert_eq!(created["type"], "snapshots.create.ok", "{created}");
-    assert_eq!(created["payload"]["snapshot"]["file_count"], 1, "{created}");
-    let snapshot_id = created["payload"]["snapshot"]["snapshot_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-
-    fs::write(repo.join("notes.md"), "changed\n").unwrap();
-    let restored = rpc(
-        &mut ws,
-        "snapshots.restore",
-        json!({
-            "snapshot_id": snapshot_id,
-            "project_id": project_id,
-            "approved": true,
-        }),
-    )
-    .await;
-    assert_eq!(restored["type"], "snapshots.restore.ok", "{restored}");
-    assert_eq!(restored["payload"]["restored_files"], 1, "{restored}");
-    assert_eq!(
-        fs::read_to_string(repo.join("notes.md")).unwrap(),
-        "first\n"
-    );
-    assert_eq!(fs::read(repo.join("pixel.png")).unwrap(), png);
-
-    // An old snapshot that stored through a lossy decode never overwrites a file that is no text.
-    broker.stop();
-    let snapshots_path = broker.data_dir().join("snapshots.json");
-    let mut saved: Value =
-        serde_json::from_str(&fs::read_to_string(&snapshots_path).unwrap()).unwrap();
-    let files = saved["data"][snapshot_id.as_str()]["files"]
-        .as_object_mut()
-        .unwrap();
-    files.insert(
-        "pixel.png".to_string(),
-        json!(String::from_utf8_lossy(&png)),
-    );
-    fs::write(&snapshots_path, serde_json::to_string(&saved).unwrap()).unwrap();
-    broker.start().await;
-    let mut ws = pair(&broker).await;
-    let restored = rpc(
-        &mut ws,
-        "snapshots.restore",
-        json!({
-            "snapshot_id": snapshot_id,
-            "project_id": project_id,
-            "approved": true,
-        }),
-    )
-    .await;
-    assert_eq!(restored["type"], "snapshots.restore.ok", "{restored}");
-    assert_eq!(restored["payload"]["restored_files"], 1, "{restored}");
-    assert_eq!(fs::read(repo.join("pixel.png")).unwrap(), png);
+    assert!(!data.path().join("automations.json").exists());
 }
 
 #[cfg(target_os = "macos")]

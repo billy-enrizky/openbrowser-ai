@@ -93,7 +93,7 @@ describe("long conversations", () => {
     await act(async () => {
       root.render(
         <RightInspector
-          broker={broker()} thread={threadOf("side")} project={null} tab="Side Chat" width={420}
+          broker={broker()} thread={threadOf("side")} project={null} tab="Side chat" width={420}
           onTabChange={vi.fn()} onClose={vi.fn()} onWidthChange={vi.fn()} onOpenThread={vi.fn()}
         />,
       );

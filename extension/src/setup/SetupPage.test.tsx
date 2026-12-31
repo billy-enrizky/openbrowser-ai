@@ -2,55 +2,13 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SetupAgent } from "../lib/workspace-types";
 import { SetupPage, SetupReminder } from "./SetupPage";
 import { INSTALL_SH_COMMAND, WINDOWS_DOWNLOAD_URL } from "./install-command";
 import { FORBIDDEN_MESSAGE } from "../lib/native-host";
 import { showsStarBanner, type SetupStep } from "./steps";
-import type { UseSetupResult } from "./useSetup";
+import { makeAgent, makeSetup } from "./test-support";
 
 const STEPS: SetupStep[] = ["start", "install", "agents", "sign_in", "project", "example"];
-
-function makeAgent(overrides: Partial<SetupAgent> & { id: string; name: string }): SetupAgent {
-  return {
-    installed: true,
-    version: "1.0.0",
-    ready: false,
-    method: null,
-    accounts: ["api_key", "bedrock", "vertex", "azure", "litellm"],
-    install: "",
-    sign_in: "",
-    ...overrides,
-  };
-}
-
-function makeSetup(overrides: Partial<UseSetupResult> = {}): UseSetupResult {
-  return {
-    step: "start",
-    agents: [],
-    status: null,
-    error: null,
-    later: false,
-    loading: false,
-    tourSeen: false,
-    progress: {},
-    signInState: null,
-    start: vi.fn(async () => {}),
-    install: vi.fn(async () => {}),
-    signIn: vi.fn(async () => {}),
-    cancelSignIn: vi.fn(async () => {}),
-    saveAccount: vi.fn(async () => []),
-    createProject: vi.fn(async () => null),
-    chooseFolder: vi.fn(async () => null),
-    finishLater: vi.fn(async () => {}),
-    resume: vi.fn(async () => {}),
-    finish: vi.fn(async () => {}),
-    refresh: vi.fn(async () => null),
-    probe: vi.fn(async () => {}),
-    markTourSeen: vi.fn(async () => {}),
-    ...overrides,
-  };
-}
 
 let container: HTMLDivElement;
 let root: Root;

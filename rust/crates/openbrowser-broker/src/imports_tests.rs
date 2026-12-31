@@ -1044,6 +1044,7 @@ fn list_of_an_older_version_is_read_again_and_its_copies_are_deleted() {
             "source": "codex", "session_id": "codex-session", "title": "Old title", "messages": 1,
         }],
         "session_tombstones": {"codex:session:sessions/removed.jsonl": 5},
+        "vault_retention": {"max_age_days": 30, "max_count": 5},
     });
     fs::create_dir_all(sample.state_file().parent().unwrap()).unwrap();
     write_versioned(&sample.state_file(), &old).unwrap();

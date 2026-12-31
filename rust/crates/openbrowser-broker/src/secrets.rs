@@ -1,6 +1,6 @@
 #[cfg(windows)]
 use crate::platform;
-use crate::store::{ensure_private_dir, write_atomic_0600};
+use crate::store::{ensure_private_dir, read_versioned, write_atomic_0600, write_versioned};
 use serde_json::{json, Value};
 use std::fs;
 #[cfg(target_os = "macos")]
@@ -8,6 +8,11 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 use std::process::{Command, Stdio};
+
+/// Connectors of earlier versions. Each of these was only saved together with its key.
+const CONNECTORS_WITH_A_KEY: [&str; 8] = [
+    "slack", "linear", "github", "gmail", "calendar", "sentry", "vercel", "notion",
+];
 
 pub trait SecretStore: Send + Sync {
     fn set(&self, account: &str, value: &str) -> Result<(), String>;
@@ -230,6 +235,63 @@ pub fn default_secret_store(data_dir: &Path) -> Result<Box<dyn SecretStore>, Str
     secret_store_for(&backend, data_dir)
 }
 
+/// Connectors were removed. Deletes the keys that an earlier version saved for them and
+/// renames `connectors.json`, so this happens once.
+///
+/// On macOS a call to the secret store can open a window, so it is only called for an entry
+/// that says a key was saved. `webhooks` could work without a key and does not say whether it
+/// had one: its key stays in the store, where nothing reads it.
+pub fn forget_connector_keys(data_dir: &Path, secrets: &dyn SecretStore) -> Result<(), String> {
+    let path = data_dir.join("connectors.json");
+    let Some(mut saved) = read_versioned(&path)?.1 else {
+        return Ok(());
+    };
+    let mut had_plain_keys = false;
+    for (id, entry) in saved.as_object_mut().into_iter().flatten() {
+        let Some(fields) = entry.as_object_mut() else {
+            continue;
+        };
+        // The first versions wrote the key into this file.
+        let plain = ["api_key", "secret", "token"].map(|field| fields.remove(field).is_some());
+        let plain = plain.contains(&true);
+        had_plain_keys |= plain;
+        if CONNECTORS_WITH_A_KEY.contains(&id.as_str()) || (plain && id == "webhooks") {
+            if let Err(reason) = secrets.delete(&format!("connector:{id}:credential")) {
+                eprintln!("the old key of {id} was not deleted: {reason}");
+            }
+        }
+    }
+    if had_plain_keys {
+        write_versioned(&path, &saved)?;
+    }
+    fs::rename(&path, data_dir.join("connectors.json.unused")).map_err(|e| e.to_string())
+}
+
+/// Keys and sign-ins of the model providers were removed: no agent ever used them, because
+/// agents have their own accounts. Deletes what an earlier version saved, once per data folder.
+///
+/// No file says which of them were saved. Only a paired page could save one, so a folder
+/// without `sessions.json` has none and the secret store is not called.
+pub fn forget_provider_keys(data_dir: &Path, secrets: &dyn SecretStore) -> Result<(), String> {
+    let done = data_dir.join("provider-keys.deleted");
+    if done.exists() {
+        return Ok(());
+    }
+    if data_dir.join("sessions.json").exists() {
+        for provider in ["google", "openai", "anthropic"] {
+            for account in [
+                format!("api-key:{provider}"),
+                format!("oauth:{provider}:tokens"),
+            ] {
+                if let Err(reason) = secrets.delete(&account) {
+                    eprintln!("the old entry {account} was not deleted: {reason}");
+                }
+            }
+        }
+    }
+    write_atomic_0600(&done, "")
+}
+
 /// `file` selects plain owner-only files. Anything else selects the store of this system.
 fn secret_store_for(backend: &str, data_dir: &Path) -> Result<Box<dyn SecretStore>, String> {
     let root = data_dir.join("secrets");
@@ -247,9 +309,148 @@ fn secret_store_for(backend: &str, data_dir: &Path) -> Result<Box<dyn SecretStor
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
     use tempfile::TempDir;
 
     const KEY: &str = "demo-key-not-real-13579";
+
+    /// Notes every account that is asked for, because on macOS each call can open a window.
+    struct WatchedStore {
+        files: Box<dyn SecretStore>,
+        touched: Mutex<Vec<String>>,
+    }
+
+    impl WatchedStore {
+        fn new(dir: &TempDir) -> Self {
+            Self {
+                files: secret_store_for("file", dir.path()).unwrap(),
+                touched: Mutex::default(),
+            }
+        }
+
+        fn note(&self, account: &str) {
+            self.touched.lock().unwrap().push(account.into());
+        }
+
+        fn touched(&self) -> Vec<String> {
+            self.touched.lock().unwrap().clone()
+        }
+    }
+
+    impl SecretStore for WatchedStore {
+        fn set(&self, account: &str, value: &str) -> Result<(), String> {
+            self.note(account);
+            self.files.set(account, value)
+        }
+        fn get(&self, account: &str) -> Result<Option<String>, String> {
+            self.note(account);
+            self.files.get(account)
+        }
+        fn delete(&self, account: &str) -> Result<bool, String> {
+            self.note(account);
+            self.files.delete(account)
+        }
+    }
+
+    #[test]
+    fn saved_connector_keys_are_deleted_once_and_no_other_key_is_touched() {
+        let dir = TempDir::new().unwrap();
+        let store = WatchedStore::new(&dir);
+        let kept = [
+            "api-key:openai",
+            "connector:slack:credential",
+            "connector:webhooks:credential",
+        ];
+        for account in kept.iter().chain(&["connector:linear:credential"]) {
+            store.files.set(account, KEY).unwrap();
+        }
+        // A folder in the place of a key makes its deletion fail.
+        fs::create_dir(dir.path().join("secrets/connector_github_credential.json")).unwrap();
+        let file = dir.path().join("connectors.json");
+        let saved = json!({"schema_version": 1, "data": {
+            "github": {"verified": true, "updated_at_ms": 1},
+            "linear": {"verified": false, "updated_at_ms": 1},
+            "other": {"verified": false, "updated_at_ms": 1},
+            "webhooks": {"url": "http://127.0.0.1:9/hook", "verified": false, "updated_at_ms": 1},
+        }});
+        fs::write(&file, saved.to_string()).unwrap();
+
+        forget_connector_keys(dir.path(), &store).unwrap();
+        let named = ["connector:github:credential", "connector:linear:credential"];
+        assert_eq!(store.touched(), named);
+        assert!(!store.files.has("connector:linear:credential"));
+        for account in kept {
+            assert!(store.files.has(account), "{account}");
+        }
+        assert!(!file.exists());
+        assert!(dir.path().join("connectors.json.unused").is_file());
+
+        forget_connector_keys(dir.path(), &store).unwrap();
+        assert_eq!(store.touched(), named, "the next start touches nothing");
+    }
+
+    #[test]
+    fn a_plain_key_in_an_old_connector_file_does_not_stay_on_disk() {
+        let dir = TempDir::new().unwrap();
+        let store = WatchedStore::new(&dir);
+        let saved = json!({
+            "linear": {"connector_id": "linear", "api_key": KEY},
+            "webhooks": {"webhook_url": "http://127.0.0.1:9/hook", "secret": KEY},
+        });
+        fs::write(dir.path().join("connectors.json"), saved.to_string()).unwrap();
+
+        forget_connector_keys(dir.path(), &store).unwrap();
+        let named = [
+            "connector:linear:credential",
+            "connector:webhooks:credential",
+        ];
+        assert_eq!(store.touched(), named);
+        let unused = fs::read_to_string(dir.path().join("connectors.json.unused")).unwrap();
+        assert!(unused.contains("127.0.0.1:9") && !unused.contains(KEY));
+    }
+
+    #[test]
+    fn saved_provider_keys_are_deleted_once_and_agent_accounts_stay() {
+        let dir = TempDir::new().unwrap();
+        let store = WatchedStore::new(&dir);
+        for account in [
+            "api-key:openai",
+            "oauth:google:tokens",
+            "agent-account:codex",
+        ] {
+            store.files.set(account, KEY).unwrap();
+        }
+        // A folder in the place of a key makes its deletion fail.
+        fs::create_dir(dir.path().join("secrets/api-key_google.json")).unwrap();
+        fs::write(dir.path().join("sessions.json"), "{}").unwrap();
+
+        forget_provider_keys(dir.path(), &store).unwrap();
+        let named = [
+            "api-key:google",
+            "oauth:google:tokens",
+            "api-key:openai",
+            "oauth:openai:tokens",
+            "api-key:anthropic",
+            "oauth:anthropic:tokens",
+        ];
+        assert_eq!(store.touched(), named);
+        assert!(!store.files.has("api-key:openai"));
+        assert!(!store.files.has("oauth:google:tokens"));
+        assert!(store.files.has("agent-account:codex"));
+
+        forget_provider_keys(dir.path(), &store).unwrap();
+        assert_eq!(store.touched(), named, "the next start touches nothing");
+    }
+
+    #[test]
+    fn a_new_data_folder_has_no_provider_keys_to_look_for() {
+        let dir = TempDir::new().unwrap();
+        let store = WatchedStore::new(&dir);
+        forget_provider_keys(dir.path(), &store).unwrap();
+        fs::write(dir.path().join("sessions.json"), "{}").unwrap();
+        forget_provider_keys(dir.path(), &store).unwrap();
+        assert!(store.touched().is_empty(), "{:?}", store.touched());
+    }
 
     #[test]
     fn file_backend_still_selectable() {

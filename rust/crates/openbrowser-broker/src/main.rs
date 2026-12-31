@@ -1,7 +1,5 @@
 mod accounts;
-mod auth;
 mod automations;
-mod connectors;
 mod harnesses;
 mod history;
 mod imports;
@@ -48,9 +46,6 @@ struct Args {
 
     #[arg(long)]
     pairing_secret_file: Option<PathBuf>,
-
-    #[arg(long)]
-    provider_config: Option<PathBuf>,
 
     #[arg(long)]
     harness_home: Option<PathBuf>,
@@ -255,7 +250,6 @@ async fn main() {
         port: args.port,
         extension_id: ext_id,
         pairing_secret: secret,
-        provider_config: args.provider_config,
         harness_home,
         discover_local_harnesses: !no_local_discovery(
             args.no_local_harness_discovery,
