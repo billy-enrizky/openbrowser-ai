@@ -544,6 +544,7 @@ async def test_start_handler_does_not_publish_connection_or_tabs_after_owner_los
 
 
 @pytest.mark.asyncio
+@pytest.mark.wallclock
 async def test_bounded_shutdown_retains_cancellation_resistant_task():
     session = BrowserSession()
     root = MagicMock()
@@ -589,6 +590,7 @@ async def test_bounded_shutdown_retains_cancellation_resistant_task():
 
 
 @pytest.mark.asyncio
+@pytest.mark.wallclock
 async def test_stop_returns_at_deadline_and_retains_cancellation_resistant_shutdown():
     session = BrowserSession()
     session._lifecycle.transition(LifecyclePhase.STARTING)
@@ -1265,6 +1267,7 @@ async def test_cancelled_start_retains_failed_connect_cleanup_ownership():
 
 
 @pytest.mark.asyncio
+@pytest.mark.wallclock
 async def test_cancelled_start_bounds_cancellation_resistant_watchdog_cleanup():
     session, _mocks = _unconnected_session()
     start_entered = asyncio.Event()
@@ -1947,6 +1950,7 @@ async def test_reset_drains_an_admitted_direct_connect_before_cleanup():
 
 
 @pytest.mark.asyncio
+@pytest.mark.wallclock
 async def test_reset_retains_an_admitted_connect_that_suppresses_cancellation():
     session, mocks = _unconnected_session()
     manager = _manager_for(mocks)
@@ -2588,6 +2592,7 @@ async def test_reset_fences_direct_connect_for_the_full_transaction():
 
 
 @pytest.mark.asyncio
+@pytest.mark.wallclock
 async def test_reset_bounds_prior_stop_drain_and_retains_failed_state():
     session = BrowserSession()
     session._lifecycle.transition(LifecyclePhase.STARTING)
@@ -2990,6 +2995,7 @@ async def test_reset_cleanup_failure_retains_owners_and_blocks_start():
 
 
 @pytest.mark.asyncio
+@pytest.mark.wallclock
 async def test_reset_bounds_cancellation_resistant_manager_clear():
     session, _mocks = _unconnected_session()
     root = MagicMock()
@@ -3081,6 +3087,7 @@ async def test_connect_cleanup_uses_one_shared_deadline_for_manager_and_root():
 
 
 @pytest.mark.asyncio
+@pytest.mark.wallclock
 async def test_cleanup_deadline_holds_when_root_suppresses_cancellation():
     session, _mocks = _unconnected_session()
     release = asyncio.Event()
@@ -3263,6 +3270,7 @@ async def test_probe_caller_cancellation_retains_resistant_child():
 
 
 @pytest.mark.asyncio
+@pytest.mark.wallclock
 async def test_probe_deadline_holds_when_command_suppresses_cancellation():
     session, mocks = _ready_session()
     release = asyncio.Event()
