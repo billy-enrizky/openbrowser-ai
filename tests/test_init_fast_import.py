@@ -66,6 +66,92 @@ def test_should_setup_logging_matrix():
     assert _should_setup_logging(["openbrowser-ai", "-c", "print(1)"], {"OPENBROWSER_SETUP_LOGGING": "false"}) is False
 
 
+def test_python_module_argument_parses_interpreter_options():
+    from openbrowser import _python_module_argument
+
+    daemon = "openbrowser.daemon.server"
+    assert _python_module_argument(["python", "-m", daemon]) == daemon
+    assert _python_module_argument(["python", "-P", "-m", daemon]) == daemon
+    assert _python_module_argument(["python", "-uPm", daemon]) == daemon
+    assert _python_module_argument(["python", "-mopenbrowser.daemon.server"]) == daemon
+    options = ["python", "-X", "dev", "-W", "default", "-Werror", "-Xdev"]
+    assert _python_module_argument([*options, "-m", daemon]) == daemon
+    assert _python_module_argument(["python", "--check-hash-based-pycs", "always", "-m", daemon]) == daemon
+    assert _python_module_argument(["python", "--check-hash-based-pycs=always", "-m", daemon]) == daemon
+    assert _python_module_argument(["python", "-c", "import openbrowser", "-m", daemon]) is None
+    assert _python_module_argument(["python", "-cimport openbrowser", "-m", daemon]) is None
+    assert _python_module_argument(["python", "--", "-m", daemon]) is None
+    assert _python_module_argument(["python", "-"]) is None
+    assert _python_module_argument(["python", "script.py", "-m", daemon]) is None
+    assert _python_module_argument(["python", "-m"]) is None
+    assert _python_module_argument([]) is None
+
+
+def test_daemon_invocation_detection(monkeypatch, tmp_path):
+    from openbrowser import _is_openbrowser_daemon
+
+    monkeypatch.setattr(sys, "orig_argv", ["python", "-P", "-m", "openbrowser.daemon.server"])
+    assert _is_openbrowser_daemon(["-m"]) is True
+    monkeypatch.setattr(sys, "orig_argv", ["python", "-m", "openbrowser.mcp"])
+    assert _is_openbrowser_daemon(["-m"]) is False
+    monkeypatch.setattr(sys, "orig_argv", ["python", "script.py", "-m", "openbrowser.daemon.server"])
+    assert _is_openbrowser_daemon(["script.py", "-m", "openbrowser.daemon.server"]) is False
+
+    server = Path(__file__).parents[1] / "src" / "openbrowser" / "daemon" / "server.py"
+    monkeypatch.setattr(sys, "orig_argv", ["python", str(server)])
+    assert _is_openbrowser_daemon([str(server)]) is True
+    other = tmp_path / "server.py"
+    other.write_text("", encoding="utf-8")
+    assert _is_openbrowser_daemon([str(other)]) is False
+
+
+def test_daemon_module_configures_logging_to_stderr():
+    result = _run(
+        "import sys\n"
+        "sys.orig_argv = ['python', '-m', 'openbrowser.daemon.server']\n"
+        "sys.argv = ['-m']\n"
+        "import openbrowser\n"
+        "import logging\n"
+        "handlers = logging.getLogger('openbrowser').handlers\n"
+        "print('stderr', any(getattr(h, 'stream', None) is sys.stderr for h in handlers),"
+        " 'stdout', any(getattr(h, 'stream', None) is sys.stdout for h in handlers))\n",
+        argv=[],
+    )
+    assert result.returncode == 0, result.stderr
+    assert "stderr True stdout False" in result.stdout
+
+
+def test_ordinary_script_logging_stays_on_stdout():
+    result = _run(
+        "import sys\n"
+        "sys.orig_argv = ['python', 'my-script.py']\n"
+        "sys.argv = ['my-script.py']\n"
+        "import openbrowser\n"
+        "import logging\n"
+        "handlers = logging.getLogger('openbrowser').handlers\n"
+        "print('stderr', any(getattr(h, 'stream', None) is sys.stderr for h in handlers),"
+        " 'stdout', any(getattr(h, 'stream', None) is sys.stdout for h in handlers))\n",
+        argv=[],
+    )
+    assert result.returncode == 0, result.stderr
+    assert "stderr False stdout True" in result.stdout
+
+
+def test_daemon_module_honors_suppressed_logging():
+    result = _run(
+        "import sys\n"
+        "sys.orig_argv = ['python', '-m', 'openbrowser.daemon.server']\n"
+        "sys.argv = ['-m']\n"
+        "import openbrowser\n"
+        "import logging\n"
+        "print('handlers', bool(logging.getLogger('openbrowser').handlers))\n",
+        argv=[],
+        extra_env={"OPENBROWSER_SETUP_LOGGING": "false"},
+    )
+    assert result.returncode == 0, result.stderr
+    assert "handlers False" in result.stdout
+
+
 def test_package_version_attribute_matches_installed_metadata():
     import importlib.metadata
 

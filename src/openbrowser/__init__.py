@@ -83,6 +83,64 @@ def _is_openbrowser_cli(argv: list[str]) -> bool:
 	return program in _CLI_PROGRAM_NAMES or program.startswith('openbrowser-ai')
 
 
+_PYTHON_SHORT_FLAGS = frozenset('bBdEiIOPqsSuvx')
+
+
+def _python_module_argument(orig_argv: list[str]) -> str | None:
+	"""Return the `-m` module from a Python command line, if any."""
+	args = list(orig_argv)
+	index = 1
+	while index < len(args):
+		token = args[index]
+		if token == '--' or token == '-' or not token.startswith('-'):
+			return None
+		if token.startswith('--'):
+			if token in ('--help', '--version'):
+				return None
+			if token == '--check-hash-based-pycs':
+				index += 2
+				continue
+			index += 1
+			continue
+		for offset, short in enumerate(token[1:], start=1):
+			if short == 'm':
+				rest = token[offset + 1 :]
+				if rest:
+					return rest
+				return args[index + 1] if index + 1 < len(args) else None
+			if short == 'c' or short in ('h', 'V', '?'):
+				return None
+			if short in ('X', 'W'):
+				if offset + 1 == len(token):
+					index += 1
+				break
+			if short not in _PYTHON_SHORT_FLAGS:
+				return None
+		else:
+			index += 1
+			continue
+		index += 1
+	return None
+
+
+def _is_openbrowser_daemon(argv: list[str]) -> bool:
+	"""Return True when this process is the background daemon entry point.
+
+	Daemon clients discard stdout and redirect stderr to the socket log file, so
+	the daemon has to configure logging on stderr to reach `daemon.log`.
+	"""
+	if _python_module_argument(getattr(sys, 'orig_argv', [])) == 'openbrowser.daemon.server':
+		return True
+	program = argv[0] if argv else ''
+	if os.path.basename(program or '') != 'server.py':
+		return False
+	server_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'daemon', 'server.py')
+	try:
+		return os.path.samefile(program, server_path)
+	except OSError:
+		return False
+
+
 def _should_setup_logging(argv: list[str], env: Mapping[str, str]) -> bool:
 	"""Return False for an explicit CLI fast path that owns its output.
 
@@ -117,6 +175,7 @@ if _should_setup_logging(sys.argv, os.environ):
 			return os.environ.get(name) or cwd_env.get(name) or None
 
 		logger = setup_logging(
+			stream=sys.stderr if _is_openbrowser_daemon(sys.argv) else None,
 			log_level=(_setting('OPENBROWSER_LOGGING_LEVEL') or 'info').lower(),
 			debug_log_file=_setting('OPENBROWSER_DEBUG_LOG_FILE'),
 			info_log_file=_setting('OPENBROWSER_INFO_LOG_FILE'),
