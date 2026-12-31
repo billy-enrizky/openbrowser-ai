@@ -64,6 +64,27 @@ export interface DiagramXYChart {
   horizontal: boolean;
 }
 
+export type DiagramGanttStatus = "normal" | "done" | "active" | "crit";
+
+export interface DiagramGanttTask {
+  id: string;
+  name: string;
+  section: string;
+  start: number;
+  end: number;
+  milestone: boolean;
+  status: DiagramGanttStatus;
+  color: string;
+}
+
+export interface DiagramGantt {
+  title: string;
+  startDay: number;
+  span: number;
+  sections: string[];
+  tasks: DiagramGanttTask[];
+}
+
 export interface DiagramSpec {
   kind: DiagramKind;
   title: string;
@@ -73,7 +94,19 @@ export interface DiagramSpec {
   edges: DiagramEdge[];
   pie?: DiagramPie;
   xyChart?: DiagramXYChart;
+  gantt?: DiagramGantt;
 }
+
+export const GANTT_METRICS = {
+  width: 760,
+  labelWidth: 200,
+  padRight: 16,
+  top: 44,
+  rowHeight: 22,
+  sectionHeight: 22,
+  axisHeight: 28,
+  barHeight: 12,
+} as const;
 
 export const DIAGRAM_LIMITS = {
   sourceChars: 16000,
@@ -84,6 +117,9 @@ export const DIAGRAM_LIMITS = {
   xyCategories: 24,
   xySeries: 4,
   xyPoints: 96,
+  ganttTasks: 60,
+  ganttSections: 20,
+  ganttSpanDays: 3660,
   labelChars: 120,
   canvas: 3200,
 } as const;
@@ -1272,6 +1308,273 @@ function parseMermaidXYChart(lines: string[]): DiagramSpec | null {
   });
 }
 
+const GANTT_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const GANTT_DURATION = /^(\d+(?:\.\d+)?)\s*(d|w|h|m)$/i;
+const GANTT_AFTER = /^after\s+([A-Za-z0-9_.-]+)$/i;
+const GANTT_DIRECTIVE =
+  /^(?:excludes|includes|axisformat|tickinterval|todaymarker|weekday|inclusiveenddates|topaxis|displaymode|acctitle|accdescr|click|classdef|class|style)\b/i;
+const GANTT_CRIT_COLOR = "#d45f57";
+
+function parseGanttDate(text: string): number | null {
+  const match = GANTT_DATE.exec(text.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 1900 || year > 2200 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const ms = Date.UTC(year, month - 1, day);
+  const date = new Date(ms);
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null;
+  return Math.round(ms / 86400000);
+}
+
+function parseGanttDurationDays(text: string): number | null {
+  const match = GANTT_DURATION.exec(text.trim());
+  if (!match) return null;
+  const amount = Number(match[1]);
+  if (!Number.isFinite(amount) || amount < 0 || amount > DIAGRAM_LIMITS.ganttSpanDays) return null;
+  switch (match[2].toLowerCase()) {
+    case "d":
+      return amount;
+    case "w":
+      return amount * 7;
+    case "h":
+      return amount / 24;
+    default:
+      return amount / 1440;
+  }
+}
+
+function parseMermaidGantt(lines: string[]): DiagramSpec | null {
+  let title = "";
+  let currentSection = "";
+  const sectionOrder: string[] = [];
+  const seenIds = new Set<string>();
+  const drafts: Array<{
+    id: string;
+    name: string;
+    section: string;
+    milestone: boolean;
+    status: DiagramGanttStatus;
+    startDay: number | null;
+    afterId: string | null;
+    endDay: number | null;
+    duration: number | null;
+  }> = [];
+
+  for (const raw of lines.slice(1)) {
+    const line = raw.trim().replace(/;+\s*$/, "");
+    if (!line || line.startsWith("%%")) continue;
+    if (/^dateformat\b/i.test(line)) {
+      if (!/^dateformat\s+yyyy-mm-dd\s*$/i.test(line)) return null;
+      continue;
+    }
+    if (/^title\b/i.test(line) && !line.includes(":")) {
+      const value = unquoteXYLabel(line.replace(/^title\b/i, "").trim());
+      if (value) title = cleanLabel(value);
+      continue;
+    }
+    if (/^section\b/i.test(line)) {
+      const name = cleanLabel(
+        line.replace(/^section\b/i, "").trim(),
+        `Section ${sectionOrder.length + 1}`,
+      );
+      currentSection = name;
+      if (!sectionOrder.includes(name)) {
+        if (sectionOrder.length >= DIAGRAM_LIMITS.ganttSections) return null;
+        sectionOrder.push(name);
+      }
+      continue;
+    }
+    if (GANTT_DIRECTIVE.test(line)) continue;
+    const colon = line.indexOf(":");
+    if (colon < 0) continue;
+
+    const name = cleanLabel(unquoteXYLabel(line.slice(0, colon)), `Task ${drafts.length + 1}`);
+    let fields = line
+      .slice(colon + 1)
+      .split(",")
+      .map((part) => part.trim());
+    let milestone = false;
+    let done = false;
+    let active = false;
+    let crit = false;
+    while (fields.length && /^(?:done|active|crit|milestone)$/i.test(fields[0])) {
+      const tag = fields[0].toLowerCase();
+      if (tag === "done") done = true;
+      else if (tag === "active") active = true;
+      else if (tag === "crit") crit = true;
+      else milestone = true;
+      fields.shift();
+    }
+    fields = fields.filter((part) => part !== "").slice(0, 4);
+    if (fields.length < 1 || fields.length > 3) return null;
+
+    const isStartToken = (token: string) => parseGanttDate(token) !== null || GANTT_AFTER.test(token);
+    let id: string | null = null;
+    let startToken: string | null = null;
+    let endToken: string | null = null;
+    if (fields.length === 3) {
+      id = fields[0];
+      startToken = fields[1];
+      endToken = fields[2];
+      if (!isStartToken(startToken)) return null;
+    } else if (fields.length === 2) {
+      if (isStartToken(fields[0])) {
+        startToken = fields[0];
+        endToken = fields[1];
+      } else {
+        id = fields[0];
+        endToken = fields[1];
+      }
+    } else {
+      const single = fields[0];
+      if (parseGanttDurationDays(single) !== null) {
+        endToken = single;
+      } else if (isStartToken(single)) {
+        startToken = single;
+        endToken = single;
+      } else {
+        return null;
+      }
+    }
+
+    let startDay: number | null = null;
+    let afterId: string | null = null;
+    if (startToken !== null) {
+      const date = parseGanttDate(startToken);
+      if (date !== null) {
+        startDay = date;
+      } else {
+        const after = GANTT_AFTER.exec(startToken);
+        if (!after) return null;
+        afterId = after[1];
+      }
+    }
+
+    let endDay: number | null = null;
+    let duration: number | null = null;
+    if (endToken !== null) {
+      const date = parseGanttDate(endToken);
+      if (date !== null) {
+        endDay = date;
+      } else {
+        duration = parseGanttDurationDays(endToken);
+        if (duration === null) return null;
+      }
+    }
+    if (startDay === null && afterId === null && duration === null && endDay !== null) {
+      // A lone end date is the start of a one-day task.
+      startDay = endDay;
+    }
+
+    let taskId: string;
+    if (id !== null) {
+      taskId = id;
+    } else {
+      let counter = drafts.length;
+      do {
+        taskId = `t${counter}`;
+        counter += 1;
+      } while (seenIds.has(taskId));
+    }
+    if (!/^[A-Za-z0-9_.-]+$/.test(taskId) || taskId.length > 64) return null;
+    if (seenIds.has(taskId)) return null;
+    seenIds.add(taskId);
+
+    if (drafts.length >= DIAGRAM_LIMITS.ganttTasks) return null;
+    drafts.push({
+      id: taskId,
+      name,
+      section: currentSection,
+      milestone,
+      status: crit ? "crit" : active ? "active" : done ? "done" : "normal",
+      startDay,
+      afterId,
+      endDay,
+      duration,
+    });
+  }
+
+  if (!drafts.length) return null;
+
+  let sections: string[] = [];
+  if (sectionOrder.length > 0) {
+    for (const draft of drafts) if (!draft.section) draft.section = "Other";
+    if (drafts.some((draft) => draft.section === "Other") && !sectionOrder.includes("Other")) {
+      if (sectionOrder.length >= DIAGRAM_LIMITS.ganttSections) return null;
+      sectionOrder.push("Other");
+    }
+    sections = sectionOrder.filter((name) => drafts.some((draft) => draft.section === name));
+  }
+
+  const resolved = new Map<string, { start: number; end: number }>();
+  const rawTasks: Array<{ draft: (typeof drafts)[number]; start: number; end: number }> = [];
+  let previousEnd: number | null = null;
+  for (const draft of drafts) {
+    let start: number | null;
+    if (draft.afterId !== null) {
+      const reference = resolved.get(draft.afterId);
+      if (!reference) return null;
+      start = reference.end;
+    } else if (draft.startDay !== null) {
+      start = draft.startDay;
+    } else {
+      start = previousEnd;
+    }
+    if (start === null) return null;
+    let end = draft.endDay;
+    if (end === null && draft.duration !== null) end = start + draft.duration;
+    if (end === null) end = draft.milestone ? start : start + 1;
+    if (end < start) return null;
+    resolved.set(draft.id, { start, end });
+    previousEnd = end;
+    rawTasks.push({ draft, start, end });
+  }
+
+  const minDay = Math.min(...rawTasks.map((task) => task.start));
+  const maxDay = Math.max(...rawTasks.map((task) => task.end));
+  const span = maxDay - minDay;
+  if (!Number.isFinite(span) || span > DIAGRAM_LIMITS.ganttSpanDays) return null;
+  const chartSpan = Math.max(span, 1);
+
+  const tasks: DiagramGanttTask[] = rawTasks.map(({ draft, start, end }, index) => {
+    const sectionIndex = sections.indexOf(draft.section);
+    const color =
+      draft.status === "crit"
+        ? GANTT_CRIT_COLOR
+        : sections.length > 0
+          ? DIAGRAM_PALETTE[Math.max(0, sectionIndex) % DIAGRAM_PALETTE.length]
+          : DIAGRAM_PALETTE[index % DIAGRAM_PALETTE.length];
+    return {
+      id: draft.id,
+      name: draft.name,
+      section: draft.section,
+      start: start - minDay,
+      end: end - minDay,
+      milestone: draft.milestone,
+      status: draft.status,
+      color,
+    };
+  });
+
+  const height =
+    GANTT_METRICS.top +
+    (sections.length > 0 ? sections.length * GANTT_METRICS.sectionHeight : 0) +
+    tasks.length * GANTT_METRICS.rowHeight +
+    GANTT_METRICS.axisHeight;
+
+  return fitCanvas({
+    kind: "mermaid",
+    title: "Mermaid Gantt chart",
+    width: GANTT_METRICS.width,
+    height,
+    nodes: [],
+    edges: [],
+    gantt: { title, startDay: minDay, span: chartSpan, sections, tasks },
+  });
+}
+
 function parseMermaid(source: string): DiagramSpec | null {
   const lines = source
     .split(/\r?\n/)
@@ -1285,6 +1588,7 @@ function parseMermaid(source: string): DiagramSpec | null {
   if (/^erDiagram\b/.test(lines[0])) return parseMermaidEr(lines.slice(1));
   if (/^pie\b/i.test(lines[0])) return parseMermaidPie(lines);
   if (/^xychart\b/i.test(lines[0])) return parseMermaidXYChart(lines);
+  if (/^gantt\b/i.test(lines[0])) return parseMermaidGantt(lines);
   return null;
 }
 

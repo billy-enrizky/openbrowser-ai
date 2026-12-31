@@ -495,6 +495,39 @@ describe("RichText rendering", () => {
     expect(svg?.querySelectorAll(".rich-diagram-xy-legend-label")).toHaveLength(2);
   });
 
+  it("renders a mermaid gantt chart with sections, bars, and a milestone as a local SVG", async () => {
+    await render(
+      [
+        "```mermaid",
+        "gantt",
+        '  title "Release plan"',
+        "  dateFormat YYYY-MM-DD",
+        "  section Build",
+        "  Draft plan :done, d1, 2026-01-05, 2d",
+        "  Build :active, b1, after d1, 4d",
+        "  section Ship",
+        "  Announce :milestone, m1, 2026-01-12, 0d",
+        "```",
+      ].join("\n"),
+    );
+    const figure = container.querySelector<HTMLElement>("[data-testid=rich-diagram]");
+    expect(figure).not.toBeNull();
+    expect(figure?.getAttribute("data-diagram-kind")).toBe("mermaid");
+    expect(figure?.getAttribute("data-diagram-gantt-tasks")).toBe("3");
+    expect(figure?.getAttribute("data-diagram-gantt-sections")).toBe("2");
+    expect(figure?.textContent).toContain("3 tasks · 2 sections");
+    const svg = figure?.querySelector("svg[role=img]");
+    expect(svg?.querySelector("title")?.textContent).toContain("Mermaid Gantt chart");
+    expect(svg?.textContent).toContain("Release plan");
+    expect(svg?.textContent).toContain("Build");
+    expect(svg?.textContent).toContain("Ship");
+    expect(svg?.textContent).toContain("Draft plan");
+    expect(svg?.querySelectorAll(".rich-diagram-gantt-bar")).toHaveLength(2);
+    expect(svg?.querySelectorAll(".rich-diagram-gantt-milestone")).toHaveLength(1);
+    expect(svg?.querySelectorAll(".rich-diagram-gantt-section")).toHaveLength(2);
+    expect(svg?.querySelectorAll(".rich-diagram-gantt-tick").length).toBeGreaterThanOrEqual(2);
+  });
+
   it("renders drawio and excalidraw fences through the same safe diagram path", async () => {
     const drawio = `<mxGraphModel><root><mxCell id="a" value="Start" vertex="1" parent="1"><mxGeometry x="10" y="10" width="120" height="50" as="geometry"/></mxCell></root></mxGraphModel>`;
     await render(["```drawio", drawio, "```"].join("\n"));
