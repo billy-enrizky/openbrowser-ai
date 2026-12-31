@@ -15,10 +15,10 @@
     "retained_ego_lite_cold_resources": "4db3e8314238a3305cda86696abe906c8527565c2a0477c5fa903ef1afada3aa",
     "retained_typing_send_keys": "6a2faafc44fde90320fa7ca8514fbaa35bf4171d0406c1e4eca9714f285f66dd",
     "retained_typing_send_keys_raw": "8b09a40301e27b1784787e4af4a590989905e64fa00f749cea629c86cab33d7f",
-    "scraping_latency": "162f51191cc04ead56a40a0b98aeece2d7782222e93c27c49930e2ff843513b4",
-    "scraping_latency_raw": "cff4d3dd93b6ff6e0770523c0d71e911c1356697ea51b95a6e3e8adff63e9195",
-    "scraping_resources": "3aacf5d203dd50a663e878aeb9b826f0deb3f9014045b255d726cbdeb6820fd8",
-    "scraping_resources_raw": "2b87cef52eb6cac2bf0c05fe7d18dde5ed0db52eb6d3270bb66f9c10aa7ae713"
+    "scraping_latency": "da211a76fd3a6fc80a8b64057f543377d4117475e02cf09d9d87ee7e3eef8e1d",
+    "scraping_latency_raw": "95a36dc8225c57407829407c796bb3becbae91d54306c1b0900f064a38382caa",
+    "scraping_resources": "75efc6b664a733117f0ded13bde01d84e3faec61d8ebb1e70868655dca33d80e",
+    "scraping_resources_raw": "4c9e2b5edcda459648f15ee38f3b9972f955fb0918c45fbaabe93e4027a2da33"
   },
   "artifacts": {
     "cohort_load_receipt": "benchmarks/interactive/results/results-cohort-nine-arm-load-receipt.json",
@@ -36,10 +36,10 @@
     "retained_ego_lite_cold_resources": "benchmarks/interactive/results/results-cold-resources-eight-arm-ob209-n5.jsonl",
     "retained_typing_send_keys": "benchmarks/interactive/results/results-typing-send-keys-ob209-2026-12-17-n10.summary.json",
     "retained_typing_send_keys_raw": "benchmarks/interactive/results/results-typing-send-keys-ob209-2026-12-17-n10.jsonl",
-    "scraping_latency": "benchmarks/scraping/results/results-scraping-latency-nine-arm-ob263-2026-12-29.json",
-    "scraping_latency_raw": "benchmarks/scraping/results/results-scraping-latency-nine-arm-ob263-2026-12-29.jsonl",
-    "scraping_resources": "benchmarks/scraping/results/results-scraping-resources-nine-arm-ob263-2026-12-29.json",
-    "scraping_resources_raw": "benchmarks/scraping/results/results-scraping-resources-nine-arm-ob263-2026-12-29.jsonl"
+    "scraping_latency": "benchmarks/scraping/results/results-scraping-latency-nine-arm-ob263-2026-12-30.json",
+    "scraping_latency_raw": "benchmarks/scraping/results/results-scraping-latency-nine-arm-ob263-2026-12-30.jsonl",
+    "scraping_resources": "benchmarks/scraping/results/results-scraping-resources-nine-arm-ob263-2026-12-30.json",
+    "scraping_resources_raw": "benchmarks/scraping/results/results-scraping-resources-nine-arm-ob263-2026-12-30.jsonl"
   },
   "browser": "Google Chrome for Testing 159.0.8154.112",
   "comparators": {
@@ -102,9 +102,9 @@
       "python": "3.12.3"
     },
     "scraping": {
-      "fingerprint_sha256": "f68f5b66badd033c269d34d4ecfa6a4680d8c0598935ffd1c529d8cebfe9f5a9",
+      "fingerprint_sha256": "2f3d6dbc7a3b913a4658342b25acceb697339ad3a09be8b12aa105d8e4a152e4",
       "machine": "x86_64",
-      "platform": "Linux-7.0.0-1020-azure-x86_64-with-glibc2.39",
+      "platform": "Linux-7.0.0-1018-aws-x86_64-with-glibc2.39",
       "python": "3.12.3"
     }
   },
@@ -1702,13 +1702,13 @@
       }
     }
   },
-  "last_updated": "December 29, 2026",
+  "last_updated": "December 30, 2026",
   "load": {
     "peaks": {
       "cold": 1.796,
       "cold_resources": 2.81,
-      "scrape_latency": 2.12060546875,
-      "scrape_resources": 2.6572265625,
+      "scrape_latency": 1.3515625,
+      "scrape_resources": 1.3515625,
       "warm": 1.191,
       "warm_resources": 1.19
     },
@@ -1824,39 +1824,39 @@
             "p95_ms": 767.221
           },
           "firecrawl-local": {
-            "p50_ms": 619.56677,
-            "p95_ms": 653.406278,
-            "p99_ms": 653.406278
+            "p50_ms": 586.587875,
+            "p95_ms": 592.87152,
+            "p99_ms": 592.87152
           },
           "lightpanda": {
-            "p50_ms": 42.575171,
-            "p95_ms": 44.85796,
-            "p99_ms": 44.85796
+            "p50_ms": 231.226581,
+            "p95_ms": 495.152922,
+            "p99_ms": 495.152922
           },
           "openbrowser-full": {
-            "p50_ms": 3.837729,
-            "p95_ms": 4.359669,
-            "p99_ms": 4.359669
+            "p50_ms": 2.333352,
+            "p95_ms": 2.603804,
+            "p99_ms": 2.603804
           },
           "openbrowser-lightweight": {
-            "p50_ms": 3.273994,
-            "p95_ms": 5.850514,
-            "p99_ms": 5.850514
+            "p50_ms": 2.27579,
+            "p95_ms": 3.316318,
+            "p99_ms": 3.316318
           },
           "openbrowser-no-render": {
-            "p50_ms": 3.640523,
-            "p95_ms": 4.683891,
-            "p99_ms": 4.683891
+            "p50_ms": 1.918113,
+            "p95_ms": 3.463935,
+            "p99_ms": 3.463935
           },
           "playwright-cli": {
-            "p50_ms": 476.963158,
-            "p95_ms": 483.793261,
-            "p99_ms": 483.793261
+            "p50_ms": 337.96877,
+            "p95_ms": 342.279541,
+            "p99_ms": 342.279541
           },
           "playwright-mcp": {
-            "p50_ms": 97.450018,
-            "p95_ms": 106.752926,
-            "p99_ms": 106.752926
+            "p50_ms": 69.53012,
+            "p95_ms": 77.866635,
+            "p99_ms": 77.866635
           }
         },
         "js_list": {
@@ -1865,39 +1865,39 @@
             "p95_ms": 653.749
           },
           "firecrawl-local": {
-            "p50_ms": 587.561751,
-            "p95_ms": 594.00812,
-            "p99_ms": 594.00812
+            "p50_ms": 564.636649,
+            "p95_ms": 570.234906,
+            "p99_ms": 570.234906
           },
           "lightpanda": {
-            "p50_ms": 40.490541,
-            "p95_ms": 44.067863,
-            "p99_ms": 44.067863
+            "p50_ms": 181.387778,
+            "p95_ms": 367.663698,
+            "p99_ms": 367.663698
           },
           "openbrowser-full": {
-            "p50_ms": 5.554521,
-            "p95_ms": 6.773184,
-            "p99_ms": 6.773184
+            "p50_ms": 3.786346,
+            "p95_ms": 4.413428,
+            "p99_ms": 4.413428
           },
           "openbrowser-lightweight": {
-            "p50_ms": 5.149457,
-            "p95_ms": 8.335077,
-            "p99_ms": 8.335077
+            "p50_ms": 3.751133,
+            "p95_ms": 9.753011,
+            "p99_ms": 9.753011
           },
           "openbrowser-no-render": {
-            "p50_ms": 5.786108,
-            "p95_ms": 10.209564,
-            "p99_ms": 10.209564
+            "p50_ms": 4.066739,
+            "p95_ms": 5.634855,
+            "p99_ms": 5.634855
           },
           "playwright-cli": {
-            "p50_ms": 443.550795,
-            "p95_ms": 471.403655,
-            "p99_ms": 471.403655
+            "p50_ms": 311.564617,
+            "p95_ms": 325.122013,
+            "p99_ms": 325.122013
           },
           "playwright-mcp": {
-            "p50_ms": 68.325483,
-            "p95_ms": 77.51721,
-            "p99_ms": 77.51721
+            "p50_ms": 58.472237,
+            "p95_ms": 64.149332,
+            "p99_ms": 64.149332
           }
         },
         "pagination": {
@@ -1906,39 +1906,39 @@
             "p95_ms": 1310.536
           },
           "firecrawl-local": {
-            "p50_ms": 8.417513,
-            "p95_ms": 15.57685,
-            "p99_ms": 15.57685
+            "p50_ms": 6.742511,
+            "p95_ms": 7.779084,
+            "p99_ms": 7.779084
           },
           "lightpanda": {
-            "p50_ms": 166.430332,
-            "p95_ms": 284.009062,
-            "p99_ms": 284.009062
+            "p50_ms": 1035.090931,
+            "p95_ms": 1231.951285,
+            "p99_ms": 1231.951285
           },
           "openbrowser-full": {
-            "p50_ms": 6.602052,
-            "p95_ms": 7.347505,
-            "p99_ms": 7.347505
+            "p50_ms": 4.838417,
+            "p95_ms": 6.581464,
+            "p99_ms": 6.581464
           },
           "openbrowser-lightweight": {
-            "p50_ms": 6.725371,
-            "p95_ms": 6.885639,
-            "p99_ms": 6.885639
+            "p50_ms": 4.960882,
+            "p95_ms": 5.082755,
+            "p99_ms": 5.082755
           },
           "openbrowser-no-render": {
-            "p50_ms": 6.841179,
-            "p95_ms": 12.281998,
-            "p99_ms": 12.281998
+            "p50_ms": 5.330206,
+            "p95_ms": 6.076403,
+            "p99_ms": 6.076403
           },
           "playwright-cli": {
-            "p50_ms": 717.140459,
-            "p95_ms": 747.991317,
-            "p99_ms": 747.991317
+            "p50_ms": 562.281618,
+            "p95_ms": 574.834451,
+            "p99_ms": 574.834451
           },
           "playwright-mcp": {
-            "p50_ms": 336.738955,
-            "p95_ms": 387.259144,
-            "p99_ms": 387.259144
+            "p50_ms": 304.153324,
+            "p95_ms": 309.879366,
+            "p99_ms": 309.879366
           }
         },
         "static_article": {
@@ -1947,39 +1947,39 @@
             "p95_ms": 721.657
           },
           "firecrawl-local": {
-            "p50_ms": 2.826785,
-            "p95_ms": 4.664513,
-            "p99_ms": 4.664513
+            "p50_ms": 2.317823,
+            "p95_ms": 2.601336,
+            "p99_ms": 2.601336
           },
           "lightpanda": {
-            "p50_ms": 36.66077,
-            "p95_ms": 42.039623,
-            "p99_ms": 42.039623
+            "p50_ms": 190.42756,
+            "p95_ms": 230.17394,
+            "p99_ms": 230.17394
           },
           "openbrowser-full": {
-            "p50_ms": 1.789696,
-            "p95_ms": 2.126065,
-            "p99_ms": 2.126065
+            "p50_ms": 1.361423,
+            "p95_ms": 1.829716,
+            "p99_ms": 1.829716
           },
           "openbrowser-lightweight": {
-            "p50_ms": 1.787783,
-            "p95_ms": 3.27176,
-            "p99_ms": 3.27176
+            "p50_ms": 1.414959,
+            "p95_ms": 1.499368,
+            "p99_ms": 1.499368
           },
           "openbrowser-no-render": {
-            "p50_ms": 2.006181,
-            "p95_ms": 2.300195,
-            "p99_ms": 2.300195
+            "p50_ms": 1.309899,
+            "p95_ms": 1.915043,
+            "p99_ms": 1.915043
           },
           "playwright-cli": {
-            "p50_ms": 387.870417,
-            "p95_ms": 391.111168,
-            "p99_ms": 391.111168
+            "p50_ms": 273.274532,
+            "p95_ms": 278.823529,
+            "p99_ms": 278.823529
           },
           "playwright-mcp": {
-            "p50_ms": 41.722954,
-            "p95_ms": 45.467331,
-            "p99_ms": 45.467331
+            "p50_ms": 28.089098,
+            "p95_ms": 36.162955,
+            "p99_ms": 36.162955
           }
         },
         "table": {
@@ -1988,39 +1988,39 @@
             "p95_ms": 706.871
           },
           "firecrawl-local": {
-            "p50_ms": 6.726521,
-            "p95_ms": 9.4405,
-            "p99_ms": 9.4405
+            "p50_ms": 5.105015,
+            "p95_ms": 5.441147,
+            "p99_ms": 5.441147
           },
           "lightpanda": {
-            "p50_ms": 35.024986,
-            "p95_ms": 39.281559,
-            "p99_ms": 39.281559
+            "p50_ms": 186.061004,
+            "p95_ms": 204.90643,
+            "p99_ms": 204.90643
           },
           "openbrowser-full": {
-            "p50_ms": 2.660922,
-            "p95_ms": 3.019528,
-            "p99_ms": 3.019528
+            "p50_ms": 1.998119,
+            "p95_ms": 2.435173,
+            "p99_ms": 2.435173
           },
           "openbrowser-lightweight": {
-            "p50_ms": 2.67164,
-            "p95_ms": 3.556459,
-            "p99_ms": 3.556459
+            "p50_ms": 2.099771,
+            "p95_ms": 2.431842,
+            "p99_ms": 2.431842
           },
           "openbrowser-no-render": {
-            "p50_ms": 2.790635,
-            "p95_ms": 3.385549,
-            "p99_ms": 3.385549
+            "p50_ms": 2.097752,
+            "p95_ms": 2.595936,
+            "p99_ms": 2.595936
           },
           "playwright-cli": {
-            "p50_ms": 414.574727,
-            "p95_ms": 428.233646,
-            "p99_ms": 428.233646
+            "p50_ms": 300.646326,
+            "p95_ms": 305.541545,
+            "p99_ms": 305.541545
           },
           "playwright-mcp": {
-            "p50_ms": 62.627046,
-            "p95_ms": 72.149391,
-            "p99_ms": 72.149391
+            "p50_ms": 47.80609,
+            "p95_ms": 51.465324,
+            "p99_ms": 51.465324
           }
         }
       },
@@ -2064,7 +2064,7 @@
         "openbrowser-no-render": {
           "firecrawl-local": {
             "pairs": 25,
-            "wins": 24
+            "wins": 25
           },
           "lightpanda": {
             "pairs": 25,
@@ -2085,16 +2085,16 @@
       "source_commit": "5cbb5269864e689add60bf4ada954b01b282fb0e",
       "warmups": 1,
       "winners": {
-        "asset_heavy:p50_ms": "openbrowser-lightweight",
+        "asset_heavy:p50_ms": "openbrowser-no-render",
         "asset_heavy:p95_ms": "openbrowser-full",
         "js_list:p50_ms": "openbrowser-lightweight",
         "js_list:p95_ms": "openbrowser-full",
         "pagination:p50_ms": "openbrowser-full",
         "pagination:p95_ms": "openbrowser-lightweight",
-        "static_article:p50_ms": "openbrowser-lightweight",
-        "static_article:p95_ms": "openbrowser-full",
+        "static_article:p50_ms": "openbrowser-no-render",
+        "static_article:p95_ms": "openbrowser-lightweight",
         "table:p50_ms": "openbrowser-full",
-        "table:p95_ms": "openbrowser-full"
+        "table:p95_ms": "openbrowser-lightweight"
       }
     },
     "resources": {
@@ -2102,53 +2102,53 @@
       "cpu": {
         "asset_heavy": {
           "ego-lite": 686.046,
-          "firecrawl-local": 350.0,
-          "lightpanda": 10.0,
-          "openbrowser-full": 0.0,
-          "openbrowser-lightweight": 10.0,
-          "openbrowser-no-render": 0.0,
-          "playwright-cli": 230.0,
-          "playwright-mcp": 200.0
+          "firecrawl-local": 221.772,
+          "lightpanda": 33.452,
+          "openbrowser-full": 1.604,
+          "openbrowser-lightweight": 2.103,
+          "openbrowser-no-render": 2.037,
+          "playwright-cli": 163.34,
+          "playwright-mcp": 150.381
         },
         "js_list": {
           "ego-lite": 627.41,
-          "firecrawl-local": 240.0,
-          "lightpanda": 10.0,
-          "openbrowser-full": 10.0,
-          "openbrowser-lightweight": 0.0,
-          "openbrowser-no-render": 0.0,
-          "playwright-cli": 120.0,
-          "playwright-mcp": 110.0
+          "firecrawl-local": 178.975,
+          "lightpanda": 34.119,
+          "openbrowser-full": 3.201,
+          "openbrowser-lightweight": 3.228,
+          "openbrowser-no-render": 3.277,
+          "playwright-cli": 104.741,
+          "playwright-mcp": 90.557
         },
         "pagination": {
           "ego-lite": 1114.961,
-          "firecrawl-local": 0.0,
-          "lightpanda": 30.0,
-          "openbrowser-full": 0.0,
-          "openbrowser-lightweight": 0.0,
-          "openbrowser-no-render": 0.0,
-          "playwright-cli": 580.0,
-          "playwright-mcp": 560.0
+          "firecrawl-local": 4.282,
+          "lightpanda": 13.939,
+          "openbrowser-full": 2.061,
+          "openbrowser-lightweight": 2.18,
+          "openbrowser-no-render": 2.074,
+          "playwright-cli": 417.637,
+          "playwright-mcp": 395.852
         },
         "static_article": {
           "ego-lite": 562.673,
-          "firecrawl-local": 0.0,
-          "lightpanda": 20.0,
-          "openbrowser-full": 0.0,
-          "openbrowser-lightweight": 0.0,
-          "openbrowser-no-render": 0.0,
-          "playwright-cli": 80.0,
-          "playwright-mcp": 60.0
+          "firecrawl-local": 1.912,
+          "lightpanda": 7.282,
+          "openbrowser-full": 0.406,
+          "openbrowser-lightweight": 0.382,
+          "openbrowser-no-render": 0.418,
+          "playwright-cli": 61.062,
+          "playwright-mcp": 50.247
         },
         "table": {
           "ego-lite": 572.087,
-          "firecrawl-local": 0.0,
-          "lightpanda": 10.0,
-          "openbrowser-full": 0.0,
-          "openbrowser-lightweight": 0.0,
-          "openbrowser-no-render": 0.0,
-          "playwright-cli": 130.0,
-          "playwright-mcp": 110.0
+          "firecrawl-local": 5.833,
+          "lightpanda": 9.362,
+          "openbrowser-full": 1.896,
+          "openbrowser-lightweight": 2.248,
+          "openbrowser-no-render": 2.253,
+          "playwright-cli": 98.871,
+          "playwright-mcp": 78.165
         }
       },
       "latency": {
@@ -2158,32 +2158,32 @@
             "p95_ms": 847.951
           },
           "firecrawl-local": {
-            "p50_ms": 634.377,
-            "p95_ms": 647.481
+            "p50_ms": 590.348,
+            "p95_ms": 593.047
           },
           "lightpanda": {
-            "p50_ms": 32.21,
-            "p95_ms": 32.92
+            "p50_ms": 182.723,
+            "p95_ms": 262.318
           },
           "openbrowser-full": {
-            "p50_ms": 4.386,
-            "p95_ms": 4.427
+            "p50_ms": 2.098,
+            "p95_ms": 2.577
           },
           "openbrowser-lightweight": {
-            "p50_ms": 4.643,
-            "p95_ms": 4.664
+            "p50_ms": 2.537,
+            "p95_ms": 2.883
           },
           "openbrowser-no-render": {
-            "p50_ms": 4.525,
-            "p95_ms": 4.704
+            "p50_ms": 2.483,
+            "p95_ms": 2.863
           },
           "playwright-cli": {
-            "p50_ms": 484.171,
-            "p95_ms": 499.953
+            "p50_ms": 345.897,
+            "p95_ms": 358.777
           },
           "playwright-mcp": {
-            "p50_ms": 93.011,
-            "p95_ms": 97.197
+            "p50_ms": 72.218,
+            "p95_ms": 74.729
           }
         },
         "js_list": {
@@ -2192,32 +2192,32 @@
             "p95_ms": 756.055
           },
           "firecrawl-local": {
-            "p50_ms": 598.977,
-            "p95_ms": 603.653
+            "p50_ms": 568.872,
+            "p95_ms": 571.575
           },
           "lightpanda": {
-            "p50_ms": 34.951,
-            "p95_ms": 43.872
+            "p50_ms": 204.386,
+            "p95_ms": 233.347
           },
           "openbrowser-full": {
-            "p50_ms": 6.0,
-            "p95_ms": 6.065
+            "p50_ms": 3.844,
+            "p95_ms": 3.939
           },
           "openbrowser-lightweight": {
-            "p50_ms": 6.076,
-            "p95_ms": 7.792
+            "p50_ms": 4.041,
+            "p95_ms": 4.277
           },
           "openbrowser-no-render": {
-            "p50_ms": 6.01,
-            "p95_ms": 6.163
+            "p50_ms": 4.042,
+            "p95_ms": 4.44
           },
           "playwright-cli": {
-            "p50_ms": 442.924,
-            "p95_ms": 447.075
+            "p50_ms": 323.484,
+            "p95_ms": 333.676
           },
           "playwright-mcp": {
-            "p50_ms": 64.491,
-            "p95_ms": 69.566
+            "p50_ms": 53.25,
+            "p95_ms": 55.371
           }
         },
         "pagination": {
@@ -2226,32 +2226,32 @@
             "p95_ms": 1645.494
           },
           "firecrawl-local": {
-            "p50_ms": 9.201,
-            "p95_ms": 9.865
+            "p50_ms": 8.139,
+            "p95_ms": 8.666
           },
           "lightpanda": {
-            "p50_ms": 167.189,
-            "p95_ms": 186.342
+            "p50_ms": 974.297,
+            "p95_ms": 1011.933
           },
           "openbrowser-full": {
-            "p50_ms": 5.475,
-            "p95_ms": 5.952
+            "p50_ms": 3.639,
+            "p95_ms": 3.864
           },
           "openbrowser-lightweight": {
-            "p50_ms": 5.625,
-            "p95_ms": 5.688
+            "p50_ms": 3.779,
+            "p95_ms": 4.04
           },
           "openbrowser-no-render": {
-            "p50_ms": 5.54,
-            "p95_ms": 5.903
+            "p50_ms": 3.599,
+            "p95_ms": 4.057
           },
           "playwright-cli": {
-            "p50_ms": 739.299,
-            "p95_ms": 816.944
+            "p50_ms": 561.031,
+            "p95_ms": 592.556
           },
           "playwright-mcp": {
-            "p50_ms": 354.705,
-            "p95_ms": 370.44
+            "p50_ms": 304.619,
+            "p95_ms": 320.678
           }
         },
         "static_article": {
@@ -2260,32 +2260,32 @@
             "p95_ms": 616.263
           },
           "firecrawl-local": {
-            "p50_ms": 2.874,
-            "p95_ms": 3.081
+            "p50_ms": 2.963,
+            "p95_ms": 5.069
           },
           "lightpanda": {
-            "p50_ms": 34.518,
-            "p95_ms": 39.142
+            "p50_ms": 198.757,
+            "p95_ms": 242.675
           },
           "openbrowser-full": {
-            "p50_ms": 1.31,
-            "p95_ms": 1.399
+            "p50_ms": 0.852,
+            "p95_ms": 0.917
           },
           "openbrowser-lightweight": {
-            "p50_ms": 1.095,
-            "p95_ms": 1.17
+            "p50_ms": 0.884,
+            "p95_ms": 1.015
           },
           "openbrowser-no-render": {
-            "p50_ms": 1.294,
-            "p95_ms": 1.355
+            "p50_ms": 0.983,
+            "p95_ms": 1.084
           },
           "playwright-cli": {
-            "p50_ms": 396.543,
-            "p95_ms": 406.067
+            "p50_ms": 279.953,
+            "p95_ms": 282.181
           },
           "playwright-mcp": {
-            "p50_ms": 38.158,
-            "p95_ms": 44.678
+            "p50_ms": 21.405,
+            "p95_ms": 24.558
           }
         },
         "table": {
@@ -2294,114 +2294,114 @@
             "p95_ms": 725.076
           },
           "firecrawl-local": {
-            "p50_ms": 6.39,
-            "p95_ms": 10.236
+            "p50_ms": 7.225,
+            "p95_ms": 7.366
           },
           "lightpanda": {
-            "p50_ms": 34.507,
-            "p95_ms": 35.344
+            "p50_ms": 192.529,
+            "p95_ms": 214.742
           },
           "openbrowser-full": {
-            "p50_ms": 5.166,
-            "p95_ms": 5.22
+            "p50_ms": 2.778,
+            "p95_ms": 3.186
           },
           "openbrowser-lightweight": {
-            "p50_ms": 5.091,
-            "p95_ms": 5.122
+            "p50_ms": 3.12,
+            "p95_ms": 3.385
           },
           "openbrowser-no-render": {
-            "p50_ms": 5.052,
-            "p95_ms": 5.19
+            "p50_ms": 3.121,
+            "p95_ms": 3.278
           },
           "playwright-cli": {
-            "p50_ms": 428.359,
-            "p95_ms": 439.415
+            "p50_ms": 310.079,
+            "p95_ms": 313.932
           },
           "playwright-mcp": {
-            "p50_ms": 53.35,
-            "p95_ms": 59.749
+            "p50_ms": 39.37,
+            "p95_ms": 45.172
           }
         }
       },
       "memory": {
         "asset_heavy": {
           "ego-lite": 1673.234,
-          "firecrawl-local": 3057.379,
-          "lightpanda": 229.074,
-          "openbrowser-full": 4.594,
+          "firecrawl-local": 3047.605,
+          "lightpanda": 122.445,
+          "openbrowser-full": 4.59,
           "openbrowser-lightweight": 4.582,
-          "openbrowser-no-render": 4.582,
-          "playwright-cli": 1431.637,
-          "playwright-mcp": 1439.461
+          "openbrowser-no-render": 4.586,
+          "playwright-cli": 1325.52,
+          "playwright-mcp": 1330.73
         },
         "js_list": {
           "ego-lite": 1753.031,
-          "firecrawl-local": 1997.562,
-          "lightpanda": 229.074,
-          "openbrowser-full": 4.594,
+          "firecrawl-local": 2106.145,
+          "lightpanda": 122.305,
+          "openbrowser-full": 4.59,
           "openbrowser-lightweight": 4.582,
-          "openbrowser-no-render": 4.582,
-          "playwright-cli": 1412.535,
-          "playwright-mcp": 1431.477
+          "openbrowser-no-render": 4.586,
+          "playwright-cli": 1343.508,
+          "playwright-mcp": 1343.152
         },
         "pagination": {
           "ego-lite": 1942.109,
-          "firecrawl-local": 28.809,
-          "lightpanda": 229.074,
-          "openbrowser-full": 4.047,
+          "firecrawl-local": 28.992,
+          "lightpanda": 122.305,
+          "openbrowser-full": 4.043,
           "openbrowser-lightweight": 4.035,
-          "openbrowser-no-render": 4.035,
-          "playwright-cli": 1345.547,
-          "playwright-mcp": 1352.391
+          "openbrowser-no-render": 4.039,
+          "playwright-cli": 1320.957,
+          "playwright-mcp": 1337.094
         },
         "static_article": {
           "ego-lite": 1801.234,
-          "firecrawl-local": 28.809,
-          "lightpanda": 229.074,
-          "openbrowser-full": 3.98,
+          "firecrawl-local": 29.027,
+          "lightpanda": 121.555,
+          "openbrowser-full": 3.977,
           "openbrowser-lightweight": 3.973,
-          "openbrowser-no-render": 3.973,
-          "playwright-cli": 1248.902,
-          "playwright-mcp": 1238.074
+          "openbrowser-no-render": 3.977,
+          "playwright-cli": 1241.324,
+          "playwright-mcp": 1241.035
         },
         "table": {
           "ego-lite": 1839.641,
-          "firecrawl-local": 34.871,
-          "lightpanda": 229.074,
-          "openbrowser-full": 4.055,
+          "firecrawl-local": 31.5,
+          "lightpanda": 122.305,
+          "openbrowser-full": 4.051,
           "openbrowser-lightweight": 4.043,
-          "openbrowser-no-render": 4.043,
-          "playwright-cli": 1392.25,
-          "playwright-mcp": 1408.238
+          "openbrowser-no-render": 4.047,
+          "playwright-cli": 1323.246,
+          "playwright-mcp": 1329.66
         }
       },
       "openbrowser_service_cpu_ms": {
-        "median_max": 10.0,
-        "median_min": 0.0,
-        "sample_maximum": 10.0
+        "median_max": 3.277,
+        "median_min": 0.382,
+        "sample_maximum": 3.456
       },
       "openbrowser_service_rss_mb": {
-        "median_max": 4.594,
+        "median_max": 4.59,
         "median_min": 3.973,
-        "sample_maximum": 4.594
+        "sample_maximum": 4.59
       },
       "paired_scoreboard_counts": {
         "cells": 240,
         "losses": 0,
-        "ties": 11,
+        "ties": 0,
         "unknowns": 0,
         "validation_errors": 0,
-        "wins": 229
+        "wins": 240
       },
       "rows": 175,
       "samples": 5,
       "scoreboard_counts": {
         "cells": 300,
         "losses": 0,
-        "ties": 11,
+        "ties": 0,
         "unknowns": 0,
         "validation_errors": 0,
-        "wins": 289
+        "wins": 300
       },
       "source_commit": "5cbb5269864e689add60bf4ada954b01b282fb0e",
       "warmups": 1

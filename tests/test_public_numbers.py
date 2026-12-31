@@ -94,8 +94,8 @@ def test_manifest_is_the_eight_arm_cohort_with_ego_lite() -> None:
     assert manifest["load"]["peaks"] == {
         "cold": 1.796,
         "cold_resources": 2.81,
-        "scrape_latency": 2.12060546875,
-        "scrape_resources": 2.6572265625,
+        "scrape_latency": 1.3515625,
+        "scrape_resources": 1.3515625,
         "warm": 1.191,
         "warm_resources": 1.19,
     }
@@ -271,22 +271,21 @@ def test_resource_and_scraping_claims_match_the_manifest() -> None:
     assert scraping["latency"]["samples"] == 5
     assert scraping["latency"]["warmups"] == 1
     assert scraping["latency"]["winners"] == {
-        "asset_heavy:p50_ms": "openbrowser-lightweight",
+        "asset_heavy:p50_ms": "openbrowser-no-render",
         "asset_heavy:p95_ms": "openbrowser-full",
         "js_list:p50_ms": "openbrowser-lightweight",
         "js_list:p95_ms": "openbrowser-full",
         "pagination:p50_ms": "openbrowser-full",
         "pagination:p95_ms": "openbrowser-lightweight",
-        "static_article:p50_ms": "openbrowser-lightweight",
-        "static_article:p95_ms": "openbrowser-full",
+        "static_article:p50_ms": "openbrowser-no-render",
+        "static_article:p95_ms": "openbrowser-lightweight",
         "table:p50_ms": "openbrowser-full",
-        "table:p95_ms": "openbrowser-full",
+        "table:p95_ms": "openbrowser-lightweight",
     }
     for arm in ("openbrowser-full", "openbrowser-lightweight", "openbrowser-no-render"):
         for comparator in ("firecrawl-local", "lightpanda", "playwright-cli", "playwright-mcp"):
-            expected_wins = 24 if (arm, comparator) == ("openbrowser-no-render", "firecrawl-local") else 25
             assert scraping["latency"]["pair_wins"][arm][comparator] == {
-                "wins": expected_wins,
+                "wins": 25,
                 "pairs": 25,
             }
         assert "ego-lite" not in scraping["latency"]["pair_wins"][arm]
@@ -300,39 +299,39 @@ def test_resource_and_scraping_claims_match_the_manifest() -> None:
     assert scraping["resources"]["all_ok"] is True
     assert scraping["resources"]["scoreboard_counts"] == {
         "cells": 300,
-        "wins": 289,
+        "wins": 300,
         "losses": 0,
-        "ties": 11,
+        "ties": 0,
         "unknowns": 0,
         "validation_errors": 0,
     }
     assert scraping["resources"]["paired_scoreboard_counts"] == {
         "cells": 240,
-        "wins": 229,
+        "wins": 240,
         "losses": 0,
-        "ties": 11,
+        "ties": 0,
         "unknowns": 0,
         "validation_errors": 0,
     }
     assert scraping["resources"]["openbrowser_service_rss_mb"] == {
-        "median_max": 4.594,
+        "median_max": 4.59,
         "median_min": 3.973,
-        "sample_maximum": 4.594,
+        "sample_maximum": 4.59,
     }
     assert scraping["resources"]["openbrowser_service_cpu_ms"] == {
-        "median_max": 10.0,
-        "median_min": 0.0,
-        "sample_maximum": 10.0,
+        "median_max": 3.277,
+        "median_min": 0.382,
+        "sample_maximum": 3.456,
     }
     assert scraping["resources"]["memory"]["asset_heavy"] == {
         "ego-lite": 1673.234,
-        "firecrawl-local": 3057.379,
-        "lightpanda": 229.074,
-        "openbrowser-full": 4.594,
+        "firecrawl-local": 3047.605,
+        "lightpanda": 122.445,
+        "openbrowser-full": 4.59,
         "openbrowser-lightweight": 4.582,
-        "openbrowser-no-render": 4.582,
-        "playwright-cli": 1431.637,
-        "playwright-mcp": 1439.461,
+        "openbrowser-no-render": 4.586,
+        "playwright-cli": 1325.52,
+        "playwright-mcp": 1330.73,
     }
     assert "lightpanda_strict_rss_mb" not in scraping["resources"]
     assert "strict_scoreboard_counts" not in scraping["resources"]

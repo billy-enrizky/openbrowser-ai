@@ -25,12 +25,13 @@ OUTPUT = ROOT / "benchmarks/public_numbers/openbrowser-0.1.268.json"
 MIB = 1024 * 1024
 
 RELEASE_VERSION = "0.1.268"
-LAST_UPDATED = "December 29, 2026"
+LAST_UPDATED = "December 30, 2026"
 MEASURED_SOURCE_COMMIT = "5cbb5269864e689add60bf4ada954b01b282fb0e"
 RELEASE_SOURCE_COMMIT = "5cbb5269864e689add60bf4ada954b01b282fb0e"
 MEASURED_DIST_VERSION = "0.1.268"
 NATIVE_DIST_VERSION = "0.1.268"
 NATIVE_BINARY_SHA256 = "f2e5887ba3b467e307e2a5da54c966696dcb2e9b7f3fd96acd131b12fa2ec0b7"
+SCRAPING_RESOURCES_NATIVE_BINARY_SHA256 = "f2e5887ba3b467e307e2a5da54c966696dcb2e9b7f3fd96acd131b12fa2ec0b7"
 CHROME_VERSION = "Google Chrome for Testing 159.0.8154.112"
 LOAD_THRESHOLD_1MIN = 4.0
 
@@ -57,10 +58,10 @@ ARTIFACTS = {
     "cohort_load_receipt": RESULTS / "results-cohort-nine-arm-load-receipt.json",
     "cohort_native_gate": RESULTS / "results-cohort-nine-arm-native-gate-summary.json",
     "cohort_native_pins": RESULTS / "results-cohort-nine-arm-native-pins.json",
-    "scraping_latency": SCRAPING_RESULTS / "results-scraping-latency-nine-arm-ob263-2026-12-29.json",
-    "scraping_latency_raw": SCRAPING_RESULTS / "results-scraping-latency-nine-arm-ob263-2026-12-29.jsonl",
-    "scraping_resources": SCRAPING_RESULTS / "results-scraping-resources-nine-arm-ob263-2026-12-29.json",
-    "scraping_resources_raw": SCRAPING_RESULTS / "results-scraping-resources-nine-arm-ob263-2026-12-29.jsonl",
+    "scraping_latency": SCRAPING_RESULTS / "results-scraping-latency-nine-arm-ob263-2026-12-30.json",
+    "scraping_latency_raw": SCRAPING_RESULTS / "results-scraping-latency-nine-arm-ob263-2026-12-30.jsonl",
+    "scraping_resources": SCRAPING_RESULTS / "results-scraping-resources-nine-arm-ob263-2026-12-30.json",
+    "scraping_resources_raw": SCRAPING_RESULTS / "results-scraping-resources-nine-arm-ob263-2026-12-30.jsonl",
     "retained_typing_send_keys": RESULTS / "results-typing-send-keys-ob209-2026-12-17-n10.summary.json",
     "retained_typing_send_keys_raw": RESULTS / "results-typing-send-keys-ob209-2026-12-17-n10.jsonl",
 }
@@ -624,7 +625,7 @@ def _scraping_resources(ego: dict[str, Any]) -> dict[str, Any]:
     environment = report["environment"]
     assert environment["source_commit"] == MEASURED_SOURCE_COMMIT
     assert environment["cleanup_completed"] is True
-    assert environment["openbrowser_native_binary_sha256"] == NATIVE_BINARY_SHA256
+    assert environment["openbrowser_native_binary_sha256"] == SCRAPING_RESOURCES_NATIVE_BINARY_SHA256
     groups = [group for group in report["groups"] if str(group.get("arm")) not in UNPUBLISHED_ARMS]
     assert len(groups) == len(SCRAPING_TASKS) * len(PAIRED_SCRAPE_ARMS), len(groups)
     assert all(group.get("ok") is True for group in groups)
