@@ -49,8 +49,8 @@ export interface AgentTabsPort {
 export interface AgentTabsPolicy {
   enabled: () => boolean;
   blocked: () => readonly string[];
-  nameOf: (tabId: number) => string | null;
-  setName: (tabId: number, name: string | null) => void;
+  nameOf: (tabId: number) => string | null | Promise<string | null>;
+  setName: (tabId: number, name: string | null) => void | Promise<void>;
 }
 
 export interface ClosedTab {
@@ -157,7 +157,7 @@ async function describe(port: AgentTabsPort, policy: AgentTabsPolicy, item: Port
   const group = item.groupId >= 0 ? await port.groupName(item.groupId) : null;
   return {
     tab_id: item.id,
-    name: policy.nameOf(item.id),
+    name: await policy.nameOf(item.id),
     title: item.title,
     address: publicAddress(item.url),
     window: item.windowId,
@@ -261,7 +261,7 @@ export const AGENT_TAB_TOOLS: Record<string, Tool> = {
     const found = await target(port, policy, id, false);
     if ("blocked" in found) return found.blocked;
     hooks.onUsed?.([id]);
-    policy.setName(id, name || null);
+    await policy.setName(id, name || null);
     return { tab_id: id, name: name || null, note: "The name shows inside OpenBrowser. Chrome does not let an extension rename the tab in the tab strip." };
   },
 

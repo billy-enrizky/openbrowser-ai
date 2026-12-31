@@ -296,23 +296,23 @@ describe("tabs_rename", () => {
     const { port } = fakePort([tab(1, "https://example.com/")]);
     const pol = policy();
     await ok(port, pol, "tabs_rename", { tab_id: 1, name: "  Flights  " });
-    expect(pol.nameOf(1)).toBe("Flights");
+    expect(await pol.nameOf(1)).toBe("Flights");
     await ok(port, pol, "tabs_rename", { tab_id: 1, name: "" });
-    expect(pol.nameOf(1)).toBeNull();
+    expect(await pol.nameOf(1)).toBeNull();
   });
 
   it("cuts a long name and removes control characters", async () => {
     const { port } = fakePort([tab(1, "https://example.com/")]);
     const pol = policy();
     await ok(port, pol, "tabs_rename", { tab_id: 1, name: `a\u0007${"b".repeat(200)}` });
-    expect(pol.nameOf(1)).toBe(`a${"b".repeat(79)}`);
+    expect(await pol.nameOf(1)).toBe(`a${"b".repeat(79)}`);
   });
 
   it("does not rename a tab on a blocked site", async () => {
     const { port } = fakePort([tab(1, "https://paypal.com/")]);
     const pol = policy();
     expect(await ok(port, pol, "tabs_rename", { tab_id: 1, name: "x" })).toEqual({ tab_id: 1, blocked: true });
-    expect(pol.nameOf(1)).toBeNull();
+    expect(await pol.nameOf(1)).toBeNull();
   });
 });
 
