@@ -121,6 +121,92 @@ describe("mermaid parsing", () => {
     expect(spec!.edges.map((edge) => edge.label)).toEqual(["", "start", ""]);
   });
 
+  it("parses class diagrams with members, annotations, relations, and labels", () => {
+    const source = [
+      "classDiagram",
+      "  class Animal {",
+      "    +String name",
+      "    +eat()",
+      "  }",
+      "  class Duck",
+      "  <<interface>> Swimmer",
+      "  Animal <|-- Duck : inherits",
+      "  Animal *-- Leg",
+      "  Animal o-- Wing",
+      "  Duck --> Pond : swims",
+      "  Swimmer ..> Duck",
+      "  Animal : +mating()",
+      '  note for Animal "ignored note"',
+    ].join("\n");
+    const spec = parseDiagram("mermaid", source);
+    expect(spec).not.toBeNull();
+    expect(spec!.title).toBe("Mermaid class diagram");
+    const ids = spec!.nodes.map((node) => node.id);
+    expect(ids).toEqual(expect.arrayContaining(["Animal", "Duck", "Swimmer", "Leg", "Wing", "Pond"]));
+    expect(ids).not.toContain("note");
+    const animal = spec!.nodes.find((node) => node.id === "Animal")!;
+    expect(animal.detail).toEqual(["+String name", "+eat()", "+mating()"]);
+    expect(animal.h).toBe(32 + 3 * 14 + 8);
+    expect(spec!.nodes.find((node) => node.id === "Swimmer")?.detail).toEqual(["<<interface>>"]);
+    expect(spec!.nodes.find((node) => node.id === "Duck")?.detail).toBeUndefined();
+
+    const center = (id: string) => {
+      const node = spec!.nodes.find((item) => item.id === id)!;
+      return { x: node.x + node.w / 2, y: node.y + node.h / 2 };
+    };
+    const inheritance = spec!.edges.find((edge) => edge.label === "inherits")!;
+    expect(inheritance.marker).toBe("triangle");
+    expect(inheritance.dashed).toBe(false);
+    expect(inheritance.x1).toBeCloseTo(center("Duck").x);
+    expect(inheritance.x2).toBeCloseTo(center("Animal").x);
+
+    const composition = spec!.edges.find((edge) => edge.marker === "filledDiamond")!;
+    expect(composition.x1).toBeCloseTo(center("Leg").x);
+    expect(composition.x2).toBeCloseTo(center("Animal").x);
+
+    expect(spec!.edges.find((edge) => edge.marker === "diamond")!.x1).toBeCloseTo(center("Wing").x);
+
+    const association = spec!.edges.find((edge) => edge.label === "swims")!;
+    expect(association.marker).toBe("arrow");
+    expect(association.dashed).toBe(false);
+    expect(association.x1).toBeCloseTo(center("Duck").x);
+
+    const dependency = spec!.edges.find((edge) => edge.dashed && edge.label === "")!;
+    expect(dependency.marker).toBe("arrow");
+    expect(dependency.x1).toBeCloseTo(center("Swimmer").x);
+    expect(dependency.x2).toBeCloseTo(center("Duck").x);
+
+    expect(spec!.edges).toHaveLength(5);
+    for (const node of spec!.nodes) {
+      expect(node.x).toBeGreaterThanOrEqual(0);
+      expect(node.y).toBeGreaterThanOrEqual(0);
+      expect(node.x + node.w).toBeLessThanOrEqual(spec!.width);
+      expect(node.y + node.h).toBeLessThanOrEqual(spec!.height);
+    }
+  });
+
+  it("caps class member rows and the class node count", () => {
+    const members = Array.from({ length: 30 }, (_, i) => `    +member${i}()`);
+    const many = Array.from({ length: 80 }, (_, i) => `  class C${i}`);
+    const source = ["classDiagram", "  class Big {", ...members, "  }", ...many].join("\n");
+    const spec = parseDiagram("mermaid", source);
+    expect(spec).not.toBeNull();
+    expect(spec!.nodes.find((node) => node.id === "Big")?.detail).toHaveLength(12);
+    expect(spec!.nodes.length).toBeLessThanOrEqual(DIAGRAM_LIMITS.nodes);
+  });
+
+  it("rejects an empty class diagram and strips hostile member markup", () => {
+    expect(parseDiagram("mermaid", "classDiagram")).toBeNull();
+    const spec = parseDiagram(
+      "mermaid",
+      ["classDiagram", "  class A {", "    +<script>window.__pwned=1</script>safe()", "  }"].join("\n"),
+    );
+    expect(spec).not.toBeNull();
+    const detail = spec!.nodes[0].detail ?? [];
+    expect(detail.join(" ")).toContain("safe()");
+    expect(detail.join(" ")).not.toContain("<script");
+  });
+
   it("strips tags and caps long labels", () => {
     const long = "x".repeat(400);
     const spec = parseDiagram("mermaid", `flowchart TD\n  A["<script>alert(1)</script>${long}"]`);
