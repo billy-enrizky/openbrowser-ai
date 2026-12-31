@@ -64,9 +64,18 @@ pub struct ThreadRecord {
     #[serde(default)]
     pub several_agents: bool,
     pub pr_url: Option<String>,
+    /// The session of an agent, from before OpenBrowser, that this thread goes on with.
+    #[serde(default)]
+    pub continues: Option<ContinuedSession>,
     pub messages: Vec<ThreadMessage>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ContinuedSession {
+    pub harness_id: String,
+    pub session_id: String,
 }
 
 /// The largest text of one message: 256 KiB plus the names of attached files.
@@ -173,6 +182,7 @@ impl ThreadAndQueueStore {
             permission_mode: text_field(payload, "permission_mode"),
             several_agents: payload["several_agents"].as_bool().unwrap_or(false),
             pr_url: text_field(payload, "pr_url"),
+            continues: None,
             messages: Vec::new(),
             created_at_ms: now,
             updated_at_ms: now,
@@ -182,6 +192,33 @@ impl ThreadAndQueueStore {
             .insert(id, ThreadQueueState::new(&rec.thread_id));
         self.save()?;
         Ok(rec)
+    }
+
+    /// Makes the thread that goes on with an earlier session, with its messages. A session has one thread.
+    pub fn continue_session(
+        &mut self,
+        session: ContinuedSession,
+        payload: &Value,
+        messages: &Value,
+    ) -> Result<ThreadRecord, String> {
+        let mut thread = self.create(payload)?;
+        let now = now_ms();
+        thread.continues = Some(session);
+        for message in messages.as_array().into_iter().flatten() {
+            let text = |name: &str| message[name].as_str().unwrap_or("").to_string();
+            thread.messages.push(ThreadMessage {
+                message_id: new_id(),
+                role: text("role"),
+                kind: "chat".into(),
+                content: text("content"),
+                created_at_ms: now,
+                metadata: json!({"earlier": true}),
+            });
+        }
+        self.threads
+            .insert(thread.thread_id.clone(), thread.clone());
+        self.save()?;
+        Ok(thread)
     }
 
     fn row_for(&self, t: &ThreadRecord) -> Value {

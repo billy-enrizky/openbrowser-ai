@@ -9,7 +9,7 @@ use crate::remote_transport::{open_remote_client, RemoteAuth, RemoteClient, Remo
 use crate::secrets::{default_secret_store, SecretStore};
 use crate::skills::{pinned_digest, SkillInstaller};
 use crate::state_stores::{
-    forget_old_runs, run_record_active, ParityDomainStore, SettingsAndMcpStore,
+    forget_old_runs, run_record_active, ContinuedSession, ParityDomainStore, SettingsAndMcpStore,
     TabActionAuditLedger, ThreadAndQueueStore,
 };
 use crate::store::{
@@ -3520,7 +3520,13 @@ fn spawn_thread_run(
             let mut continue_session = if side || retry {
                 None
             } else {
-                thread_session_to_continue(&s.domain.runs, &tid, &sel.harness_id)
+                let earlier = s.threads.threads.get(&tid);
+                let earlier = earlier.and_then(|thread| thread.continues.as_ref());
+                thread_session_to_continue(&s.domain.runs, &tid, &sel.harness_id).or_else(|| {
+                    earlier
+                        .filter(|session| session.harness_id == sel.harness_id)
+                        .map(|session| session.session_id.clone())
+                })
             };
             if let Some(session) = continue_session.as_deref() {
                 // Codex refuses `--subagents` and `--no-subagents` on resume, so a changed
@@ -8903,11 +8909,58 @@ async fn dispatch_rpc(
         "imports.sessions" => {
             let limit = page_number(&payload, "limit", 100, 1..=500)?;
             let offset = page_number(&payload, "offset", 0, 0..=usize::MAX)?;
-            Ok(state
-                .lock()
+            Ok(state.lock().await.imports.list_sessions(
+                payload["query"].as_str().unwrap_or(""),
+                payload["source"].as_str(),
+                limit,
+                offset,
+            ))
+        }
+        "history.continue" => {
+            let source = payload["source"].as_str().unwrap_or("").to_string();
+            let session_id = payload["session_id"].as_str().unwrap_or("");
+            let (read, redactor) = {
+                let s = state.lock().await;
+                let read = s.imports.earlier_reader(&source, session_id);
+                (read.map_err(map_err)?, s.redactor.clone())
+            };
+            let earlier = tokio::task::spawn_blocking(move || read(&redactor))
                 .await
-                .imports
-                .list_sessions("", None, limit, offset))
+                .map_err(|e| ("internal_error".into(), e.to_string()))?
+                .map_err(map_err)?;
+            if !Path::new(&earlier.folder).is_dir() {
+                return Err((
+                    "folder_not_found".into(),
+                    "The folder of this conversation is no longer on this computer.".into(),
+                ));
+            }
+            let session = ContinuedSession {
+                harness_id: source,
+                session_id: earlier.agent_session_id,
+            };
+            let mut s = state.lock().await;
+            let threads = &s.threads.threads;
+            let known = threads
+                .values()
+                .find(|item| item.continues.as_ref() == Some(&session));
+            if let Some(known) = known {
+                return thread_payload(&s.threads, &known.thread_id);
+            }
+            let folder =
+                json!({"confirmed": true, "source_kind": "local_folder", "target": earlier.folder});
+            let project = s.projects.add_source_commit(&folder).map_err(map_err)?;
+            let _ = s.emit_event("project.source.added", json!(project));
+            let fields = json!({
+                "title": earlier.title, "project": project.path, "branch": project.branch,
+                "harness_id": session.harness_id,
+            });
+            let thread = s
+                .threads
+                .continue_session(session, &fields, &earlier.messages)
+                .map_err(map_err)?;
+            let out = thread_payload(&s.threads, &thread.thread_id)?;
+            let _ = s.emit_event("thread.created", out["thread"].clone());
+            Ok(out)
         }
         "imports.purge" => {
             let only = chosen_agents(&payload)?;

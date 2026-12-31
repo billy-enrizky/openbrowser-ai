@@ -179,6 +179,14 @@ fn record(
     })
 }
 
+/// An earlier conversation of an agent, ready to go on in a thread.
+pub struct Earlier {
+    pub agent_session_id: String,
+    pub title: String,
+    pub folder: String,
+    pub messages: Value,
+}
+
 fn value_string(record: &Value, key: &str) -> String {
     record
         .get(key)
@@ -225,6 +233,7 @@ fn public_session_record(record: &Value) -> Value {
         "harness_id": if !text("harness_id").is_empty() { text("harness_id") } else { text("source") },
         "session_id": text("session_id"),
         "group_id": if !text("group_id").is_empty() { text("group_id") } else { text("session_id") },
+        "can_continue": history::can_continue(&text("source"), &text("agent_session_id")),
         "project": text("project"),
         "branch": text("branch"),
         "model": text("model"),
@@ -581,6 +590,36 @@ impl HarnessImportManager {
         redactor: &Redactor,
     ) -> Result<Value, String> {
         self.session_reader(source, session_id)?(redactor)
+    }
+
+    /// Returns the work that finds what a thread needs to go on with a session.
+    pub fn earlier_reader(
+        &self,
+        source: &str,
+        session_id: &str,
+    ) -> Result<impl FnOnce(&Redactor) -> Result<Earlier, String> + Send + 'static, String> {
+        let read = self.session_reader(source, session_id)?;
+        let wanted = (source.to_string(), session_id.to_string());
+        let sessions = &self.state.sessions;
+        let record = sessions
+            .iter()
+            .find(|item| session_identity(item) == wanted);
+        let record = record.ok_or("unknown_session")?;
+        let agent = history::agent(source).ok_or("unknown_session")?;
+        let [key, agent_session_id, title] =
+            ["import_key", "agent_session_id", "title"].map(|name| value_string(record, name));
+        if !history::can_continue(source, &agent_session_id) {
+            return Err("this conversation cannot go on in OpenBrowser".into());
+        }
+        let home = self.home.clone();
+        Ok(move |redactor: &Redactor| {
+            Ok(Earlier {
+                folder: history::folder(&home, agent, &key, redactor)?,
+                messages: read(redactor)?["messages"].take(),
+                agent_session_id,
+                title,
+            })
+        })
     }
 
     /// Returns the work that opens a session. It reads files, so it runs without the broker state.
