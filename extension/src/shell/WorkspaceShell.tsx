@@ -842,7 +842,7 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
   ) => {
     if (!options?.fromSetup && needsSetup()) return;
     if (broker.status !== "connected") {
-      toast.error("Connect the runtime first");
+      toast.error("OpenBrowser is not connected. Connect it in Settings.");
       return;
     }
     const chosen = targetProject ?? project;
@@ -872,7 +872,7 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
   const openNewThread = useCallback(() => {
     if (needsSetup()) return;
     if (broker.status !== "connected") {
-      toast.error("Connect the runtime first");
+      toast.error("OpenBrowser is not connected. Connect it in Settings.");
       return;
     }
     openOverlay("new-thread");

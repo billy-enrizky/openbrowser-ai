@@ -1850,7 +1850,7 @@ export function ProjectsView({
   const pickLocalFolder = async () => {
     if (broker.status !== "connected") {
       if (onNeedsSetup?.()) return;
-      setChooseError("Connect the runtime first to open the file manager.");
+      setChooseError("OpenBrowser is not connected. Connect it in Settings, then choose the folder.");
       return;
     }
     setPicking(true);
@@ -1891,7 +1891,7 @@ export function ProjectsView({
     if (!trimmed) return;
     if (broker.status !== "connected") {
       if (onNeedsSetup?.()) return;
-      setChooseError("Connect the runtime first.");
+      setChooseError("OpenBrowser is not connected. Connect it in Settings, then try again.");
       return;
     }
     setCreating(true);
