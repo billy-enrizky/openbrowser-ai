@@ -335,6 +335,17 @@ const GENERIC_BROKER_ERROR: BrokerErrorGuidance = {
   action: "Look in the log under Settings, Connection, then try again.",
 };
 
+/** What a person reads when OpenBrowser on this computer ends the connection. */
+const CLOSE_MESSAGES: Record<string, string> = {
+  "pairing denied": "That code is not right. Copy the code again.",
+  "pairing code expired": "That code ran out. Copy the new code.",
+  "resume denied": "OpenBrowser asks for the code again.",
+};
+
+function closeMessage(reason: unknown): string {
+  return CLOSE_MESSAGES[String(reason ?? "").trim()] ?? "The connection to OpenBrowser on this computer closed.";
+}
+
 export function brokerErrorGuidance(error: BrokerError | string): BrokerErrorGuidance {
   const code = typeof error === "string" ? error : error.code;
   if (isWasmCoreReady()) {
@@ -932,10 +943,10 @@ export class BrokerClient {
         rejectOpen(new Error("Could not reach OpenBrowser on this computer."));
       };
       socket.onclose = (event) => {
-        rejectOpen(new Error(event.reason || "The connection to OpenBrowser on this computer closed."));
+        rejectOpen(new Error(closeMessage(event.reason)));
         if (this.socket !== socket) return;
         this.socket = null;
-        this.rejectPending(new Error("The connection to OpenBrowser on this computer closed."));
+        this.rejectPending(new Error(closeMessage(event.reason)));
         if (!this.isCurrentEpoch(epoch)) return;
         if (this.intentionalClose) {
           this.setStatus("disconnected");
