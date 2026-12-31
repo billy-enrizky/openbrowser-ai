@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import sys
 
-from openbrowser.cli_help_text import installed_static_help_text, mcp_help_text
+from openbrowser.cli_help_text import installed_static_help_text, mcp_help_text, unknown_command_text
 from openbrowser.cli_modes import CliMode, config_help_text, daemon_help_text, mcp_command_hint, select_cli_mode
 
 TYPE_CHECKING = False
@@ -1453,6 +1453,24 @@ def _help_cache_fast_path(argv: list[str]) -> bool:
     return True
 
 
+def _unknown_command_fast_path(argv: list[str]) -> bool:
+    """Print Click's unknown-root-command error without importing Click.
+
+    Click's root group stops option parsing at the first positional token and
+    resolves it as a command, so a plain unknown first token fails with exit
+    code 2 whatever follows it. Every other mode keeps its own fast path.
+    """
+    args = argv[1:]
+    if select_cli_mode(args) not in (None, CliMode.HELP):
+        return False
+    error_text = unknown_command_text(args)
+    if error_text is None:
+        return False
+    sys.stderr.write(error_text)
+    sys.stderr.flush()
+    raise SystemExit(2)
+
+
 def cli() -> None:
     if sys.argv:
         program = sys.argv[0]
@@ -1493,6 +1511,8 @@ def cli() -> None:
     if _execute_code_fast_path(sys.argv):
         return
     if _execute_scrape_fast_path(sys.argv[1:]):
+        return
+    if _unknown_command_fast_path(sys.argv):
         return
     if _help_cache_fast_path(sys.argv):
         return
