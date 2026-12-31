@@ -103,7 +103,6 @@ pub struct BrokerConfig {
     pub port: u16,
     pub extension_id: String,
     pub pairing_secret: String,
-    pub provider_config: Option<PathBuf>,
     pub harness_home: PathBuf,
     pub discover_local_harnesses: bool,
     pub skill_source_root: PathBuf,
@@ -231,11 +230,8 @@ impl BrokerState {
             .unwrap_or(is_real_home);
         let shell_env = ShellEnvLoader::for_home(config.harness_home.clone(), is_real_home).load();
         shell_env.register_secrets(&mut redactor);
-        let mut registry = HarnessRegistry::new(
-            config.provider_config.clone(),
-            config.harness_home.clone(),
-            config.discover_local_harnesses,
-        );
+        let mut registry =
+            HarnessRegistry::new(config.harness_home.clone(), config.discover_local_harnesses);
         registry.set_shell_path(Some(shell_env.resolved_path()));
         registry.set_env_keys(shell_env.env.keys().cloned().collect());
 
@@ -576,13 +572,11 @@ impl BrokerState {
     }
 
     pub fn capabilities_payload(&self) -> Value {
-        let (harnesses, providers) = self.registry.capabilities_parts();
         json!({
             "protocol": PROTOCOL_VERSION,
             "host": self.host_payload(),
             "environment": self.shell_env.sanitized_summary(),
-            "harnesses": harnesses,
-            "providers": providers,
+            "harnesses": self.registry.capabilities(),
         })
     }
 
@@ -3396,10 +3390,9 @@ fn spawn_thread_run(
                 .clone()
                 .or_else(|| base_selection.as_ref().map(|x| x.harness_id.clone()))
                 .unwrap_or_else(|| "codex".to_string());
-            let (harnesses, providers) = s.registry.capabilities_parts();
+            let harnesses = s.registry.capabilities();
             let switched = atomic_switch_harness_with_profile(
                 &harnesses,
-                &providers,
                 base_selection.as_ref(),
                 &harness_id,
                 spec.profile_id.as_deref(),
@@ -4733,7 +4726,7 @@ async fn start_orchestrator(
             }
             None => orch_snapshot.parent_permission_mode.clone(),
         };
-        let (harnesses, providers) = s.registry.capabilities_parts();
+        let harnesses = s.registry.capabilities();
         let parent_harness = parent_thread.harness_id.clone();
         let now = now_ms();
         let mut planned: Vec<WorkerLaunchPlan> = Vec::new();
@@ -4780,7 +4773,6 @@ async fn start_orchestrator(
                 .unwrap_or("supervised");
             let switched = atomic_switch_harness(
                 &harnesses,
-                &providers,
                 None,
                 &harness_id,
                 spec.get("model_id").and_then(Value::as_str),
@@ -5931,12 +5923,11 @@ async fn dispatch_rpc(
 
         "selection.set" => {
             let mut s = state.lock().await;
-            let (harnesses, providers) = s.registry.capabilities_parts();
+            let harnesses = s.registry.capabilities();
             let prev = s.selections.get(client_id).cloned();
             let target = payload["harness_id"].as_str().unwrap_or("");
             let switched = atomic_switch_harness_with_profile(
                 &harnesses,
-                &providers,
                 prev.as_ref(),
                 target,
                 payload.get("profile_id").and_then(Value::as_str),
@@ -5965,7 +5956,6 @@ async fn dispatch_rpc(
                 "selection": sel,
                 "profile": switched.profile,
                 "stale_fields_cleared": switched.stale_fields_cleared,
-                "provider": switched.provider,
             }))
         }
 
@@ -6267,16 +6257,10 @@ async fn dispatch_rpc(
                     .and_then(Value::as_str)
                     .or(current.permission_mode.as_deref())
                     .unwrap_or("");
-                let (harnesses, providers) = s.registry.capabilities_parts();
-                let resolved = resolve_selection(
-                    &harnesses,
-                    &providers,
-                    harness_id,
-                    model_id,
-                    effort_id,
-                    permission_mode,
-                )
-                .map_err(map_err)?;
+                let harnesses = s.registry.capabilities();
+                let resolved =
+                    resolve_selection(&harnesses, harness_id, model_id, effort_id, permission_mode)
+                        .map_err(map_err)?;
                 let sel = resolved.selection;
                 if let Some(obj) = patch.as_object_mut() {
                     obj.insert("harness_id".into(), json!(sel.harness_id));
@@ -7364,7 +7348,6 @@ async fn dispatch_rpc(
                 "host": s.host_payload(),
                 "extension_id": s.config.extension_id,
                 "data_dir": s.config.data_dir.to_string_lossy(),
-                "provider_config": s.config.provider_config.as_ref().map(|p| p.to_string_lossy()),
                 "protocol": PROTOCOL_VERSION,
                 "imports": s.imports.settings_summary(),
                 "preferences": s.settings.preferences,

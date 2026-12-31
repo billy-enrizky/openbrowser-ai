@@ -7,7 +7,7 @@
 
 use openbrowser_broker_core::capabilities::{
     atomic_switch_harness_with_profile, intersect_permission_mode, resolve_selection_with_profile,
-    validate_run_prompt, HarnessCapability, ProviderCapability, Selection,
+    validate_run_prompt, HarnessCapability, Selection,
 };
 use openbrowser_broker_core::git_policy::{
     is_protected_branch, is_secret_filename, validate_git_write_action, GitWriteGuardInput,
@@ -27,7 +27,6 @@ use openbrowser_broker_core::tab_audit::{
 };
 use openbrowser_broker_core::workspace_stores::validate_contained_relative_path;
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
 
 /// Dispatches a JSON request `{"op": "...", "params": {...}}` and returns a JSON response
 /// `{"ok": true, "result": ...}` or `{"ok": false, "error": "..."}`.
@@ -102,13 +101,6 @@ fn dispatch_inner(op: &str, params: Value) -> Result<Value, String> {
                     .unwrap_or_else(|| json!([])),
             )
             .map_err(|e| format!("invalid harnesses: {e}"))?;
-            let providers: BTreeMap<String, ProviderCapability> = serde_json::from_value(
-                params
-                    .get("providers")
-                    .cloned()
-                    .unwrap_or_else(|| json!({})),
-            )
-            .map_err(|e| format!("invalid providers: {e}"))?;
             let previous: Option<Selection> = match params.get("previous") {
                 Some(v) if !v.is_null() => Some(
                     serde_json::from_value(v.clone())
@@ -127,7 +119,6 @@ fn dispatch_inner(op: &str, params: Value) -> Result<Value, String> {
             let permission_ceiling = params.get("permission_ceiling").and_then(Value::as_str);
             let switched = atomic_switch_harness_with_profile(
                 &harnesses,
-                &providers,
                 previous.as_ref(),
                 target,
                 preferred_profile,
@@ -146,13 +137,6 @@ fn dispatch_inner(op: &str, params: Value) -> Result<Value, String> {
                     .unwrap_or_else(|| json!([])),
             )
             .map_err(|e| format!("invalid harnesses: {e}"))?;
-            let providers: BTreeMap<String, ProviderCapability> = serde_json::from_value(
-                params
-                    .get("providers")
-                    .cloned()
-                    .unwrap_or_else(|| json!({})),
-            )
-            .map_err(|e| format!("invalid providers: {e}"))?;
             let h = params
                 .get("harness_id")
                 .and_then(Value::as_str)
@@ -167,7 +151,7 @@ fn dispatch_inner(op: &str, params: Value) -> Result<Value, String> {
                 .get("permission_mode")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let res = resolve_selection_with_profile(&harnesses, &providers, h, prof, m, e, p)?;
+            let res = resolve_selection_with_profile(&harnesses, h, prof, m, e, p)?;
             serde_json::to_value(res).map_err(|err| err.to_string())
         }
         "capabilities.intersect_permission" => {
