@@ -116,6 +116,8 @@ struct ClientHandle {
     /// Tells apart two connections of the same page.
     connection: String,
     tx: mpsc::UnboundedSender<Message>,
+    /// When this connection was accepted. The newest page answers the tab tools of agents.
+    connected_at_ms: i64,
 }
 
 struct RemoteLink {
@@ -168,6 +170,7 @@ pub struct BrokerState {
     pub domain: ParityDomainStore,
     pub selections: HashMap<String, Selection>,
     clients: HashMap<String, ClientHandle>,
+    pub agent_tools: crate::agent_tools::ToolTokens,
     remote_links: HashMap<String, RemoteLink>,
     remote_peer_connections: HashMap<String, RemotePeerConnection>,
     browser_waiters: HashMap<String, oneshot::Sender<Value>>,
@@ -181,6 +184,27 @@ pub struct BrokerState {
 }
 
 impl BrokerState {
+    /// The page that answers the tab tools of agents: the one that connected last.
+    /// The address that the tool process of an agent connects to.
+    fn agent_tools_url(&self) -> String {
+        let scheme = if self.config.tls.is_some() {
+            "wss"
+        } else {
+            "ws"
+        };
+        format!(
+            "{scheme}://{}:{}/agent-tools",
+            self.config.host, self.config.port
+        )
+    }
+
+    fn newest_page(&self) -> Option<String> {
+        self.clients
+            .iter()
+            .max_by_key(|(id, handle)| (handle.connected_at_ms, (*id).clone()))
+            .map(|(id, _)| id.clone())
+    }
+
     pub fn open(config: BrokerConfig) -> Result<(SharedState, SharedTerminals), String> {
         if !is_loopback_host(&config.host) && config.tls.is_none() {
             return Err("non-loopback broker binding requires --tls-cert and --tls-key".into());
@@ -234,6 +258,12 @@ impl BrokerState {
             HarnessRegistry::new(config.harness_home.clone(), config.discover_local_harnesses);
         registry.set_shell_path(Some(shell_env.resolved_path()));
         registry.set_env_keys(shell_env.env.keys().cloned().collect());
+        // Runs get the tab tools served by this same program in its `agent-tools` mode.
+        registry.set_tools_program(
+            std::env::current_exe()
+                .ok()
+                .map(|path| path.to_string_lossy().into_owned()),
+        );
 
         // Preload stored secrets into redactor before any event append.
         for agent in crate::setup::AGENTS {
@@ -408,6 +438,7 @@ impl BrokerState {
             domain,
             selections: HashMap::new(),
             clients: HashMap::new(),
+            agent_tools: crate::agent_tools::ToolTokens::default(),
             remote_links: HashMap::new(),
             remote_peer_connections: HashMap::new(),
             browser_waiters: HashMap::new(),
@@ -804,11 +835,18 @@ async fn handle_connection<S>(
     };
     let mut captured_origin = String::new();
     let mut remote_endpoint = false;
+    let mut tools_endpoint = false;
 
     let ws_res = accept_hdr_async(stream, |req: &Request, response: Response| {
         if req.uri().path() == "/remote" {
             remote_endpoint = true;
             captured_origin = "openbrowser-remote-peer".to_string();
+            return Ok(response);
+        }
+        if req.uri().path() == "/agent-tools" {
+            // The tool process of an agent is a program, not a page: it has no Origin. Its token
+            // decides, and only a loopback connection can reach this port.
+            tools_endpoint = true;
             return Ok(response);
         }
         let origin = req
@@ -848,6 +886,10 @@ async fn handle_connection<S>(
 
     if remote_endpoint {
         handle_remote_peer_connection(ws_stream, peer, state, terminals).await;
+        return;
+    }
+    if tools_endpoint {
+        handle_agent_tools_connection(ws_stream, peer, state).await;
         return;
     }
 
@@ -902,6 +944,7 @@ async fn handle_connection<S>(
     let handle = || ClientHandle {
         connection: connection.clone(),
         tx: tx.clone(),
+        connected_at_ms: now_ms(),
     };
     let client_id = match first_type {
         "pair" => {
@@ -1779,6 +1822,131 @@ async fn handle_remote_peer_connection<S>(
             .unwrap_or(false)
         {
             s.remote_peer_connections.remove(&connection_id);
+        }
+    }
+}
+
+/// One tool process of one run. The first message carries the token. Each later message is one
+/// tool call, passed to the newest open page, and nothing else is accepted.
+async fn handle_agent_tools_connection<S>(
+    ws_stream: AcceptedWs<S>,
+    peer: SocketAddr,
+    state: Arc<Mutex<BrokerState>>,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let (mut sink, mut read) = ws_stream.split();
+    let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
+    tokio::spawn(async move {
+        while let Some(message) = rx.recv().await {
+            if sink.send(message).await.is_err() {
+                break;
+            }
+        }
+    });
+    let reply = |kind: &str, id: Option<&str>, payload: Value| {
+        let mut message = json!({"v": PROTOCOL_VERSION, "type": kind, "payload": payload});
+        if let Some(id) = id {
+            message["id"] = json!(id);
+        }
+        let _ = tx.send(Message::Text(canonical_json(&message).into()));
+    };
+    let refuse = |reason: &str| {
+        let _ = tx.send(Message::Close(Some(CloseFrame {
+            code: CloseCode::Library(4403),
+            reason: reason.to_string().into(),
+        })));
+    };
+
+    let first = match tokio::time::timeout(std::time::Duration::from_secs(15), read.next()).await {
+        Ok(Some(Ok(Message::Text(text)))) => text.to_string(),
+        _ => return,
+    };
+    let hello: Value = serde_json::from_str(&first).unwrap_or(Value::Null);
+    let token = hello["payload"]["token"].as_str().unwrap_or("");
+    let run = {
+        let mut s = state.lock().await;
+        let key = format!("tools:{}", peer.ip());
+        let well_formed =
+            hello["type"] == "agent.hello" && hello["v"].as_u64() == Some(PROTOCOL_VERSION as u64);
+        let found = if well_formed {
+            s.agent_tools.find(token)
+        } else {
+            None
+        };
+        if found.is_none() {
+            // Ten wrong tokens in a minute: the tool path stops answering from this address.
+            s.record_auth_failure(&key);
+        }
+        let blocked = s
+            .auth_failures
+            .get(&key)
+            .is_some_and(|times| times.len() >= 10);
+        if blocked {
+            None
+        } else {
+            found
+        }
+    };
+    let Some(run) = run else {
+        refuse("tool token not accepted");
+        return;
+    };
+    reply(
+        "agent.hello",
+        hello["id"].as_str(),
+        json!({"run_id": run.run_id}),
+    );
+
+    while let Some(frame) = read.next().await {
+        let text = match frame {
+            Ok(Message::Text(text)) => text.to_string(),
+            Ok(Message::Ping(data)) => {
+                let _ = tx.send(Message::Pong(data));
+                continue;
+            }
+            Ok(Message::Close(_)) | Err(_) => break,
+            _ => continue,
+        };
+        if text.len() > MAX_MESSAGE_BYTES {
+            refuse("message too large");
+            break;
+        }
+        let message: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let id = message["id"].as_str().map(str::to_string);
+        // The run can end while the connection stays open. Its token then stops working.
+        let still_running = state.lock().await.agent_tools.find(token).is_some();
+        if !still_running {
+            refuse("the run has ended");
+            break;
+        }
+        let tool = message["payload"]["tool"].as_str().unwrap_or("");
+        if message["type"] != "agent.call" || !crate::agent_tools::is_tool(tool) {
+            reply(
+                "agent.error",
+                id.as_deref(),
+                json!({"error": format!("There is no tool {}.", if tool.is_empty() { message["type"].as_str().unwrap_or("") } else { tool })}),
+            );
+            continue;
+        }
+        let page = state.lock().await.newest_page();
+        let Some(page) = page else {
+            reply(
+                "agent.error",
+                id.as_deref(),
+                json!({"error": crate::agent_tools::NO_PAGE}),
+            );
+            continue;
+        };
+        let params = json!({
+            "tool": tool,
+            "input": message["payload"]["input"].clone(),
+            "run_id": run.run_id,
+            "harness_id": run.harness_id,
+        });
+        match request_browser_rpc(state.clone(), &page, "agent.tabs", params).await {
+            Ok(result) => reply("agent.result", id.as_deref(), result),
+            Err((_, error)) => reply("agent.error", id.as_deref(), json!({"error": error})),
         }
     }
 }
@@ -3789,6 +3957,20 @@ fn spawn_thread_run(
             }
         }
 
+        // The tab tools of this run: its own token, in the environment only.
+        {
+            let token = {
+                let mut s = state.lock().await;
+                s.agent_tools.issue(crate::agent_tools::ToolRun {
+                    run_id: run_id.clone(),
+                    harness_id: sel_harness.clone(),
+                })
+            };
+            let url = state.lock().await.agent_tools_url();
+            extra_env.insert(crate::agent_tools::TOKEN_ENV.into(), token);
+            extra_env.insert(crate::agent_tools::URL_ENV.into(), url);
+        }
+
         let (chunk_tx, mut chunk_rx) = mpsc::unbounded_channel::<String>();
         let pending_chunks = Arc::new(AtomicUsize::new(0));
         let parser = Arc::new(std::sync::Mutex::new(HarnessStreamParser::new(
@@ -3896,6 +4078,8 @@ fn spawn_thread_run(
                     if let Ok(mut guard) = cleanup_x.lock() {
                         drop(guard.take());
                     }
+                    // The tab tools of this run stop working the moment its process is gone.
+                    st2.lock().await.agent_tools.end(&r2);
                     let orch_e = orch_x;
                     let wid_e = wid_x;
                     while pending_x.load(Ordering::SeqCst) > 0 {
@@ -4258,6 +4442,9 @@ fn spawn_thread_run(
             if run.is_none_or(|run| run["status"] == "stopping" || !run_record_active(&run)) {
                 let _ = TerminalManager::stop(&terminals, &term.terminal_id).await;
             }
+        }
+        if started.is_err() {
+            state.lock().await.agent_tools.end(&run_id);
         }
         match started {
             Ok(term) => {
