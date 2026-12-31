@@ -9680,6 +9680,35 @@ body {
   pointer-events: none;
   user-select: none;
 }
+.rich-diagram-mindmap-edge {
+  fill: none;
+  stroke-width: 1.8;
+  stroke-opacity: 0.75;
+  stroke-linecap: round;
+}
+.rich-diagram-mindmap-node {
+  stroke-width: 1.6;
+  transition: stroke-width 140ms var(--ease-out);
+}
+.rich-diagram-mindmap-node:hover {
+  stroke-width: 2.6;
+}
+.rich-diagram-mindmap-label {
+  fill: var(--text);
+  font-size: 11px;
+  font-weight: 500;
+  paint-order: stroke;
+  stroke: var(--surface);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  pointer-events: none;
+  user-select: none;
+}
+.rich-diagram-mindmap-root .rich-diagram-mindmap-label {
+  fill: #ffffff;
+  stroke: none;
+  font-weight: 600;
+}
 .rich-diagram-edge-label {
   fill: var(--muted);
   font-size: 10.5px;

@@ -157,6 +157,21 @@ export interface DiagramGitGraph {
   columnWidth: number;
 }
 
+export interface DiagramMindmapNode {
+  index: number;
+  label: string;
+  depth: number;
+  parent: number | null;
+  x: number;
+  y: number;
+  color: string;
+}
+
+export interface DiagramMindmap {
+  nodes: DiagramMindmapNode[];
+  levels: number;
+}
+
 export interface DiagramSpec {
   kind: DiagramKind;
   title: string;
@@ -171,6 +186,7 @@ export interface DiagramSpec {
   journey?: DiagramJourney;
   quadrant?: DiagramQuadrant;
   gitGraph?: DiagramGitGraph;
+  mindmap?: DiagramMindmap;
 }
 
 export const GANTT_METRICS = {
@@ -237,6 +253,17 @@ export const GITGRAPH_METRICS = {
   dotRadius: 6,
 } as const;
 
+export const MINDMAP_METRICS = {
+  columnWidth: 176,
+  rowHeight: 34,
+  nodeWidth: 148,
+  nodeHeight: 24,
+  padLeft: 20,
+  padRight: 20,
+  padTop: 24,
+  padBottom: 20,
+} as const;
+
 export const DIAGRAM_LIMITS = {
   sourceChars: 16000,
   nodes: 60,
@@ -259,6 +286,8 @@ export const DIAGRAM_LIMITS = {
   quadrantPoints: 40,
   gitgraphCommits: 40,
   gitgraphBranches: 8,
+  mindmapNodes: 60,
+  mindmapDepth: 8,
   labelChars: 120,
   canvas: 3200,
 } as const;
@@ -2127,6 +2156,113 @@ function parseMermaidGitGraph(lines: string[]): DiagramSpec | null {
   });
 }
 
+function mindmapNodeLabel(raw: string): string | null {
+  const text = raw.trim().replace(/:::[A-Za-z0-9_-]+$/, "").trim();
+  if (!text) return null;
+  const shapes = [
+    /^[^\s()[\]{}]+\(\((.*)\)\)$/,
+    /^[^\s()[\]{}]+\)\)(.*)\(\($/,
+    /^[^\s()[\]{}]+\{\{(.*)\}\}$/,
+    /^[^\s()[\]{}]+\[(.*)\]$/,
+    /^[^\s()[\]{}]+\((.*)\)$/,
+    /^[^\s()[\]{}]+\)(.*)\($/,
+  ];
+  let inner = text;
+  for (const shape of shapes) {
+    const match = shape.exec(text);
+    if (match) {
+      inner = match[1];
+      break;
+    }
+  }
+  const label = cleanLabel(unquoteXYLabel(inner));
+  return label || null;
+}
+
+function parseMermaidMindmap(rawLines: string[]): DiagramSpec | null {
+  const drafts: Array<{ label: string; depth: number; parent: number | null; branch: number }> = [];
+  const stack: Array<{ indent: number; index: number }> = [];
+  let started = false;
+  let maxDepth = 0;
+  let depthOneCount = 0;
+
+  for (const rawLine of rawLines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    if (!started) {
+      if (/^mindmap\b/i.test(trimmed)) {
+        started = true;
+        continue;
+      }
+      return null;
+    }
+    if (trimmed.startsWith("%%") || trimmed.startsWith("::")) continue;
+    if (/^(?:classDef|class)\b/.test(trimmed)) continue;
+    const indent = rawLine.length - rawLine.trimStart().length;
+    while (stack.length && indent <= stack[stack.length - 1].indent) stack.pop();
+    const parent = stack.length ? stack[stack.length - 1].index : null;
+    if (parent === null && drafts.length > 0) return null;
+    if (drafts.length >= DIAGRAM_LIMITS.mindmapNodes) return null;
+    const label = mindmapNodeLabel(trimmed);
+    if (!label) return null;
+    const depth = parent === null ? 0 : drafts[parent].depth + 1;
+    if (depth > DIAGRAM_LIMITS.mindmapDepth) return null;
+    let branch = 0;
+    if (depth === 1) {
+      depthOneCount += 1;
+      branch = depthOneCount;
+    } else if (parent !== null) {
+      branch = drafts[parent].branch;
+    }
+    const index = drafts.length;
+    drafts.push({ label, depth, parent, branch });
+    stack.push({ indent, index });
+    if (depth > maxDepth) maxDepth = depth;
+  }
+  if (!started || !drafts.length) return null;
+
+  const children: number[][] = drafts.map(() => []);
+  drafts.forEach((draft, index) => {
+    if (draft.parent !== null) children[draft.parent].push(index);
+  });
+  const rowOf = drafts.map(() => 0);
+  let nextRow = 0;
+  const assignRows = (index: number): void => {
+    const kids = children[index];
+    if (!kids.length) {
+      rowOf[index] = nextRow;
+      nextRow += 1;
+      return;
+    }
+    for (const child of kids) assignRows(child);
+    rowOf[index] = (rowOf[kids[0]] + rowOf[kids[kids.length - 1]]) / 2;
+  };
+  assignRows(0);
+
+  const { columnWidth, rowHeight, nodeWidth, nodeHeight, padLeft, padRight, padTop, padBottom } = MINDMAP_METRICS;
+  const nodes: DiagramMindmapNode[] = drafts.map((draft, index) => ({
+    index,
+    label: draft.label,
+    depth: draft.depth,
+    parent: draft.parent,
+    x: padLeft + draft.depth * columnWidth,
+    y: padTop + rowOf[index] * rowHeight + (rowHeight - nodeHeight) / 2,
+    color: DIAGRAM_PALETTE[draft.branch % DIAGRAM_PALETTE.length],
+  }));
+  const width = padLeft + maxDepth * columnWidth + nodeWidth + padRight;
+  const height = padTop + nextRow * rowHeight + padBottom;
+
+  return fitCanvas({
+    kind: "mermaid",
+    title: "Mermaid mindmap",
+    width,
+    height,
+    nodes: [],
+    edges: [],
+    mindmap: { nodes, levels: maxDepth + 1 },
+  });
+}
+
 function parseMermaid(source: string): DiagramSpec | null {
   const lines = source
     .split(/\r?\n/)
@@ -2145,6 +2281,7 @@ function parseMermaid(source: string): DiagramSpec | null {
   if (/^journey\b/i.test(lines[0])) return parseMermaidJourney(lines);
   if (/^quadrantChart\b/i.test(lines[0])) return parseMermaidQuadrant(lines);
   if (/^gitGraph\b/i.test(lines[0])) return parseMermaidGitGraph(lines);
+  if (/^mindmap\b/i.test(lines[0])) return parseMermaidMindmap(source.split(/\r?\n/));
   return null;
 }
 

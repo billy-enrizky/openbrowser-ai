@@ -5,6 +5,7 @@ import {
   GANTT_METRICS,
   GITGRAPH_METRICS,
   JOURNEY_METRICS,
+  MINDMAP_METRICS,
   QUADRANT_COLORS,
   QUADRANT_METRICS,
   TIMELINE_METRICS,
@@ -15,6 +16,7 @@ import {
   type DiagramGitGraph,
   type DiagramJourney,
   type DiagramJourneyStep,
+  type DiagramMindmap,
   type DiagramKind,
   type DiagramNode,
   type DiagramPie,
@@ -1315,6 +1317,73 @@ function DiagramGitGraphView({ graph, width }: { graph: DiagramGitGraph; width: 
   );
 }
 
+function shortMindmapLabel(value: string, max: number): string {
+  return value.length > max ? `${value.slice(0, max - 1)}…` : value;
+}
+
+function DiagramMindmapView({ mindmap }: { mindmap: DiagramMindmap }) {
+  const { nodeWidth, nodeHeight } = MINDMAP_METRICS;
+  return (
+    <g
+      className="rich-diagram-mindmap"
+      data-mindmap-nodes={mindmap.nodes.length}
+      data-mindmap-levels={mindmap.levels}
+    >
+      <g className="rich-diagram-mindmap-edges">
+        {mindmap.nodes.map((node) => {
+          if (node.parent === null) return null;
+          const parent = mindmap.nodes[node.parent];
+          const x1 = parent.x + nodeWidth;
+          const y1 = parent.y + nodeHeight / 2;
+          const x2 = node.x;
+          const y2 = node.y + nodeHeight / 2;
+          const mid = Math.max(14, (x2 - x1) / 2);
+          return (
+            <path
+              key={`mindmap-edge-${node.index}`}
+              className="rich-diagram-mindmap-edge"
+              d={`M ${x1} ${y1} C ${x1 + mid} ${y1}, ${x2 - mid} ${y2}, ${x2} ${y2}`}
+              fill="none"
+              stroke={node.color}
+            />
+          );
+        })}
+      </g>
+      <g className="rich-diagram-mindmap-nodes">
+        {mindmap.nodes.map((node) => (
+          <g
+            key={`mindmap-node-${node.index}`}
+            className={`rich-diagram-mindmap-node-group${node.depth === 0 ? " rich-diagram-mindmap-root" : ""}`}
+            data-depth={node.depth}
+          >
+            <rect
+              className="rich-diagram-mindmap-node"
+              x={node.x}
+              y={node.y}
+              width={nodeWidth}
+              height={nodeHeight}
+              rx={node.depth === 0 ? 12 : 8}
+              fill={node.depth === 0 ? node.color : "var(--surface)"}
+              stroke={node.color}
+            />
+            <text
+              className="rich-diagram-mindmap-label"
+              x={node.x + nodeWidth / 2}
+              y={node.y + nodeHeight / 2}
+              textAnchor="middle"
+              dominantBaseline="central"
+              aria-hidden="true"
+            >
+              {shortMindmapLabel(node.label, 20)}
+            </text>
+            <title>{node.label}</title>
+          </g>
+        ))}
+      </g>
+    </g>
+  );
+}
+
 function DiagramCanvas({ spec }: { spec: DiagramSpec }) {
   const idBase = useId().replace(/[^A-Za-z0-9_-]/g, "");
   const titleId = `diagram-title-${idBase}`;
@@ -1345,7 +1414,9 @@ function DiagramCanvas({ spec }: { spec: DiagramSpec }) {
               ? `${spec.title}: ${spec.quadrant.points.length} ${spec.quadrant.points.length === 1 ? "point" : "points"}`
               : spec.gitGraph
                 ? `${spec.title}: ${gitgraphCommitCount} ${gitgraphCommitCount === 1 ? "commit" : "commits"}`
-                : `${spec.title}: ${spec.nodes.length} nodes, ${spec.edges.length} edges`;
+                : spec.mindmap
+                  ? `${spec.title}: ${spec.mindmap.nodes.length} ${spec.mindmap.nodes.length === 1 ? "node" : "nodes"}`
+                  : `${spec.title}: ${spec.nodes.length} nodes, ${spec.edges.length} edges`;
   const description = spec.pie
     ? `Pie chart rendered locally from a bounded ${spec.kind} source with no remote resources.`
     : spec.xyChart
@@ -1360,7 +1431,9 @@ function DiagramCanvas({ spec }: { spec: DiagramSpec }) {
               ? `Quadrant chart rendered locally from a bounded ${spec.kind} source with no remote resources.`
               : spec.gitGraph
                 ? `Git graph rendered locally from a bounded ${spec.kind} source with no remote resources.`
-                : `Diagram rendered locally from a bounded ${spec.kind} source with no remote resources.`;
+                : spec.mindmap
+                  ? `Mind map rendered locally from a bounded ${spec.kind} source with no remote resources.`
+                  : `Diagram rendered locally from a bounded ${spec.kind} source with no remote resources.`;
 
   return (
     <svg
@@ -1433,6 +1506,8 @@ function DiagramCanvas({ spec }: { spec: DiagramSpec }) {
         <DiagramQuadrantView quadrant={spec.quadrant} width={spec.width} height={spec.height} />
       ) : spec.gitGraph ? (
         <DiagramGitGraphView graph={spec.gitGraph} width={spec.width} />
+      ) : spec.mindmap ? (
+        <DiagramMindmapView mindmap={spec.mindmap} />
       ) : (
         <>
           <g className="rich-diagram-edges">
@@ -1528,6 +1603,8 @@ export function DiagramBlock({ kind, source }: { kind: DiagramKind; source: stri
       data-diagram-quadrant-quadrants={spec.quadrant ? spec.quadrant.quadrants.filter(Boolean).length : 0}
       data-diagram-gitgraph-commits={spec.gitGraph ? spec.gitGraph.commits.length : 0}
       data-diagram-gitgraph-branches={spec.gitGraph ? spec.gitGraph.branches.length : 0}
+      data-diagram-mindmap-nodes={spec.mindmap ? spec.mindmap.nodes.length : 0}
+      data-diagram-mindmap-levels={spec.mindmap ? spec.mindmap.levels : 0}
     >
       <figcaption className="rich-diagram-head">
         <span className="rich-diagram-kind">{kindLabel}</span>
@@ -1559,9 +1636,13 @@ export function DiagramBlock({ kind, source }: { kind: DiagramKind; source: stri
                         ? `${spec.gitGraph.commits.length} ${spec.gitGraph.commits.length === 1 ? "commit" : "commits"} · ${
                             spec.gitGraph.branches.length
                           } ${spec.gitGraph.branches.length === 1 ? "branch" : "branches"}`
-                        : `${spec.nodes.length} ${spec.nodes.length === 1 ? "node" : "nodes"} · ${spec.edges.length} ${
-                            spec.edges.length === 1 ? "edge" : "edges"
-                          }`}
+                        : spec.mindmap
+                          ? `${spec.mindmap.nodes.length} ${spec.mindmap.nodes.length === 1 ? "node" : "nodes"} · ${
+                              spec.mindmap.levels
+                            } ${spec.mindmap.levels === 1 ? "level" : "levels"}`
+                          : `${spec.nodes.length} ${spec.nodes.length === 1 ? "node" : "nodes"} · ${spec.edges.length} ${
+                              spec.edges.length === 1 ? "edge" : "edges"
+                            }`}
         </span>
       </figcaption>
       <DiagramCanvas spec={spec} />
