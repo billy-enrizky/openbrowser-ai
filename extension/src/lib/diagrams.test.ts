@@ -583,6 +583,105 @@ describe("mermaid parsing", () => {
     expect(spec!.timeline!.periods[0].label).not.toContain("<");
   });
 
+  it("parses mermaid journeys with sections, scores, actors, and colons in labels", () => {
+    const spec = parseDiagram(
+      "mermaid",
+      [
+        "journey",
+        '  title "Checkout flow"',
+        "  section Discover",
+        "    Search product: 4: Shopper",
+        "    Compare prices: 3: Shopper, Reviewer",
+        "    Find: refine results: 4: Shopper",
+        "  section Checkout",
+        "    Enter address: 2: Shopper",
+        "    Pay: 5: Shopper",
+      ].join("\n"),
+    );
+    expect(spec).not.toBeNull();
+    expect(spec!.title).toBe("Mermaid journey");
+    const journey = spec!.journey!;
+    expect(journey.title).toBe("Checkout flow");
+    expect(journey.sections).toEqual(["Discover", "Checkout"]);
+    expect(journey.actors).toEqual(["Shopper", "Reviewer"]);
+    expect(journey.steps.map((step) => [step.label, step.section, step.score, step.actors])).toEqual([
+      ["Search product", "Discover", 4, ["Shopper"]],
+      ["Compare prices", "Discover", 3, ["Shopper", "Reviewer"]],
+      ["Find: refine results", "Discover", 4, ["Shopper"]],
+      ["Enter address", "Checkout", 2, ["Shopper"]],
+      ["Pay", "Checkout", 5, ["Shopper"]],
+    ]);
+    expect(journey.steps.map((step) => step.color)).toEqual([
+      "#4f8fe8",
+      "#8a8a2e",
+      "#4f8fe8",
+      "#c58a2a",
+      "#3fa76b",
+    ]);
+    expect(spec!.nodes).toHaveLength(0);
+    expect(spec!.edges).toHaveLength(0);
+  });
+
+  it("parses ungrouped journeys and assigns the Other section when sections mix", () => {
+    const spec = parseDiagram(
+      "mermaid",
+      ["journey", "  Open app: 5: User", "  section Checkout", "  Pay: 4: User"].join("\n"),
+    );
+    expect(spec).not.toBeNull();
+    const journey = spec!.journey!;
+    expect(journey.sections).toEqual(["Checkout", "Other"]);
+    expect(journey.steps.map((step) => [step.label, step.section])).toEqual([
+      ["Open app", "Other"],
+      ["Pay", "Checkout"],
+    ]);
+  });
+
+  it("rejects invalid journey input and caps steps, sections, and actors", () => {
+    expect(parseDiagram("mermaid", "journey")).toBeNull();
+    expect(parseDiagram("mermaid", ["journey", "  no score here"].join("\n"))).toBeNull();
+    expect(parseDiagram("mermaid", ["journey", "  Task: 6: User"].join("\n"))).toBeNull();
+    expect(parseDiagram("mermaid", ["journey", "  Task: 0: User"].join("\n"))).toBeNull();
+    expect(parseDiagram("mermaid", ["journey", "  Task: 4.5: User"].join("\n"))).toBeNull();
+    expect(parseDiagram("mermaid", ["journey", "  Task: 4:"].join("\n"))).toBeNull();
+    expect(parseDiagram("mermaid", ["journey", "  : 4: User"].join("\n"))).toBeNull();
+    const tooManyActors = `  Task: 4: ${Array.from(
+      { length: DIAGRAM_LIMITS.journeyActorsPerStep + 1 },
+      (_, index) => `Actor${index}`,
+    ).join(", ")}`;
+    expect(parseDiagram("mermaid", ["journey", tooManyActors].join("\n"))).toBeNull();
+    const manySteps = Array.from({ length: DIAGRAM_LIMITS.journeySteps + 1 }, (_, index) => `  Step ${index}: 3: User`);
+    expect(parseDiagram("mermaid", ["journey", ...manySteps].join("\n"))).toBeNull();
+    const allowed = manySteps.slice(0, DIAGRAM_LIMITS.journeySteps);
+    expect(parseDiagram("mermaid", ["journey", ...allowed].join("\n"))?.journey?.steps).toHaveLength(
+      DIAGRAM_LIMITS.journeySteps,
+    );
+    const sections = Array.from({ length: DIAGRAM_LIMITS.journeySections + 1 }, (_, index) => `  section S${index}`);
+    expect(parseDiagram("mermaid", ["journey", ...sections, "  Step: 3: User"].join("\n"))).toBeNull();
+    const manyActors = Array.from(
+      { length: DIAGRAM_LIMITS.journeyActors + 1 },
+      (_, index) => `  Step ${index}: 3: Actor${index}`,
+    );
+    expect(parseDiagram("mermaid", ["journey", ...manyActors].join("\n"))).toBeNull();
+  });
+
+  it("strips hostile markup from journey labels", () => {
+    const spec = parseDiagram(
+      "mermaid",
+      [
+        "journey",
+        '  title "<script>window.__pwned=1</script>Flow"',
+        "  section <img src=x onerror=alert(1)>Start",
+        "  <b>Open app</b>: 4: <i>User</i>",
+      ].join("\n"),
+    );
+    expect(spec).not.toBeNull();
+    expect(spec!.journey!.title).toBe("Flow");
+    expect(spec!.journey!.sections[0]).toBe("Start");
+    expect(spec!.journey!.steps[0].label).toBe("Open app");
+    expect(spec!.journey!.steps[0].actors[0]).toBe("User");
+    expect(spec!.journey!.steps[0].label).not.toContain("<");
+  });
+
   it("strips tags and caps long labels", () => {
     const long = "x".repeat(400);
     const spec = parseDiagram("mermaid", `flowchart TD\n  A["<script>alert(1)</script>${long}"]`);

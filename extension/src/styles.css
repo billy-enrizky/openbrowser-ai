@@ -9508,6 +9508,64 @@ body {
   pointer-events: none;
   user-select: none;
 }
+.rich-diagram-journey-title {
+  fill: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  pointer-events: none;
+  user-select: none;
+}
+.rich-diagram-journey-section-band {
+  fill: var(--border);
+}
+.rich-diagram-journey-section {
+  fill: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  pointer-events: none;
+  user-select: none;
+}
+.rich-diagram-journey-grid {
+  stroke: var(--border);
+  stroke-width: 1;
+  opacity: 0.7;
+}
+.rich-diagram-journey-score {
+  fill: var(--muted);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  user-select: none;
+}
+.rich-diagram-journey-line {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  opacity: 0.75;
+  pointer-events: none;
+}
+.rich-diagram-journey-label {
+  fill: var(--text);
+  font-size: 11.5px;
+  pointer-events: none;
+  user-select: none;
+}
+.rich-diagram-journey-stem {
+  stroke-width: 1.4;
+  opacity: 0.5;
+}
+.rich-diagram-journey-dot {
+  stroke: var(--surface);
+  stroke-width: 1.5;
+}
+.rich-diagram-journey-actor {
+  fill: var(--muted);
+  font-size: 11px;
+  pointer-events: none;
+  user-select: none;
+}
 .rich-diagram-edge-label {
   fill: var(--muted);
   font-size: 10.5px;

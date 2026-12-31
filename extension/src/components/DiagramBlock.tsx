@@ -3,11 +3,14 @@ import {
   DIAGRAM_LIMITS,
   DIAGRAM_PALETTE,
   GANTT_METRICS,
+  JOURNEY_METRICS,
   TIMELINE_METRICS,
   parseDiagram,
   type DiagramEdge,
   type DiagramGantt,
   type DiagramGanttTask,
+  type DiagramJourney,
+  type DiagramJourneyStep,
   type DiagramKind,
   type DiagramNode,
   type DiagramPie,
@@ -835,6 +838,161 @@ function DiagramTimelineView({
   );
 }
 
+function shortJourneyLabel(value: string, max: number): string {
+  return value.length > max ? `${value.slice(0, max - 1)}…` : value;
+}
+
+function DiagramJourneyView({
+  journey,
+  width,
+  height,
+}: {
+  journey: DiagramJourney;
+  width: number;
+  height: number;
+}) {
+  const { top, bottom, labelX, labelWidth, plotX, plotWidth, actorX, sectionHeight, rowHeight, dotRadius } =
+    JOURNEY_METRICS;
+  const groups = (journey.sections.length > 0 ? journey.sections : [""])
+    .map((section) => ({
+      name: section,
+      steps: journey.steps.filter((step) => step.section === section),
+    }))
+    .filter((group) => group.steps.length > 0);
+  const showHeaders = groups.some((group) => group.name.length > 0);
+  const scoreX = (score: number) => plotX + ((score - 1) / 4) * plotWidth;
+
+  type JourneyRow =
+    | { kind: "section"; name: string; y: number }
+    | { kind: "step"; step: DiagramJourneyStep; index: number; y: number };
+
+  const rows: JourneyRow[] = [];
+  let cursor = top;
+  let stepIndex = 0;
+  for (const group of groups) {
+    if (showHeaders) {
+      rows.push({ kind: "section", name: group.name, y: cursor });
+      cursor += sectionHeight;
+    }
+    for (const step of group.steps) {
+      rows.push({ kind: "step", step, index: stepIndex, y: cursor });
+      stepIndex += 1;
+      cursor += rowHeight;
+    }
+  }
+
+  const points = rows
+    .filter((row): row is Extract<JourneyRow, { kind: "step" }> => row.kind === "step")
+    .map((row) => `${scoreX(row.step.score)},${row.y + rowHeight / 2}`)
+    .join(" ");
+
+  return (
+    <g
+      className="rich-diagram-journey"
+      data-journey-steps={journey.steps.length}
+      data-journey-sections={journey.sections.length}
+      data-journey-actors={journey.actors.length}
+    >
+      {journey.title ? (
+        <text className="rich-diagram-journey-title" x={width / 2} y={18} textAnchor="middle" aria-hidden="true">
+          {shortJourneyLabel(journey.title, 64)}
+        </text>
+      ) : null}
+      {[1, 2, 3, 4, 5].map((score) => (
+        <g key={`journey-axis-${score}`} className="rich-diagram-journey-axis-tick">
+          <line
+            className="rich-diagram-journey-grid"
+            x1={scoreX(score)}
+            y1={top - 8}
+            x2={scoreX(score)}
+            y2={height - bottom}
+          />
+          <text
+            className="rich-diagram-journey-score"
+            x={scoreX(score)}
+            y={top - 14}
+            textAnchor="middle"
+            aria-hidden="true"
+          >
+            {score}
+          </text>
+        </g>
+      ))}
+      <polyline className="rich-diagram-journey-line" points={points} />
+      <g className="rich-diagram-journey-rows">
+        {rows.map((row) => {
+          if (row.kind === "section") {
+            return (
+              <g key={`journey-section-${row.name}`} className="rich-diagram-journey-section-row">
+                <rect
+                  className="rich-diagram-journey-section-band"
+                  x={8}
+                  y={row.y}
+                  width={width - 16}
+                  height={sectionHeight - 4}
+                  rx={6}
+                />
+                <text
+                  className="rich-diagram-journey-section"
+                  x={18}
+                  y={row.y + (sectionHeight - 4) / 2}
+                  dominantBaseline="central"
+                  aria-hidden="true"
+                >
+                  {shortJourneyLabel(row.name, 48)}
+                </text>
+              </g>
+            );
+          }
+          const { step, index } = row;
+          const centerY = row.y + rowHeight / 2;
+          const labelLines = wrapLabel(step.label, 26, 2);
+          return (
+            <g
+              key={`journey-step-${index}`}
+              className="rich-diagram-journey-step"
+              data-step-index={index}
+              data-step-score={step.score}
+            >
+              {labelLines.map((textLine, lineIndex) => (
+                <text
+                  key={`journey-step-label-${index}-${lineIndex}`}
+                  className="rich-diagram-journey-label"
+                  x={labelX}
+                  y={centerY + (lineIndex - (labelLines.length - 1) / 2) * 14}
+                  dominantBaseline="central"
+                >
+                  {textLine}
+                </text>
+              ))}
+              <line
+                className="rich-diagram-journey-stem"
+                x1={labelX + labelWidth}
+                y1={centerY}
+                x2={scoreX(step.score) - dotRadius - 2}
+                y2={centerY}
+                stroke={step.color}
+              />
+              <circle
+                className="rich-diagram-journey-dot"
+                cx={scoreX(step.score)}
+                cy={centerY}
+                r={dotRadius}
+                fill={step.color}
+              >
+                <title>{`${step.label}: ${step.score}/5 (${step.actors.join(", ")})`}</title>
+              </circle>
+              <text className="rich-diagram-journey-actor" x={actorX} y={centerY} dominantBaseline="central">
+                {shortJourneyLabel(step.actors.join(", "), 28)}
+              </text>
+            </g>
+          );
+        })}
+      </g>
+    </g>
+  );
+}
+
 function DiagramCanvas({ spec }: { spec: DiagramSpec }) {
   const idBase = useId().replace(/[^A-Za-z0-9_-]/g, "");
   const titleId = `diagram-title-${idBase}`;
@@ -858,7 +1016,9 @@ function DiagramCanvas({ spec }: { spec: DiagramSpec }) {
         ? `${spec.title}: ${spec.gantt.tasks.length} ${spec.gantt.tasks.length === 1 ? "task" : "tasks"}`
         : spec.timeline
           ? `${spec.title}: ${timelinePeriodCount} ${timelinePeriodCount === 1 ? "period" : "periods"}`
-          : `${spec.title}: ${spec.nodes.length} nodes, ${spec.edges.length} edges`;
+          : spec.journey
+            ? `${spec.title}: ${spec.journey.steps.length} ${spec.journey.steps.length === 1 ? "step" : "steps"}`
+            : `${spec.title}: ${spec.nodes.length} nodes, ${spec.edges.length} edges`;
   const description = spec.pie
     ? `Pie chart rendered locally from a bounded ${spec.kind} source with no remote resources.`
     : spec.xyChart
@@ -867,7 +1027,9 @@ function DiagramCanvas({ spec }: { spec: DiagramSpec }) {
         ? `Gantt chart rendered locally from a bounded ${spec.kind} source with no remote resources.`
         : spec.timeline
           ? `Timeline rendered locally from a bounded ${spec.kind} source with no remote resources.`
-          : `Diagram rendered locally from a bounded ${spec.kind} source with no remote resources.`;
+          : spec.journey
+            ? `User journey rendered locally from a bounded ${spec.kind} source with no remote resources.`
+            : `Diagram rendered locally from a bounded ${spec.kind} source with no remote resources.`;
 
   return (
     <svg
@@ -934,6 +1096,8 @@ function DiagramCanvas({ spec }: { spec: DiagramSpec }) {
         <DiagramGanttView chart={spec.gantt} width={spec.width} height={spec.height} />
       ) : spec.timeline ? (
         <DiagramTimelineView timeline={spec.timeline} width={spec.width} height={spec.height} />
+      ) : spec.journey ? (
+        <DiagramJourneyView journey={spec.journey} width={spec.width} height={spec.height} />
       ) : (
         <>
           <g className="rich-diagram-edges">
@@ -1022,6 +1186,9 @@ export function DiagramBlock({ kind, source }: { kind: DiagramKind; source: stri
         spec.timeline ? spec.timeline.periods.reduce((sum, period) => sum + period.events.length, 0) : 0
       }
       data-diagram-timeline-sections={spec.timeline ? spec.timeline.sections.length : 0}
+      data-diagram-journey-steps={spec.journey ? spec.journey.steps.length : 0}
+      data-diagram-journey-sections={spec.journey ? spec.journey.sections.length : 0}
+      data-diagram-journey-actors={spec.journey ? spec.journey.actors.length : 0}
     >
       <figcaption className="rich-diagram-head">
         <span className="rich-diagram-kind">{kindLabel}</span>
@@ -1041,9 +1208,13 @@ export function DiagramBlock({ kind, source }: { kind: DiagramKind; source: stri
                     )} ${spec.timeline.periods.reduce((sum, period) => sum + period.events.length, 0) === 1 ? "event" : "events"}${
                       spec.timeline.sections.length > 0 ? ` · ${spec.timeline.sections.length} sections` : ""
                     }`
-                  : `${spec.nodes.length} ${spec.nodes.length === 1 ? "node" : "nodes"} · ${spec.edges.length} ${
-                      spec.edges.length === 1 ? "edge" : "edges"
-                    }`}
+                  : spec.journey
+                    ? `${spec.journey.steps.length} ${spec.journey.steps.length === 1 ? "step" : "steps"}${
+                        spec.journey.sections.length > 0 ? ` · ${spec.journey.sections.length} sections` : ""
+                      }${spec.journey.actors.length > 0 ? ` · ${spec.journey.actors.length} actors` : ""}`
+                    : `${spec.nodes.length} ${spec.nodes.length === 1 ? "node" : "nodes"} · ${spec.edges.length} ${
+                        spec.edges.length === 1 ? "edge" : "edges"
+                      }`}
         </span>
       </figcaption>
       <DiagramCanvas spec={spec} />
