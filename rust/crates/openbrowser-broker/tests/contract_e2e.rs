@@ -93,6 +93,20 @@ async fn removed_methods_answer_like_unknown_ones() {
         "snapshots.list",
         "snapshots.delete",
         "snapshots.restore",
+        "artifacts.list",
+        "artifacts.ingest",
+        "artifacts.inspect",
+        "artifacts.read",
+        "artifacts.provenance.update",
+        "plugins.list",
+        "plugins.receipts",
+        "plugins.manifest_digest",
+        "plugins.install",
+        "plugins.enable",
+        "plugins.disable",
+        "plugins.remove",
+        "boards.get",
+        "boards.layout.set",
     ] {
         let reply = rpc(&mut ws, method, json!({})).await;
         assert_eq!(reply["type"], format!("{method}.error"), "{reply}");
@@ -110,7 +124,14 @@ async fn files_of_removed_features_stay_and_are_not_read() {
     let home = TempDir::new().unwrap();
     let data = TempDir::new().unwrap();
     // A file that is read and not understood gets another name, so these show any reading.
-    let left = ["notes.json", "snapshots.json"];
+    let left = [
+        "notes.json",
+        "snapshots.json",
+        "artifacts.json",
+        "plugins.json",
+        "plugin_receipts.json",
+        "boards.json",
+    ];
     for name in left {
         fs::write(data.path().join(name), "{\"data\": [").unwrap();
     }

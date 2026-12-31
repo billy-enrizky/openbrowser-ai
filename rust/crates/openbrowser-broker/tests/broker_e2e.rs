@@ -4,7 +4,6 @@
 mod support;
 
 use async_tungstenite::tokio::connect_async;
-use base64::Engine as _;
 use openbrowser_broker_core::mention_context::{
     MENTION_BLOCK_BEGIN_PREFIX, MENTION_BLOCK_END_PREFIX, MENTION_CONTEXT_MARKER,
 };
@@ -415,142 +414,7 @@ async fn rust_broker_end_to_end_security_and_parity_rpcs() {
     assert_eq!(wlisted["type"], "worker.list.ok", "{wlisted}");
     assert_eq!(wlisted["payload"]["workers"].as_array().unwrap().len(), 0);
 
-    // 9. EX34/EX35/EX36 Artifacts, Plugins, Boards
-    let art = rpc(
-        &mut ws,
-        "artifacts.ingest",
-        json!({
-            "name": "report.txt",
-            "mime_type": "text/plain",
-            "source_kind": "run",
-            "source_id": "e2e-run",
-            "content": "clean artifact"
-        }),
-    )
-    .await;
-    assert_eq!(art["type"], "artifacts.ingest.ok");
-    let artifact_id = art["payload"]["artifact"]["artifact_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let chunk = rpc(
-        &mut ws,
-        "artifacts.read",
-        json!({"artifact_id": artifact_id, "offset": 0, "max_bytes": 65536}),
-    )
-    .await;
-    assert_eq!(chunk["type"], "artifacts.read.ok");
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(chunk["payload"]["data_base64"].as_str().unwrap())
-        .unwrap();
-    assert_eq!(String::from_utf8(decoded).unwrap(), "clean artifact");
-    assert_eq!(chunk["payload"]["eof"], true);
-    let updated = rpc(
-        &mut ws,
-        "artifacts.provenance.update",
-        json!({
-            "artifact_id": artifact_id,
-            "name": "renamed-report.txt",
-            "mime_type": "text/plain",
-            "source_kind": "manual",
-            "source_id": "e2e-annotated"
-        }),
-    )
-    .await;
-    assert_eq!(updated["type"], "artifacts.provenance.update.ok");
-    assert_eq!(updated["payload"]["artifact"]["name"], "renamed-report.txt");
-    assert_eq!(updated["payload"]["artifact"]["source_id"], "e2e-annotated");
-    assert_eq!(
-        rpc(
-            &mut ws,
-            "artifacts.ingest",
-            json!({"name": "secret.txt", "content": "token sk-live-secret-value-1234567890"})
-        )
-        .await["type"],
-        "artifacts.ingest.error"
-    );
-    let manifest_fields = json!({
-        "plugin_id": "p1",
-        "name": "DiffFmt",
-        "version": "1.0.0",
-        "capabilities": ["format_diff"],
-        "remote_code_url": null
-    });
-    let digest = rpc(&mut ws, "plugins.manifest_digest", manifest_fields.clone()).await;
-    assert_eq!(digest["type"], "plugins.manifest_digest.ok");
-    let pinned = digest["payload"]["manifest_sha256"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert_eq!(pinned.len(), 64);
-    assert_eq!(
-        rpc(
-            &mut ws,
-            "plugins.install",
-            json!({
-                "plugin_id": "p1",
-                "name": "DiffFmt",
-                "version": "1.0.0",
-                "pinned_sha256": "deadbeef",
-                "capabilities": ["format_diff"],
-                "remote_code_url": null
-            }),
-        )
-        .await["type"],
-        "plugins.install.error"
-    );
-    let plug = rpc(
-        &mut ws,
-        "plugins.install",
-        json!({
-            "plugin_id": "p1",
-            "name": "DiffFmt",
-            "version": "1.0.0",
-            "pinned_sha256": pinned,
-            "capabilities": ["format_diff"],
-            "remote_code_url": null,
-            "state": "verifying",
-            "worker_capabilities_active": false
-        }),
-    )
-    .await;
-    assert_eq!(plug["type"], "plugins.install.ok");
-    assert_eq!(plug["payload"]["receipt"]["issuer"], "openbrowser-broker");
-    assert_eq!(plug["payload"]["receipt"]["action"], "installed");
-    assert_eq!(
-        rpc(
-            &mut ws,
-            "plugins.enable",
-            json!({"plugin_id": "p1", "verified_sha256": "wrong"})
-        )
-        .await["type"],
-        "plugins.enable.error"
-    );
-    assert_eq!(
-        rpc(
-            &mut ws,
-            "plugins.enable",
-            json!({"plugin_id": "p1", "verified_sha256": pinned})
-        )
-        .await["type"],
-        "plugins.enable.ok"
-    );
-    let disabled = rpc(&mut ws, "plugins.disable", json!({"plugin_id": "p1"})).await;
-    assert_eq!(disabled["type"], "plugins.disable.ok");
-    assert_eq!(disabled["payload"]["plugin"]["state"], "disabled");
-    let receipts = rpc(&mut ws, "plugins.receipts", json!({"plugin_id": "p1"})).await;
-    assert_eq!(receipts["type"], "plugins.receipts.ok");
-    let actions: Vec<String> = receipts["payload"]["receipts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|item| item["action"].as_str().map(str::to_string))
-        .collect();
-    assert!(actions.contains(&"installed".to_string()));
-    assert!(actions.contains(&"enabled".to_string()));
-    assert!(actions.contains(&"disabled".to_string()));
-
-    // 10. EX13 Remote host pairing requires consent and a pairing code. The full
+    // 9. EX13 Remote host pairing requires consent and a pairing code. The full
     // paired broker-to-broker lifecycle runs in remote_host_two_broker_lifecycle.
     let pin = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     let rh = rpc(
@@ -737,7 +601,7 @@ async fn rust_broker_end_to_end_security_and_parity_rpcs() {
     }
     assert_eq!(opened_wt_target, expected_editor_worktree);
 
-    // 11. EX23 Local harness import: redacts secret, skips auth.json & symlink escape, rolls back
+    // 10. EX23 Local harness import: redacts secret, skips auth.json & symlink escape, rolls back
     let imp = rpc(&mut ws, "imports.run", json!({"harnesses": ["codex"]})).await;
     assert_eq!(imp["type"], "imports.run.ok");
     assert_eq!(imp["payload"]["newly_imported"], 1);
@@ -750,7 +614,7 @@ async fn rust_broker_end_to_end_security_and_parity_rpcs() {
     let purged = rpc(&mut ws, "imports.purge", json!({"harnesses": ["codex"]})).await;
     assert_eq!(purged["payload"]["deleted"], 1);
 
-    // 12. EX19 Resume token reconnect & rotation
+    // 11. EX19 Resume token reconnect & rotation
     drop(ws);
     let mut req2 = url.as_str().into_client_request().unwrap();
     req2.headers_mut()
@@ -3897,7 +3761,7 @@ async fn rust_broker_editor_contracts() {
 }
 
 #[tokio::test]
-async fn rust_broker_board_grouping_and_session_vault_retention() {
+async fn rust_broker_session_vault_retention() {
     let fake_home = TempDir::new().unwrap();
 
     // Fake Codex harness that announces a known session id and waits on a gate.
@@ -3973,141 +3837,6 @@ printf '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}
     let (mut ws, _) = connect_async(req).await.expect("connect");
     let pair = rpc(&mut ws, "pair", json!({"secret": broker.secret})).await;
     assert_eq!(pair["type"], "pair.ok");
-
-    // --- EX36 Boards: metadata, grouping, stale version conflict, duplicates, moved metadata. ---
-    let board = rpc(&mut ws, "boards.get", json!({"workspace_id": "default"})).await;
-    assert_eq!(board["type"], "boards.get.ok", "{board}");
-    let board0 = &board["payload"]["board"];
-    assert_eq!(board0["group_by"], "none");
-    let version = board0["version"].as_u64().unwrap();
-
-    let direct = json!({
-        "workspace_id": "default",
-        "columns": {"backlog": ["Worktree card"], "in_progress": [], "review": [], "done": []},
-        "cards": {
-            "Worktree card": {
-                "card_id": "Worktree card",
-                "title": "Worktree card",
-                "kind": "worktree",
-                "project_id": "project-1",
-                "branch": "feat/x",
-                "worktree": "wt-1",
-                "thread_id": "thread-1"
-            }
-        },
-        "group_by": "project",
-        "version": version + 1
-    });
-    let saved = rpc(
-        &mut ws,
-        "boards.layout.set",
-        json!({"workspace_id": "default", "board": direct}),
-    )
-    .await;
-    assert_eq!(saved["type"], "boards.layout.set.ok", "{saved}");
-    assert_eq!(saved["payload"]["board"]["group_by"], "project");
-    assert_eq!(
-        saved["payload"]["board"]["cards"]["Worktree card"]["project_id"],
-        "project-1"
-    );
-    assert_eq!(
-        saved["payload"]["board"]["cards"]["Worktree card"]["kind"],
-        "worktree"
-    );
-    let saved_version = saved["payload"]["board"]["version"].as_u64().unwrap();
-
-    // Replaying the same version is a stale-version conflict.
-    let stale = rpc(
-        &mut ws,
-        "boards.layout.set",
-        json!({"workspace_id": "default", "board": direct}),
-    )
-    .await;
-    assert_eq!(stale["type"], "boards.layout.set.error", "{stale}");
-    assert!(
-        stale["error"]
-            .as_str()
-            .unwrap()
-            .contains("board_version_conflict"),
-        "{stale}"
-    );
-
-    // Duplicate cards are refused even at the correct next version.
-    let mut duplicate = direct.clone();
-    duplicate["columns"]["backlog"] = json!(["Worktree card", "Worktree card"]);
-    duplicate["version"] = json!(saved_version + 1);
-    let dup = rpc(
-        &mut ws,
-        "boards.layout.set",
-        json!({"workspace_id": "default", "board": duplicate}),
-    )
-    .await;
-    assert_eq!(dup["type"], "boards.layout.set.error", "{dup}");
-    assert!(
-        dup["error"]
-            .as_str()
-            .unwrap()
-            .contains("duplicate_card_on_board"),
-        "{dup}"
-    );
-
-    // Cross-workspace card move is refused when the move targets another workspace.
-    let cross = rpc(
-        &mut ws,
-        "boards.layout.set",
-        json!({
-            "workspace_id": "default",
-            "move": {
-                "workspace_id": "other-workspace",
-                "card_id": "Worktree card",
-                "from_column": "backlog",
-                "to_column": "done",
-                "to_index": 0,
-                "input_source": "keyboard"
-            }
-        }),
-    )
-    .await;
-    assert_eq!(cross["type"], "boards.layout.set.error", "{cross}");
-    assert!(
-        cross["error"]
-            .as_str()
-            .unwrap()
-            .contains("cross_board_move_leaks"),
-        "{cross}"
-    );
-
-    // A keyboard move preserves the persisted metadata.
-    let moved = rpc(
-        &mut ws,
-        "boards.layout.set",
-        json!({
-            "workspace_id": "default",
-            "move": {
-                "workspace_id": "default",
-                "card_id": "Worktree card",
-                "from_column": "backlog",
-                "to_column": "done",
-                "to_index": 0,
-                "input_source": "keyboard"
-            }
-        }),
-    )
-    .await;
-    assert_eq!(moved["type"], "boards.layout.set.ok", "{moved}");
-    assert_eq!(
-        moved["payload"]["board"]["columns"]["done"],
-        json!(["Worktree card"])
-    );
-    assert_eq!(
-        moved["payload"]["board"]["cards"]["Worktree card"]["branch"],
-        "feat/x"
-    );
-    assert_eq!(
-        moved["payload"]["board"]["cards"]["Worktree card"]["worktree"],
-        "wt-1"
-    );
-    assert_eq!(moved["payload"]["board"]["group_by"], "project");
 
     // --- EX40 Session Vault ---
     let imp = rpc(&mut ws, "imports.run", json!({"harnesses": ["codex"]})).await;

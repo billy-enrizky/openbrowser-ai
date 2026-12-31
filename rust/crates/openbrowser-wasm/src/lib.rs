@@ -2,7 +2,7 @@
 //!
 //! Exposes a zero-dependency linear-memory JSON ABI (`ob_alloc`, `ob_dealloc`, `ob_dispatch`)
 //! so all extension policy validation, atomic harness switching, tab scope/audit sanitization,
-//! board layout movement, MCP diff preview, secret redaction, and remote route validation
+//! MCP diff preview, secret redaction, and remote route validation
 //! execute in Rust without requiring `'unsafe-eval'` or remote code.
 
 use openbrowser_broker_core::capabilities::{
@@ -25,9 +25,7 @@ use openbrowser_broker_core::tab_audit::{
     close_requires_confirmation, sanitize_url_to_origin, validate_tab_action_record,
     validate_tab_scope, TabGrantTuple,
 };
-use openbrowser_broker_core::workspace_stores::{
-    apply_board_move, validate_contained_relative_path, BoardMoveCommand, BoardState,
-};
+use openbrowser_broker_core::workspace_stores::validate_contained_relative_path;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
@@ -223,16 +221,6 @@ fn dispatch_inner(op: &str, params: Value) -> Result<Value, String> {
                 same_turn,
                 empty_loading,
             )))
-        }
-        "board.apply_move" => {
-            let state: BoardState =
-                serde_json::from_value(params.get("state").cloned().unwrap_or(Value::Null))
-                    .map_err(|e| format!("invalid board state: {e}"))?;
-            let cmd: BoardMoveCommand =
-                serde_json::from_value(params.get("command").cloned().unwrap_or(Value::Null))
-                    .map_err(|e| format!("invalid board move command: {e}"))?;
-            apply_board_move(&state, &cmd)
-                .and_then(|next| serde_json::to_value(next).map_err(|e| e.to_string()))
         }
         "settings.validate_patch" => {
             let mut prefs: BrokerPreferences =
