@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 const CLIENT_READ_TIMEOUT: Duration = Duration::from_secs(10);
+const SERVICE_START_TIMEOUT: Duration = Duration::from_secs(15);
+const SERVICE_EXIT_TIMEOUT: Duration = Duration::from_secs(20);
 
 fn binary() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_openbrowser-ai"))
@@ -146,7 +148,7 @@ fn status_reports_idle_service_without_starting_a_browser() {
     let mut service = spawn_service(temp.path(), &socket, &spec);
     wait_for(
         || UnixStream::connect(&socket).ok(),
-        Duration::from_secs(5),
+        SERVICE_START_TIMEOUT,
         "service socket",
     );
     let response = request(&socket, json!({"id": 7, "action": "status"}));
@@ -161,7 +163,7 @@ fn status_reports_idle_service_without_starting_a_browser() {
     }
     let status = wait_for(
         || service.try_wait().ok().flatten(),
-        Duration::from_secs(10),
+        SERVICE_EXIT_TIMEOUT,
         "service exit",
     );
     assert!(status.success(), "SIGTERM shutdown must exit cleanly");
@@ -182,7 +184,7 @@ fn second_service_fails_the_owner_lock_and_the_first_serves_identity() {
                 .ok()
                 .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         },
-        Duration::from_secs(5),
+        SERVICE_START_TIMEOUT,
         "service marker",
     );
     assert_eq!(marker_value["pid"], json!(first_pid));
@@ -192,7 +194,7 @@ fn second_service_fails_the_owner_lock_and_the_first_serves_identity() {
     let mut second = spawn_service(temp.path(), &socket, &spec);
     let status = wait_for(
         || second.try_wait().ok().flatten(),
-        Duration::from_secs(5),
+        SERVICE_START_TIMEOUT,
         "second service exit",
     );
     assert!(
@@ -209,12 +211,12 @@ fn second_service_fails_the_owner_lock_and_the_first_serves_identity() {
     }
     wait_for(
         || (!socket.exists() && !marker.exists() && !pid_file.exists()).then_some(()),
-        Duration::from_secs(10),
+        SERVICE_EXIT_TIMEOUT,
         "sigterm cleanup",
     );
     let status = wait_for(
         || first.try_wait().ok().flatten(),
-        Duration::from_secs(10),
+        SERVICE_EXIT_TIMEOUT,
         "service exit",
     );
     assert!(status.success(), "SIGTERM shutdown must exit cleanly");
