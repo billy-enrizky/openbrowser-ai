@@ -503,7 +503,7 @@ def test_daemon_ensure_fast_path_reuses_matching_daemon(monkeypatch, capsys):
         'OPENBROWSER_DAEMON_PROFILE_ISOLATION',
     ):
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setattr(cli_entry, '_load_dotenv_if_present', lambda: None)
+    monkeypatch.setattr(cli_entry, '_load_dotenv_if_present', lambda keys=None: None)
     monkeypatch.setattr(cli_entry, '_daemon_status_probe', lambda: None)
     monkeypatch.setenv('OPENBROWSER_HEADLESS', 'true')
     monkeypatch.setattr(client, 'DaemonClient', FakeClient)
@@ -540,7 +540,7 @@ def test_daemon_ensure_fast_path_restarts_mismatched_daemon(monkeypatch, capsys)
         'OPENBROWSER_DAEMON_PROFILE_ISOLATION',
     ):
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setattr(cli_entry, '_load_dotenv_if_present', lambda: None)
+    monkeypatch.setattr(cli_entry, '_load_dotenv_if_present', lambda keys=None: None)
     monkeypatch.setattr(cli_entry, '_daemon_status_probe', lambda: None)
     monkeypatch.setenv('OPENBROWSER_HEADLESS', 'true')
     monkeypatch.setattr(client, 'DaemonClient', FakeClient)
@@ -585,7 +585,7 @@ def test_daemon_ensure_fast_path_stops_when_force_stop_fails(monkeypatch, capsys
         'OPENBROWSER_DAEMON_PROFILE_ISOLATION',
     ):
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setattr(cli_entry, '_load_dotenv_if_present', lambda: None)
+    monkeypatch.setattr(cli_entry, '_load_dotenv_if_present', lambda keys=None: None)
     monkeypatch.setattr(cli_entry, '_daemon_status_probe', lambda: None)
     monkeypatch.setenv('OPENBROWSER_HEADLESS', 'true')
     monkeypatch.setattr(client, 'DaemonClient', FakeClient)

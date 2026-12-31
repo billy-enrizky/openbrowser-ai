@@ -452,7 +452,7 @@ def _daemon_ensure_fast_path(argv: list[str]) -> bool:
 
     from openbrowser.daemon.config_match import headed_daemon_notice, status_matches_request
 
-    _load_dotenv_if_present()
+    _load_dotenv_if_present(_DAEMON_ENSURE_DOTENV_KEYS)
     status = _daemon_status_probe()
     if status is not None and status.success and status_matches_request(status):
         print("Daemon already matches the requested configuration")
@@ -461,6 +461,9 @@ def _daemon_ensure_fast_path(argv: list[str]) -> bool:
             print(f"Warning: {notice}", file=sys.stderr)
         return True
 
+    # The probe only needs the socket and config-match keys. The client can
+    # start a daemon with the full environment, so load every .env entry first.
+    _load_dotenv_if_present()
     from openbrowser.daemon.client import DaemonClient
     from openbrowser.daemon.warm import print_daemon_error
 
@@ -515,6 +518,13 @@ _DAEMON_WINDOWS_PORT = 19222
 _DAEMON_UNIX_SOCKET_LIMIT = 100
 _DAEMON_RESULT_DOTENV_KEYS = ("OPENBROWSER_SOCKET", "HOME", "TMPDIR", "TEMP", "TMP")
 _DAEMON_CONTROL_DOTENV_KEYS = (*_DAEMON_RESULT_DOTENV_KEYS, "OPENBROWSER_READ_TIMEOUT")
+_DAEMON_ENSURE_DOTENV_KEYS = (
+    *_DAEMON_RESULT_DOTENV_KEYS,
+    "OPENBROWSER_HEADLESS",
+    "OPENBROWSER_USER_DATA_DIR",
+    "OPENBROWSER_DAEMON_PROFILE_DIR",
+    "OPENBROWSER_DAEMON_PROFILE_ISOLATION",
+)
 
 
 def _daemon_socket_path() -> str:
