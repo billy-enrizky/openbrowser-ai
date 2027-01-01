@@ -267,11 +267,11 @@ def _config_status_fast_path(argv: list[str]) -> bool:
             ConfigStatusNeedsFallback,
             load_status_environment,
             load_status_result,
-            resolve_status_config_path,
+            resolve_status_config_path_str,
         )
 
         cwd_env_exists = load_status_environment()
-        config_path = resolve_status_config_path(cwd_env_exists)
+        config_path = resolve_status_config_path_str(cwd_env_exists)
         result = load_status_result(config_path)
     except ConfigStatusNeedsFallback:
         fallback = True
