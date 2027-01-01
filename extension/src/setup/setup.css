@@ -25,6 +25,11 @@
   gap: 16px;
 }
 
+/* The Back link makes the row taller on later steps; a fixed height keeps the dots where they were. */
+.setup-foot {
+  min-height: 44px;
+}
+
 .setup-brand {
   display: inline-flex;
   align-items: center;
@@ -554,6 +559,7 @@
 
   .setup-step {
     width: min(560px, 100%);
+    justify-self: center;
   }
 }
 

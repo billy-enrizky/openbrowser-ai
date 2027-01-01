@@ -37,7 +37,13 @@ export function ExampleVideo() {
   // The top bar can change the theme while this page is open.
   useEffect(() => {
     const root = document.documentElement;
-    const watcher = new MutationObserver(() => setTheme(currentTheme()));
+    const watcher = new MutationObserver(() => {
+      const next = currentTheme();
+      setTheme((before) => {
+        if (before !== next) setLoading(true);
+        return next;
+      });
+    });
     watcher.observe(root, { attributes: true, attributeFilter: ["data-theme"] });
     return () => watcher.disconnect();
   }, []);
@@ -86,7 +92,6 @@ export function ExampleVideo() {
           className="setup-stage-pause"
           data-testid="setup-video-toggle"
           aria-label={playing ? "Pause the example" : "Play the example"}
-          aria-pressed={!playing}
           onClick={toggle}
         >
           {playing ? <Pause size={18} strokeWidth={2} aria-hidden="true" /> : <Play size={18} strokeWidth={2} aria-hidden="true" />}

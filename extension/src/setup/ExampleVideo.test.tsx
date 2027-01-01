@@ -107,7 +107,7 @@ describe("ExampleVideo", () => {
     });
     expect(pause).toHaveBeenCalledTimes(1);
     expect(toggle().getAttribute("aria-label")).toBe("Play the example");
-    expect(toggle().getAttribute("aria-pressed")).toBe("true");
+    expect(toggle().hasAttribute("aria-pressed")).toBe(false);
     Object.defineProperty(element, "paused", { configurable: true, writable: true, value: true });
     await act(async () => {
       toggle().click();
@@ -150,6 +150,25 @@ describe("ExampleVideo", () => {
     });
     expect(video()!.getAttribute("src")).toMatch(/agents-dark/);
     expect(video()!.getAttribute("poster")).toMatch(/agents-dark-poster/);
+  });
+
+  it("shows the spinner again while the file for the new theme loads", async () => {
+    await act(async () => {
+      root.render(<ExampleVideo />);
+    });
+    await act(async () => {
+      video()!.dispatchEvent(new Event("canplay"));
+    });
+    expect(container.querySelector(".setup-stage-loading")).toBeNull();
+    await act(async () => {
+      document.documentElement.dataset.theme = "dark";
+      await Promise.resolve();
+    });
+    expect(container.querySelector(".setup-stage-loading")).not.toBeNull();
+    await act(async () => {
+      video()!.dispatchEvent(new Event("canplay"));
+    });
+    expect(container.querySelector(".setup-stage-loading")).toBeNull();
   });
 });
 
