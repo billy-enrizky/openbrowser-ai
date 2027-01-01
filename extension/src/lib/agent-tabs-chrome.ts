@@ -51,8 +51,9 @@ export function chromeAgentTabsPort(): AgentTabsPort {
       await chrome.tabs.ungroup(ids);
     },
     describeGroup: async (groupId, change) => {
-      if (!chrome.tabGroups?.update) return;
+      if (!chrome.tabGroups?.update) return false;
       await chrome.tabGroups.update(groupId, change as chrome.tabGroups.UpdateProperties);
+      return true;
     },
     groupName: async (groupId) => {
       if (groupTitles.has(groupId)) return groupTitles.get(groupId) ?? null;

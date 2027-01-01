@@ -40,7 +40,8 @@ export interface AgentTabsPort {
   remove: (ids: number[]) => Promise<void>;
   group: (ids: number[], groupId?: number) => Promise<number>;
   ungroup: (ids: number[]) => Promise<void>;
-  describeGroup: (groupId: number, change: { title?: string; color?: string }) => Promise<void>;
+  /** True when the name and color were set. Chrome needs the person to allow group names first. */
+  describeGroup: (groupId: number, change: { title?: string; color?: string }) => Promise<boolean>;
   groupName: (groupId: number) => Promise<string | null>;
   readText: (id: number, offset: number, limit: number) => Promise<{ text: string; total: number }>;
   screenshot: (id: number) => Promise<string>;
@@ -285,9 +286,21 @@ export const AGENT_TAB_TOOLS: Record<string, Tool> = {
       await port.ungroup(allowed);
       return { tab_ids: allowed, ungrouped: true, ...(blocked.length > 0 ? { blocked } : {}) };
     }
+    // Chrome takes a pinned tab out of the pins when it joins a group.
+    const pinnedBefore: number[] = [];
+    for (const id of allowed) {
+      if ((await port.get(id)).pinned) pinnedBefore.push(id);
+    }
     const groupId = await port.group(allowed);
-    await port.describeGroup(groupId, { title: name, ...(color ? { color: color as string } : {}) });
-    return { group_id: groupId, tab_ids: allowed, ...(blocked.length > 0 ? { blocked } : {}) };
+    const named = await port.describeGroup(groupId, { title: name, ...(color ? { color: color as string } : {}) });
+    return {
+      group_id: groupId,
+      tab_ids: allowed,
+      named,
+      ...(named ? {} : { note: "The group has no name yet. Chrome asks the person to allow group names, and only the person can answer." }),
+      ...(pinnedBefore.length > 0 ? { unpinned: pinnedBefore } : {}),
+      ...(blocked.length > 0 ? { blocked } : {}),
+    };
   },
 
   async tabs_close(port, policy, input, hooks) {

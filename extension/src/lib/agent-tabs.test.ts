@@ -25,7 +25,7 @@ function tab(id: number, url: string, extra: Partial<PortTab> = {}): PortTab {
   };
 }
 
-function fakePort(initial: PortTab[]) {
+function fakePort(initial: PortTab[], groupNamesAllowed = true) {
   const tabs = new Map(initial.map((item) => [item.id, { ...item }]));
   let nextId = 100;
   const calls: string[] = [];
@@ -67,7 +67,10 @@ function fakePort(initial: PortTab[]) {
     group: async (ids, groupId) => {
       calls.push(`group ${ids.join(",")} ${groupId ?? "new"}`);
       const id = groupId ?? 7;
-      for (const item of ids) tabs.get(item)!.groupId = id;
+      for (const item of ids) {
+        tabs.get(item)!.groupId = id;
+        tabs.get(item)!.pinned = false;
+      }
       return id;
     },
     ungroup: async (ids) => {
@@ -76,6 +79,7 @@ function fakePort(initial: PortTab[]) {
     },
     describeGroup: async (groupId, change) => {
       calls.push(`describeGroup ${groupId} ${JSON.stringify(change)}`);
+      return groupNamesAllowed;
     },
     groupName: async () => null,
     readText: async (id, offset, limit) => {
@@ -322,6 +326,20 @@ describe("tabs_group", () => {
     const result = await ok(port, policy(), "tabs_group", { tab_ids: [1, 2], name: "Trip", color: "blue" });
     expect(calls).toEqual(["group 1,2 new", 'describeGroup 7 {"title":"Trip","color":"blue"}']);
     expect(result).toMatchObject({ group_id: 7, tab_ids: [1, 2] });
+  });
+
+  it("says when the name could not be set, because Chrome needs the person to allow group names", async () => {
+    const { port } = fakePort([tab(1, "https://example.com/")], false);
+    const result = await ok(port, policy(), "tabs_group", { tab_ids: [1], name: "Trip" });
+    expect(result.group_id).toBe(7);
+    expect(result.named).toBe(false);
+    expect(result.note).toBe("The group has no name yet. Chrome asks the person to allow group names, and only the person can answer.");
+  });
+
+  it("says which pinned tabs Chrome took out of the pins when it grouped them", async () => {
+    const { port } = fakePort([tab(1, "https://example.com/", { pinned: true }), tab(2, "https://example.org/")]);
+    const result = await ok(port, policy(), "tabs_group", { tab_ids: [1, 2], name: "Trip" });
+    expect(result.unpinned).toEqual([1]);
   });
 
   it("takes tabs out of their group with an empty name", async () => {
