@@ -926,13 +926,30 @@ fn ensure_editor_create_parent(
     root_real: &Path,
     clean_rel: &str,
 ) -> Result<(String, PathBuf, Vec<PathBuf>), String> {
+    let mut created: Vec<PathBuf> = Vec::new();
+    match ensure_editor_create_parent_inner(root_real, clean_rel, &mut created) {
+        Ok((file_name, parent)) => Ok((file_name, parent, created)),
+        Err(error) => {
+            rollback_created_dirs(&created);
+            Err(error)
+        }
+    }
+}
+
+/// Inner walk for `ensure_editor_create_parent`. Every early return leaves the
+/// rollback to the wrapper, so a created folder never survives a refusal or a
+/// later failure.
+fn ensure_editor_create_parent_inner(
+    root_real: &Path,
+    clean_rel: &str,
+    created: &mut Vec<PathBuf>,
+) -> Result<(String, PathBuf), String> {
     let mut parts: Vec<&str> = clean_rel.split('/').collect();
     let file_name = parts.pop().unwrap_or("");
     if file_name.is_empty() || file_name == "." || file_name == ".." {
         return Err("file_name_missing: a file path needs a file name".into());
     }
     let mut cur = root_real.to_path_buf();
-    let mut created: Vec<PathBuf> = Vec::new();
     for segment in parts {
         if segment.is_empty() || segment == "." {
             continue;
@@ -986,20 +1003,18 @@ fn ensure_editor_create_parent(
                         retried = true;
                     }
                     Err(create_error) => {
-                        rollback_created_dirs(&created);
                         return Err(format!(
                             "folder_create_failed: could not create folder {segment}: {create_error}"
                         ));
                     }
                 },
                 Err(error) => {
-                    rollback_created_dirs(&created);
                     return Err(format!("folder_not_found: {error}"));
                 }
             }
         }
     }
-    Ok((file_name.to_string(), cur, created))
+    Ok((file_name.to_string(), cur))
 }
 
 impl ProjectManager {
@@ -3503,6 +3518,23 @@ mod tests {
             assert!(file_link.contains("folder_conflict"), "{file_link}");
         }
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rollback_removes_created_dirs_in_reverse_and_keeps_non_empty() {
+        let root = std::env::temp_dir().join(format!("ob-rollback-dirs-{}", new_id()));
+        let a = root.join("a");
+        let b = a.join("b");
+        fs::create_dir_all(&b).unwrap();
+        rollback_created_dirs(&[a.clone(), b.clone()]);
+        assert!(!b.exists(), "empty leaf folder removed");
+        assert!(!a.exists(), "emptied parent folder removed");
+        let d = root.join("d");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("keep.txt"), "x\n").unwrap();
+        rollback_created_dirs(&[d.clone()]);
+        assert!(d.exists(), "non-empty folder kept");
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
