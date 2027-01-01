@@ -118,13 +118,18 @@ export function sitesAfterAdding(sites: readonly string[], input: string): Sites
   return { sites: [...sites, site] };
 }
 
-/** The saved list, or the default one when nothing valid was saved. An empty list is a real choice and stays empty. */
+/**
+ * The saved list, or the default one when nothing valid was saved. An empty list is a real choice and
+ * stays empty. A list that holds entries but no valid site is damage, not a choice, so it gives the
+ * defaults: a broken value must never open every site to the agents.
+ */
 export function savedBlockedSites(saved: unknown): string[] {
   if (!Array.isArray(saved)) return [...DEFAULT_BLOCKED_SITES];
+  if (saved.length === 0) return [];
   const sites: string[] = [];
   for (const item of saved) {
     const site = typeof item === "string" ? normalizeBlockedSite(item) : null;
     if (site && !sites.includes(site)) sites.push(site);
   }
-  return sites.slice(0, MAX_BLOCKED_SITES);
+  return sites.length === 0 ? [...DEFAULT_BLOCKED_SITES] : sites.slice(0, MAX_BLOCKED_SITES);
 }
