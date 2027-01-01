@@ -363,9 +363,13 @@ def __getattr__(name: str):
 	
 	Optimized with caching to avoid repeated imports.
 	"""
-	# Check cache first (fast path)
+	# Check cache first (fast path). Restore the module attribute when a
+	# caller removed it (for example unittest.mock.patch cleanup), because
+	# attribute lookup never reaches __getattr__ while it is present.
 	if name in _import_cache:
-		return _import_cache[name]
+		cached = _import_cache[name]
+		globals()[name] = cached
+		return cached
 
 	if name == '__version__':
 		resolved = _package_version()
