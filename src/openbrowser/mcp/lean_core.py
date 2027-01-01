@@ -9,7 +9,6 @@ methods before the event loop is imported, so nothing here may import
 from __future__ import annotations
 
 import time
-from typing import Any
 
 from .catalog import load_tool_definitions
 from .protocol import (
@@ -21,6 +20,10 @@ from .protocol import (
     SERVER_NAME,
     ProtocolRpcError,
 )
+
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from typing import Any
 
 CACHE_TTL_MS = 60_000
 

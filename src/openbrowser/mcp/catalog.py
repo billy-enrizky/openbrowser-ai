@@ -11,19 +11,24 @@ from __future__ import annotations
 import json
 import os
 from copy import deepcopy
-from functools import lru_cache
-from pathlib import Path
-from typing import Any
 
-_CATALOG_PATH = Path(__file__).with_name("tool_catalog.json")
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from typing import Any
+
+_CATALOG_PATH = os.path.join(os.path.dirname(__file__), "tool_catalog.json")
+_CATALOG: dict[str, list[dict[str, Any]]] | None = None
 
 
-@lru_cache(maxsize=1)
 def _load() -> dict[str, list[dict[str, Any]]]:
-    raw = json.loads(_CATALOG_PATH.read_text(encoding="utf-8"))
-    if not isinstance(raw, dict):
-        raise ValueError("MCP tool catalog must be a JSON object")
-    return raw
+    global _CATALOG
+    if _CATALOG is None:
+        with open(_CATALOG_PATH, encoding="utf-8") as handle:
+            raw = json.load(handle)
+        if not isinstance(raw, dict):
+            raise ValueError("MCP tool catalog must be a JSON object")
+        _CATALOG = raw
+    return _CATALOG
 
 
 def _env_flag(name: str) -> bool:

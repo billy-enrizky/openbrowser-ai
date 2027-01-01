@@ -141,6 +141,18 @@ def _is_openbrowser_daemon(argv: list[str]) -> bool:
 		return False
 
 
+_MCP_MODULE_NAMES = frozenset({'openbrowser.mcp', 'openbrowser.mcp.lean'})
+
+
+def _is_openbrowser_mcp_module() -> bool:
+	"""Return True when this process runs `python -m openbrowser.mcp(.lean)`.
+
+	The module entry is the same MCP server as `openbrowser-ai --mcp`, which
+	skips `logging_config` (and dotenv) because the transport owns its output.
+	"""
+	return _python_module_argument(getattr(sys, 'orig_argv', [])) in _MCP_MODULE_NAMES
+
+
 def _should_setup_logging(argv: list[str], env: Mapping[str, str]) -> bool:
 	"""Return False for an explicit CLI fast path that owns its output.
 
@@ -148,6 +160,8 @@ def _should_setup_logging(argv: list[str], env: Mapping[str, str]) -> bool:
 	recognized OpenBrowser CLI invocation in an explicit fast mode skips it.
 	"""
 	if env.get('OPENBROWSER_SETUP_LOGGING', 'true').lower() == 'false':
+		return False
+	if _is_openbrowser_mcp_module():
 		return False
 	if not _is_openbrowser_cli(argv):
 		return True

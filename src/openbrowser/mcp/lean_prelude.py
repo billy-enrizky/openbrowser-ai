@@ -11,15 +11,17 @@ hands the connection, its era, and the unread input to the asyncio server in
 
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import signal
 import time
-from typing import Any
 
 from .lean_core import LeanProtocolState, _distribution_version
 from .protocol import ProtocolRpcError
+
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from typing import Any
 
 _ERROR_PARSE = -32700
 _ERROR_INVALID_REQUEST = -32600
@@ -142,8 +144,10 @@ def _install_stop_signals() -> list[tuple[int, Any]]:
 
 def _restore_signals(installed: list[tuple[int, Any]]) -> None:
     for signum, previous in installed:
-        with contextlib.suppress(ValueError, OSError):
+        try:
             signal.signal(signum, previous)
+        except (ValueError, OSError):
+            continue
 
 
 def run_lean_stdio() -> None:
