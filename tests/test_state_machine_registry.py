@@ -26,6 +26,32 @@ def load_manifest() -> dict[str, dict[str, object]]:
     return json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
 
 
+def str_state_singletons(tree: ast.AST, class_name: str) -> int:
+    """Count ``ClassName.MEMBER = ClassName("...")`` module-level singletons.
+
+    The config status fast path replaces ``enum.StrEnum`` with a ``str``
+    subclass that carries pre-built singleton members so importing the module
+    avoids the enum import graph. Such a class is still a state enum, so the
+    scanner must keep detecting it.
+    """
+    count = 0
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Call):
+            continue
+        func = node.value.func
+        if not (isinstance(func, ast.Name) and func.id == class_name):
+            continue
+        for target in node.targets:
+            if (
+                isinstance(target, ast.Attribute)
+                and isinstance(target.value, ast.Name)
+                and target.value.id == class_name
+                and target.attr.isupper()
+            ):
+                count += 1
+    return count
+
+
 def scan_candidates() -> dict[str, list[str]]:
     candidates: dict[str, list[str]] = {}
     for path in sorted(SRC.rglob("*.py")):
@@ -39,6 +65,12 @@ def scan_candidates() -> dict[str, list[str]]:
                 continue
             bases = {getattr(base, "id", getattr(base, "attr", "")) for base in node.bases}
             if bases & {"Enum", "StrEnum", "IntEnum"} and any(hint in node.name for hint in ENUM_HINTS):
+                hits.append(node.name)
+            if (
+                "str" in bases
+                and any(hint in node.name for hint in ENUM_HINTS)
+                and str_state_singletons(tree, node.name) >= 2
+            ):
                 hits.append(node.name)
             if node.name.endswith(CLASS_SUFFIXES):
                 hits.append(node.name)
@@ -88,3 +120,9 @@ def test_no_manifest_entry_misses_a_candidate() -> None:
     candidates = scan_candidates()
     stale = sorted(set(load_manifest()) - set(candidates))
     assert stale == [], f"manifest entries no longer detected as stateful: {stale}"
+
+
+def test_str_singleton_state_classes_stay_stateful() -> None:
+    candidates = scan_candidates()
+    assert "config_lifecycle.py" in candidates
+    assert "ConfigFilePhase" in candidates["config_lifecycle.py"]
