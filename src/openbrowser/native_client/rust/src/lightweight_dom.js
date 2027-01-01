@@ -31,6 +31,10 @@
   var nodeCount = 0;
   var MAX_TIMERS = 1024;
   var MAX_SCRIPTS = 256;
+  var interactiveMode = false;
+  var channelRegistry = null;
+  var pendingDownloads = [];
+  var pendingOpened = [];
 
   function isText(node) {
     return node && node.nodeType === 3;
@@ -85,6 +89,22 @@
     get: function () { return this.getAttribute('class') || ''; },
     set: function (value) { this.setAttribute('class', value); }
   });
+  function reflectProperty(property, attribute) {
+    Object.defineProperty(Element.prototype, property, {
+      get: function () { var value = this.getAttribute(attribute); return value === null ? '' : value; },
+      set: function (value) { this.setAttribute(attribute, String(value)); }
+    });
+  }
+  reflectProperty('href', 'href');
+  reflectProperty('download', 'download');
+  reflectProperty('target', 'target');
+  reflectProperty('rel', 'rel');
+  reflectProperty('src', 'src');
+  reflectProperty('name', 'name');
+  reflectProperty('type', 'type');
+  reflectProperty('placeholder', 'placeholder');
+  reflectProperty('action', 'action');
+  reflectProperty('method', 'method');
   Object.defineProperty(Element.prototype, 'children', {
     get: function () {
       var out = [];
@@ -136,6 +156,126 @@
   Object.defineProperty(Element.prototype, 'dataset', {
     get: function () { return datasetFor(this); }
   });
+
+  Object.defineProperty(Element.prototype, 'hidden', {
+    get: function () { return this.hasAttribute('hidden'); },
+    set: function (value) {
+      if (value) this.setAttribute('hidden', '');
+      else this.removeAttribute('hidden');
+    }
+  });
+  Object.defineProperty(Element.prototype, 'value', {
+    get: function () {
+      if (this.__value !== undefined) return this.__value;
+      return this.hasAttribute('value') ? this.getAttribute('value') : '';
+    },
+    set: function (value) {
+      this.__value = String(value === null || value === undefined ? '' : value);
+    }
+  });
+  Object.defineProperty(Element.prototype, 'checked', {
+    get: function () {
+      return this.__checked !== undefined ? this.__checked : this.hasAttribute('checked');
+    },
+    set: function (value) { this.__checked = Boolean(value); }
+  });
+  Element.prototype.after = function () {
+    var parent = this.parentNode;
+    if (!parent) return;
+    var index = parent.childNodes.indexOf(this);
+    if (index < 0) return;
+    for (var i = 0; i < arguments.length; i++) {
+      var node = arguments[i];
+      if (!node || typeof node !== 'object') node = new TextNode(String(node), parent);
+      if (node.parentNode) node.parentNode.removeChild(node);
+      node.parentNode = parent;
+      parent.childNodes.splice(index + 1 + i, 0, node);
+    }
+  };
+  Element.prototype.focus = function () {};
+  Element.prototype.blur = function () {};
+
+  function eventBag(node) {
+    if (!node.__listeners) node.__listeners = Object.create(null);
+    return node.__listeners;
+  }
+  function addListener(type, listener) {
+    if (typeof listener !== 'function') return;
+    var bag = eventBag(this);
+    var list = bag[type] || (bag[type] = []);
+    if (list.indexOf(listener) < 0) list.push(listener);
+  }
+  function removeListener(type, listener) {
+    var bag = this.__listeners;
+    if (!bag) return;
+    var list = bag[type];
+    if (!list) return;
+    var index = list.indexOf(listener);
+    if (index >= 0) list.splice(index, 1);
+  }
+  function makeEvent(type, target, bubbles) {
+    return {
+      type: type,
+      target: target,
+      currentTarget: target,
+      bubbles: bubbles !== false,
+      defaultPrevented: false,
+      propagationStopped: false,
+      preventDefault: function () { this.defaultPrevented = true; },
+      stopPropagation: function () { this.propagationStopped = true; }
+    };
+  }
+  function dispatchEventOn(node, event) {
+    var path = [];
+    var current = node;
+    while (current) {
+      path.push(current);
+      current = current.parentNode;
+    }
+    if (documentNode && path.indexOf(documentNode) < 0) path.push(documentNode);
+    for (var i = 0; i < path.length; i++) {
+      var target = path[i];
+      var bag = target.__listeners;
+      if (!bag) continue;
+      var list = bag[event.type];
+      if (!list || !list.length) continue;
+      var copy = list.slice();
+      for (var j = 0; j < copy.length; j++) {
+        event.currentTarget = target;
+        copy[j].call(target, event);
+      }
+      if (event.propagationStopped || event.bubbles === false) break;
+    }
+    return !event.defaultPrevented;
+  }
+  Element.prototype.addEventListener = addListener;
+  Element.prototype.removeEventListener = removeListener;
+  Element.prototype.dispatchEvent = function (event) {
+    return dispatchEventOn(this, event);
+  };
+  Element.prototype.closest = function (selector) {
+    var node = this;
+    while (node && node.nodeType === 1) {
+      if (matchesCompound(node, selector)) return node;
+      node = node.parentNode;
+    }
+    return null;
+  };
+  Element.prototype.click = function () {
+    dispatchEventOn(this, makeEvent('click', this));
+    if (this._tag === 'a') {
+      var href = this.getAttribute('href');
+      if (href !== null) {
+        var record = {
+          href: href,
+          download: this.getAttribute('download'),
+          target: this.getAttribute('target')
+        };
+        if (record.target === '_blank') pendingOpened.push(record);
+        else if (record.download !== null) pendingDownloads.push(record);
+      }
+    }
+  };
 
   Element.prototype.getAttribute = function (name) {
     var key = String(name).toLowerCase();
@@ -397,8 +537,34 @@
   }
 
   function compilePart(text) {
+    var nots = null;
+    var notStart = text.indexOf(':not(');
+    while (notStart >= 0) {
+      var depth = 0;
+      var notEnd = -1;
+      for (var cursor = notStart + 5; cursor < text.length; cursor++) {
+        var ch = text.charAt(cursor);
+        if (ch === '(') depth++;
+        else if (ch === ')') {
+          if (depth === 0) { notEnd = cursor; break; }
+          depth--;
+        }
+      }
+      if (notEnd < 0) throw new Error('invalid :not selector: ' + text);
+      var inner = text.slice(notStart + 5, notEnd);
+      if (!inner) throw new Error('empty :not selector: ' + text);
+      if (nots === null) nots = [];
+      nots.push(compilePart(inner));
+      text = text.slice(0, notStart) + text.slice(notEnd + 1);
+      notStart = text.indexOf(':not(');
+    }
+    var checked = false;
+    if (text.indexOf(':checked') >= 0) {
+      checked = true;
+      text = text.replace(/:checked/g, '');
+    }
     if (/[>+~,:]/.test(text)) throw new Error('unsupported selector combinator: ' + text);
-    var part = { tag: null, ids: null, classes: null, attrs: null };
+    var part = { tag: null, ids: null, classes: null, attrs: null, checked: checked, not: nots };
     var index = 0;
     var tagEnd = 0;
     while (tagEnd < text.length && '#.['.indexOf(text.charAt(tagEnd)) < 0) tagEnd++;
@@ -443,6 +609,12 @@
   }
 
   function matchPart(element, part) {
+    if (part.checked && element.checked !== true) return false;
+    if (part.not !== null) {
+      for (var n = 0; n < part.not.length; n++) {
+        if (matchPart(element, part.not[n])) return false;
+      }
+    }
     if (part.tag !== null && element._tag !== part.tag) return false;
     var attrs = element.attributes;
     if (part.ids !== null) {
@@ -615,9 +787,9 @@
     doc.createDocumentFragment = function () { return new Element('#fragment', {}, null); };
     doc.write = function () { throw new Error('document.write is not supported by the lightweight DOM'); };
     doc.writeln = function () { throw new Error('document.writeln is not supported by the lightweight DOM'); };
-    doc.addEventListener = function () {};
-    doc.removeEventListener = function () {};
-    doc.dispatchEvent = function () { return true; };
+    doc.addEventListener = addListener;
+    doc.removeEventListener = removeListener;
+    doc.dispatchEvent = function (event) { return dispatchEventOn(doc, event); };
   }
 
   function valueThenable(value) {
@@ -666,23 +838,83 @@
     };
   }
 
-  function fetchShim(input) {
-    var target = String(input && input.url ? input.url : input);
-    var raw = globalThis.__ob_fetch(target, locationValue.href);
-    var payload = JSON.parse(raw);
+  function httpShim(method, url, body, headers) {
+    var payload;
+    if (typeof globalThis.__ob_fetch_ex === 'function') {
+      var init = {
+        method: String(method || 'GET').toUpperCase(),
+        body: body === undefined || body === null ? '' : String(body),
+        headers: headers || {}
+      };
+      payload = JSON.parse(globalThis.__ob_fetch_ex(String(url), locationValue.href, JSON.stringify(init)));
+    } else {
+      payload = JSON.parse(globalThis.__ob_fetch(String(url), locationValue.href));
+    }
     if (payload && payload.__error) throw new Error(payload.__error);
     if (!payload.ok) throw new Error(payload.error || 'fetch failed');
+    return payload;
+  }
+
+  function fetchShim(input, init) {
+    var target = String(input && input.url ? input.url : input);
+    var method = init && init.method ? init.method : 'GET';
+    var body = init && init.body !== undefined && init.body !== null ? init.body : '';
+    var headers = init && init.headers ? init.headers : {};
+    var payload = httpShim(method, target, body, headers);
     return valueThenable(responseFor(payload));
+  }
+
+  function scheduleTimer(callback, delay) {
+    var id = ++timerId;
+    var wait = Number(delay);
+    if (!isFinite(wait) || wait < 0) wait = 0;
+    timerQueue.push({ id: id, callback: callback, due: Date.now() + wait, cancelled: false });
+    return id;
+  }
+
+  function cancelTimer(id) {
+    for (var i = 0; i < timerQueue.length; i++) {
+      if (timerQueue[i].id === id) timerQueue[i].cancelled = true;
+    }
   }
 
   function flushTimers() {
     var ran = 0;
     while (timerQueue.length && ran < MAX_TIMERS) {
-      var callback = timerQueue.shift();
+      var entry = timerQueue.shift();
       ran++;
-      callback();
+      if (!entry.cancelled && typeof entry.callback === 'function') entry.callback();
     }
     if (timerQueue.length) throw new Error('lightweight DOM timer limit exceeded');
+  }
+
+  function nextTimerDue() {
+    var best = null;
+    for (var i = 0; i < timerQueue.length; i++) {
+      if (timerQueue[i].cancelled) continue;
+      if (best === null || timerQueue[i].due < best) best = timerQueue[i].due;
+    }
+    return best;
+  }
+
+  function runDueTimers(now) {
+    var kept = [];
+    for (var k = 0; k < timerQueue.length; k++) {
+      if (!timerQueue[k].cancelled) kept.push(timerQueue[k]);
+    }
+    timerQueue = kept;
+    var ran = 0;
+    while (ran < MAX_TIMERS) {
+      var picked = -1;
+      for (var i = 0; i < timerQueue.length; i++) {
+        if (timerQueue[i].due <= now && (picked < 0 || timerQueue[i].due < timerQueue[picked].due)) picked = i;
+      }
+      if (picked < 0) break;
+      var chosen = timerQueue.splice(picked, 1)[0];
+      ran++;
+      if (typeof chosen.callback === 'function') chosen.callback();
+    }
+    return ran;
   }
 
   function runScripts(doc) {
@@ -714,7 +946,7 @@
       doc.currentScript = null;
       scriptCount++;
     }
-    flushTimers();
+    if (!interactiveMode) flushTimers();
     doc.readyState = 'complete';
   }
 
@@ -819,12 +1051,11 @@
       debug: function () {}
     };
     globalThis.fetch = fetchShim;
-    globalThis.setTimeout = function (callback) {
+    globalThis.setTimeout = function (callback, delay) {
       if (typeof callback !== 'function') return 0;
-      timerQueue.push(callback);
-      return ++timerId;
+      return scheduleTimer(callback, delay);
     };
-    globalThis.clearTimeout = function () {};
+    globalThis.clearTimeout = function (id) { cancelTimer(id); };
     globalThis.setInterval = function () {
       throw new Error('setInterval is not supported by the lightweight DOM');
     };
@@ -846,5 +1077,274 @@
       );
     }
     return extract(selector, format);
+  };
+
+  function BroadcastChannelShim(name) {
+    this.name = String(name);
+    this.onmessage = null;
+    this.__listeners = [];
+    if (channelRegistry) {
+      if (!channelRegistry[this.name]) channelRegistry[this.name] = [];
+      channelRegistry[this.name].push(this);
+    }
+  }
+  BroadcastChannelShim.prototype.addEventListener = function (type, listener) {
+    if (type === 'message' && typeof listener === 'function') this.__listeners.push(listener);
+  };
+  BroadcastChannelShim.prototype.removeEventListener = function (type, listener) {
+    if (type !== 'message') return;
+    var index = this.__listeners.indexOf(listener);
+    if (index >= 0) this.__listeners.splice(index, 1);
+  };
+  BroadcastChannelShim.prototype.postMessage = function (data) {
+    if (typeof globalThis.__ob_broadcast_post === 'function') {
+      globalThis.__ob_broadcast_post(this.name, JSON.stringify(data === undefined ? null : data));
+    }
+  };
+  BroadcastChannelShim.prototype.close = function () {};
+
+  function XMLHttpRequestShim() {
+    this.readyState = 0;
+    this.status = 0;
+    this.statusText = '';
+    this.responseText = '';
+    this.response = '';
+    this._method = 'GET';
+    this._url = '';
+    this._async = true;
+    this._headers = {};
+    this.onreadystatechange = null;
+    this.onload = null;
+    this.onerror = null;
+  }
+  XMLHttpRequestShim.prototype.open = function (method, url, async) {
+    this._method = String(method || 'GET').toUpperCase();
+    this._url = String(url);
+    this._async = async !== false;
+    this.readyState = 1;
+  };
+  XMLHttpRequestShim.prototype.setRequestHeader = function (name, value) {
+    this._headers[String(name)] = String(value);
+  };
+  XMLHttpRequestShim.prototype.send = function (body) {
+    var payload = httpShim(this._method, this._url, body, this._headers);
+    this.status = payload.status || 0;
+    this.responseText = payload.body || '';
+    this.response = this.responseText;
+    this.readyState = 4;
+    if (typeof this.onreadystatechange === 'function') this.onreadystatechange();
+    if (typeof this.onload === 'function') this.onload();
+  };
+  XMLHttpRequestShim.prototype.getAllResponseHeaders = function () { return ''; };
+  XMLHttpRequestShim.prototype.getResponseHeader = function () { return null; };
+
+  function installInteractiveGlobals() {
+    globalThis.document = documentNode;
+    globalThis.window = globalThis;
+    globalThis.self = globalThis;
+    globalThis.location = locationValue;
+    globalThis.navigator = {
+      userAgent: 'Mozilla/5.0 OpenBrowser-Lightweight-DOM/1',
+      language: 'en-US',
+      languages: ['en-US'],
+      onLine: true,
+      sendBeacon: function (url, data) {
+        try {
+          httpShim('POST', url, data === undefined ? '' : data, { 'Content-Type': 'text/plain;charset=UTF-8' });
+          return true;
+        } catch (error) {
+          return false;
+        }
+      }
+    };
+    globalThis.console = {
+      log: function () {}, info: function () {}, warn: function () {},
+      error: function () {}, debug: function () {}
+    };
+    globalThis.fetch = fetchShim;
+    globalThis.setTimeout = function (callback, delay) {
+      if (typeof callback !== 'function') return 0;
+      return scheduleTimer(callback, delay);
+    };
+    globalThis.clearTimeout = function (id) { cancelTimer(id); };
+    globalThis.setInterval = function () {
+      throw new Error('setInterval is not supported by the lightweight DOM');
+    };
+    globalThis.clearInterval = function () {};
+    globalThis.queueMicrotask = function (callback) {
+      if (typeof callback === 'function') callback();
+    };
+    globalThis.requestAnimationFrame = function (callback) {
+      if (typeof callback === 'function') callback(0);
+      return ++timerId;
+    };
+    globalThis.cancelAnimationFrame = function () {};
+    globalThis.addEventListener = addListener;
+    globalThis.removeEventListener = removeListener;
+    globalThis.dispatchEvent = function (event) { return dispatchEventOn(globalThis, event); };
+    globalThis.opener = null;
+    globalThis.XMLHttpRequest = XMLHttpRequestShim;
+    globalThis.BroadcastChannel = BroadcastChannelShim;
+    globalThis.localStorage = {
+      getItem: function (key) {
+        if (typeof globalThis.__ob_ls_get !== 'function') return null;
+        var parsed = JSON.parse(globalThis.__ob_ls_get(String(key)));
+        return parsed && parsed.found ? parsed.value : null;
+      },
+      setItem: function (key, value) {
+        if (typeof globalThis.__ob_ls_set === 'function') globalThis.__ob_ls_set(String(key), String(value));
+      },
+      removeItem: function (key) {
+        if (typeof globalThis.__ob_ls_set === 'function') globalThis.__ob_ls_set(String(key), '');
+      },
+      clear: function () {}
+    };
+  }
+
+  globalThis.__ob_interactive_open = function (documentJSON, href, opener) {
+    selectorCache = Object.create(null);
+    channelRegistry = Object.create(null);
+    pendingDownloads = [];
+    pendingOpened = [];
+    timerQueue = [];
+    var rootValue = JSON.parse(documentJSON);
+    if (rootValue && rootValue.__error) throw new Error(rootValue.__error);
+    interactiveMode = true;
+    locationValue = makeLocation(href);
+    documentNode = makeDocument(rootValue, href);
+    attachDocumentMethods(documentNode);
+    documentElement = documentNode.documentElement;
+    headElement = documentNode.head;
+    bodyElement = documentNode.body;
+    installInteractiveGlobals();
+    globalThis.opener = opener ? { open: true } : null;
+    runScripts(documentNode);
+    return JSON.stringify({ ok: true, title: documentNode.title });
+  };
+
+  globalThis.__ob_timer_next_due = function () {
+    return JSON.stringify({ due: nextTimerDue() });
+  };
+
+  globalThis.__ob_timer_run = function () {
+    return JSON.stringify({ ran: runDueTimers(Date.now()) });
+  };
+
+  globalThis.__ob_interactive_deliver = function () {
+    if (typeof globalThis.__ob_broadcast_poll !== 'function') return JSON.stringify({ delivered: 0 });
+    var messages = JSON.parse(globalThis.__ob_broadcast_poll() || '[]');
+    var delivered = 0;
+    for (var i = 0; i < messages.length; i++) {
+      var name = messages[i][0];
+      var data = JSON.parse(messages[i][1]);
+      var channels = channelRegistry && channelRegistry[name];
+      if (!channels) continue;
+      for (var c = 0; c < channels.length; c++) {
+        var channel = channels[c];
+        var event = makeEvent('message', channel, false);
+        event.data = data;
+        if (typeof channel.onmessage === 'function') channel.onmessage.call(channel, event);
+        for (var j = 0; j < channel.__listeners.length; j++) channel.__listeners[j].call(channel, event);
+        delivered++;
+      }
+    }
+    return JSON.stringify({ delivered: delivered });
+  };
+
+  globalThis.__ob_interactive_pagehide = function () {
+    dispatchEventOn(globalThis, makeEvent('pagehide', globalThis, false));
+    return JSON.stringify({ ok: true });
+  };
+
+  function formDataPairs(form) {
+    var pairs = [];
+    var nodes = descendants(form);
+    for (var i = 0; i < nodes.length; i++) {
+      var node = nodes[i];
+      if (node.nodeType !== 1) continue;
+      if (node._tag !== 'input' && node._tag !== 'select' && node._tag !== 'textarea') continue;
+      var name = node.getAttribute('name');
+      if (!name) continue;
+      var type = (node.getAttribute('type') || 'text').toLowerCase();
+      if (type === 'submit' || type === 'button' || type === 'reset') continue;
+      if (type === 'radio' || type === 'checkbox') {
+        if (node.checked !== true) continue;
+        var chosen = node.value === '' ? 'on' : node.value;
+        pairs.push([name, chosen]);
+      } else {
+        pairs.push([name, node.value]);
+      }
+    }
+    return pairs;
+  }
+
+  globalThis.__ob_interactive_step = function (stepJSON) {
+    var step = JSON.parse(stepJSON);
+    var op = step.op;
+    if (op === 'fill') {
+      var node = documentNode.querySelector(step.selector);
+      if (!node) throw new Error('fill target not found: ' + step.selector);
+      node.value = step.text;
+      dispatchEventOn(node, makeEvent('input', node));
+      dispatchEventOn(node, makeEvent('change', node));
+      return JSON.stringify({ ok: true });
+    }
+    if (op === 'click') {
+      var target = documentNode.querySelector(step.selector);
+      if (!target) throw new Error('click target not found: ' + step.selector);
+      var tag = target._tag;
+      var type = (target.getAttribute('type') || '').toLowerCase();
+      var outcome = { ok: true, action: 'none' };
+      if (tag === 'input' && (type === 'radio' || type === 'checkbox')) {
+        if (type === 'radio') {
+          var group = target.getAttribute('name');
+          if (group) {
+            var all = documentNode.querySelectorAll('input[name="' + group + '"]');
+            for (var i = 0; i < all.length; i++) all[i].checked = false;
+          }
+          target.checked = true;
+        } else {
+          target.checked = target.checked !== true;
+        }
+        dispatchEventOn(target, makeEvent('click', target));
+        dispatchEventOn(target, makeEvent('input', target));
+        dispatchEventOn(target, makeEvent('change', target));
+      } else {
+        target.click();
+      }
+      var isSubmit = (tag === 'button' && (type === '' || type === 'submit')) ||
+        (tag === 'input' && type === 'submit');
+      if (isSubmit) {
+        var form = target;
+        while (form && !(form.nodeType === 1 && form._tag === 'form')) form = form.parentNode;
+        if (form) {
+          var submitEvent = makeEvent('submit', form);
+          dispatchEventOn(form, submitEvent);
+          if (!submitEvent.defaultPrevented) {
+            outcome.action = 'submit';
+            outcome.method = (form.getAttribute('method') || 'get').toLowerCase();
+            outcome.url = form.getAttribute('action') || locationValue.href;
+            outcome.pairs = formDataPairs(form);
+          } else {
+            outcome.action = 'stayed';
+            outcome.prevented = true;
+          }
+        }
+      }
+      if (pendingDownloads.length) outcome.downloads = pendingDownloads.splice(0);
+      if (pendingOpened.length) outcome.opened = pendingOpened.splice(0);
+      return JSON.stringify(outcome);
+    }
+    if (op === 'eval') {
+      var value = (0, eval)(step.expr);
+      return JSON.stringify({ ok: true, value: value === undefined ? null : value });
+    }
+    if (op === 'key') {
+      var event = makeEvent('keydown', documentNode);
+      event.key = step.key;
+      dispatchEventOn(documentNode, event);
+      return JSON.stringify({ ok: true });
+    }
+    throw new Error('unknown interactive op: ' + op);
   };
 })();

@@ -513,6 +513,9 @@ async fn dispatch_tool(
                 Ok(id) => id,
                 Err(error) => return (error, true, None),
             };
+            if let Some((text, is_error)) = lightweight_execute(code, &context_id, spec) {
+                return (text, is_error, None);
+            }
             match ensure_service(&state, socket, spec_path, spec).await {
                 Ok(()) => {}
                 Err(error) => return (format!("Error: {error}"), true, None),
@@ -679,6 +682,45 @@ async fn dispatch_tool(
             )
         }
         other => (format!("unknown tool: {other}"), true, None),
+    }
+}
+
+fn lightweight_execute(code: &str, context_id: &str, spec: &LaunchSpec) -> Option<(String, bool)> {
+    if !matches!(
+        std::env::var("OPENBROWSER_LIGHTWEIGHT_INTERACTIVE")
+            .map(|value| value.trim().to_ascii_lowercase())
+            .as_deref(),
+        Ok("1" | "true" | "yes" | "on")
+    ) {
+        return None;
+    }
+    let program = crate::ir::recognize_program(code).ok()?;
+    let result = crate::lightweight_runtime::run_planned(code, &program)?;
+    let outcome = match result {
+        Ok(outcome) => outcome,
+        Err(error) => return Some((format!("Error: {error}"), true)),
+    };
+    let template_sha256 = crate::ir::program_template_sha256(&program.ir);
+    if program.structured_output {
+        let reported = outcome
+            .output
+            .iter()
+            .rev()
+            .find_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
+            .unwrap_or_else(|| json!({}));
+        let value = crate::lightweight_runtime::attach_receipt(
+            reported,
+            &program.sha256,
+            &template_sha256,
+            Some(&spec.spec_sha256),
+            Some(context_id),
+        );
+        Some((
+            serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_string()),
+            false,
+        ))
+    } else {
+        Some((outcome.output.join("\n"), false))
     }
 }
 

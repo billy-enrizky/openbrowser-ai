@@ -20,8 +20,29 @@ logger = logging.getLogger(__name__)
 SCHEMA_V1 = "openbrowser-native-runtime-receipt-v1"
 SCHEMA_V2 = "openbrowser-native-runtime-receipt-v2"
 SCHEMA_V3 = "openbrowser-native-runtime-receipt-v3"
+SCHEMA_V4 = "openbrowser-native-runtime-receipt-v4"
+ENGINE_LIGHTWEIGHT = "lightweight-interactive"
 SCHEMA = SCHEMA_V1  # frozen M1 flat-path schema
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
+HEX32 = re.compile(r"^[0-9a-f]{32}$")
+_V4_CLI_KEYS = frozenset(
+    {
+        "schema",
+        "engine",
+        "recognizer_version",
+        "program_sha256",
+        "program_template_sha256",
+        "binary_sha256",
+        "spec_sha256",
+        "native_executed",
+        "fallback_reason",
+        "surface",
+    }
+)
+_V4_MCP_KEYS = _V4_CLI_KEYS | {"context_id"}
+_V4_FORBIDDEN_KEYS = frozenset(
+    {"browser", "browser_identity", "effective_launch", "action_program", "action_program_sha256"}
+)
 
 
 class NativeProvenanceError(ValueError):
@@ -70,7 +91,12 @@ def validate_receipt(receipt: Mapping[str, Any], *, declared_native: bool) -> di
     rejected because it cannot be part of a native-claimed cell.
     """
     schema = receipt.get("schema")
-    _require(schema in (SCHEMA_V1, SCHEMA_V2, SCHEMA_V3), f"unexpected receipt schema: {schema!r}")
+    _require(
+        schema in (SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4),
+        f"unexpected receipt schema: {schema!r}",
+    )
+    if schema == SCHEMA_V4:
+        return _validate_lightweight_receipt(receipt, declared_native=declared_native)
     is_v3 = schema == SCHEMA_V3
     is_v2 = schema in (SCHEMA_V2, SCHEMA_V3)
     binary_sha = _hex64(receipt.get("binary_sha256"), "binary_sha256")
@@ -149,6 +175,68 @@ def validate_receipt(receipt: Mapping[str, Any], *, declared_native: bool) -> di
     return result
 
 
+def _validate_lightweight_receipt(receipt: Mapping[str, Any], *, declared_native: bool) -> dict[str, Any]:
+    """Validate a v4 lightweight-engine receipt and return common provenance fields.
+
+    The lightweight engine has no browser process, so v4 carries an explicit engine identity instead of a browser
+    identity or launch argv. It must never carry any Chrome-launch field; the exact key check keeps a v4 receipt
+    from being confused with a v2/v3 browser receipt.
+    """
+    surface = receipt.get("surface")
+    _require(surface in ("cli", "mcp"), "v4 receipt surface must be cli or mcp")
+    forbidden = sorted(_V4_FORBIDDEN_KEYS.intersection(receipt))
+    _require(not forbidden, f"v4 receipt must not carry browser-launch fields: {forbidden}")
+    required = _V4_MCP_KEYS if surface == "mcp" else _V4_CLI_KEYS
+    missing = sorted(required.difference(receipt))
+    extra = sorted(set(receipt).difference(required))
+    _require(not missing, f"v4 receipt is missing keys: {missing}")
+    _require(not extra, f"v4 receipt has unexpected keys: {extra}")
+    engine = receipt.get("engine")
+    _require(
+        engine == ENGINE_LIGHTWEIGHT,
+        f"v4 receipt engine must be {ENGINE_LIGHTWEIGHT!r}",
+    )
+    binary_sha = _hex64(receipt.get("binary_sha256"), "binary_sha256")
+    recognizer = receipt.get("recognizer_version")
+    _require(isinstance(recognizer, str) and recognizer.strip() != "", "recognizer_version must be non-empty")
+    program_sha = _hex64(receipt.get("program_sha256"), "program_sha256")
+    program_template_sha = _hex64(receipt.get("program_template_sha256"), "program_template_sha256")
+    native = receipt.get("native_executed")
+    _require(native is True, "v4 receipts record completed native execution")
+    fallback = receipt.get("fallback_reason")
+    _require(fallback is None, "v4 receipt must not carry a fallback reason")
+    spec_sha = receipt.get("spec_sha256")
+    if spec_sha is None:
+        _require(not declared_native, "v4 native receipt needs the launch spec hash")
+    else:
+        _require(_hex64(spec_sha, "spec_sha256") == spec_sha, "spec_sha256 must be 64 lowercase hex characters")
+    context_id: str | None = None
+    if surface == "mcp":
+        context_id = receipt.get("context_id")
+        _require(
+            isinstance(context_id, str) and bool(HEX32.fullmatch(context_id)),
+            "v4 MCP receipts need a 32-hex context_id",
+        )
+    result: dict[str, Any] = {
+        "schema": SCHEMA_V4,
+        "engine": ENGINE_LIGHTWEIGHT,
+        "binary_sha256": binary_sha,
+        "recognizer_version": cast(str, recognizer).strip(),
+        "action_program": None,
+        "action_program_sha256": program_sha,
+        "action_program_template_sha256": program_template_sha,
+        "spec_sha256": spec_sha,
+        "browser_identity": None,
+        "effective_launch": None,
+        "native_executed": True,
+        "fallback_reason": None,
+        "surface": surface,
+    }
+    if context_id is not None:
+        result["context_id"] = context_id
+    return result
+
+
 def _validated_browser_identity(value: Any) -> dict[str, Any] | None:
     """Validate an optional per-invocation browser identity block (receipt key `browser`)."""
     if value is None:
@@ -212,6 +300,8 @@ def validate_invocation_receipts(
     expected_recognizer_version: str | None = None,
     expected_argv_sha256: Mapping[str, str] | None = None,
     require_distinct_identities: bool = False,
+    allow_lightweight: bool = False,
+    expected_surface: str | None = None,
 ) -> list[dict[str, Any]]:
     """Validate a multi-invocation cell sequence (for example auth login then reset-before read).
 
@@ -222,6 +312,10 @@ def validate_invocation_receipts(
     """
     expected_roles = list(expected_templates.keys())
     _require(bool(expected_roles), "invocation pins are empty")
+    _require(
+        all(isinstance(entry, Mapping) for entry in receipts_with_roles),
+        "invocation receipts must be objects",
+    )
     roles = [entry.get("role") for entry in receipts_with_roles]
     _require(
         roles == expected_roles,
@@ -230,6 +324,7 @@ def validate_invocation_receipts(
     validated_phases: list[dict[str, Any]] = []
     spec_hashes: set[str] = set()
     binary_hashes: set[str] = set()
+    schemas: set[str] = set()
     for entry in receipts_with_roles:
         role = entry["role"]
         receipt = entry.get("receipt")
@@ -254,22 +349,46 @@ def validate_invocation_receipts(
             )
         binary_hashes.add(validated["binary_sha256"])
         spec_hashes.add(validated["spec_sha256"])
+        schemas.add(validated["schema"])
         validated_phases.append({"role": role, **validated})
-    if expected_argv_sha256 is not None:
-        for phase in validated_phases:
-            pinned = expected_argv_sha256.get(phase["role"])
-            _require(pinned is not None, f"invocation {phase['role']} has no pinned effective argv hash")
-            launch = phase.get("effective_launch")
-            _require(isinstance(launch, Mapping), f"invocation {phase['role']} has no effective launch block")
-            launch = cast("Mapping[str, Any]", launch)
-            observed = launch.get("argv_template_sha256") or launch["argv_sha256"]
+    _require(len(schemas) == 1, "invocations span multiple receipt schemas")
+    is_lightweight = SCHEMA_V4 in schemas
+    if is_lightweight:
+        _require(allow_lightweight, "v4 lightweight invocations require the explicit lightweight validation mode")
+        _require(
+            expected_argv_sha256 is None,
+            "v4 lightweight invocations have no effective launch argv pins",
+        )
+        _require(
+            not require_distinct_identities,
+            "v4 lightweight invocations have no browser identity to distinguish",
+        )
+        surfaces = {phase.get("surface") for phase in validated_phases}
+        _require(len(surfaces) == 1, "v4 invocations span multiple surfaces")
+        if expected_surface is not None:
             _require(
-                observed == pinned,
-                f"invocation {phase['role']} effective argv template hash does not match its pin",
+                surfaces == {expected_surface},
+                f"v4 invocation surface {sorted(surfaces)} does not match {expected_surface!r}",
             )
+        if surfaces == {"mcp"}:
+            contexts = {phase.get("context_id") for phase in validated_phases}
+            _require(len(contexts) == 1, "v4 MCP invocations must share one context_id")
+    else:
+        if expected_argv_sha256 is not None:
+            for phase in validated_phases:
+                pinned = expected_argv_sha256.get(phase["role"])
+                _require(pinned is not None, f"invocation {phase['role']} has no pinned effective argv hash")
+                launch = phase.get("effective_launch")
+                _require(isinstance(launch, Mapping), f"invocation {phase['role']} has no effective launch block")
+                launch = cast("Mapping[str, Any]", launch)
+                observed = launch.get("argv_template_sha256") or launch["argv_sha256"]
+                _require(
+                    observed == pinned,
+                    f"invocation {phase['role']} effective argv template hash does not match its pin",
+                )
     _require(len(binary_hashes) == 1, "invocations span multiple binary hashes")
     _require(len(spec_hashes) == 1, "invocations span multiple launch specs")
-    if require_distinct_identities:
+    if require_distinct_identities and not is_lightweight:
         identities = []
         for phase in validated_phases:
             identity = phase.get("browser_identity")

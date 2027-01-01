@@ -366,6 +366,7 @@ def group_counts(
 
 def _warm_row_eligible(row: Mapping[str, Any]) -> bool:
     from .arms import keychain_gate_passes
+    from .resource_compare import _record_lightweight_engine
 
     gates = ("ok", "adapter_ok", "oracle_ok")
     if not all(row.get(gate) is True for gate in gates):
@@ -378,8 +379,12 @@ def _warm_row_eligible(row: Mapping[str, Any]) -> bool:
         return False
     if row.get("warm_unverified_processes") != 0:
         return False
+    lightweight = _record_lightweight_engine(dict(row), str(row.get("arm") or ""))
     observed_browser = row.get("warm_observed_browser_during_native_run")
-    if observed_browser is not None:
+    if lightweight:
+        if type(observed_browser) is not int or observed_browser != 0:
+            return False
+    elif observed_browser is not None:
         if isinstance(observed_browser, bool) or not isinstance(observed_browser, int):
             return False
         if observed_browser <= 0:

@@ -6,12 +6,21 @@ import contextlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
 
+from ..arms import KEYCHAIN_NOT_APPLICABLE_LIGHTWEIGHT
 from ..fixtures.server import BENCH_PASSWORD, BENCH_USER
 from ..measurement import browser_launch_checkpoint
+from ..native_provenance import (
+    ENGINE_LIGHTWEIGHT,
+    SCHEMA_V4,
+    NativeProvenanceError,
+    receipts_from_output,
+    validate_receipt,
+)
 from .base import (
     ArmResult,
     RunContext,
@@ -51,6 +60,49 @@ async def wait_js(expression, timeout=15.0, interval=0.025):
 async def current_tabs():
     return [(tab["target_id"], tab["url"], tab["title"]) for tab in await get_tabs()]
 """
+
+LIGHTWEIGHT_ENV = "OPENBROWSER_LIGHTWEIGHT_INTERACTIVE"
+
+
+def parse_last_json(text: str) -> dict:
+    for line in reversed(text.splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                value = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(value, dict):
+                return value
+    return {}
+
+
+def payload_lightweight(payload: object, *, surface: str) -> bool:
+    """Return whether one reported payload carries a valid v4 lightweight receipt for this surface."""
+    receipt = payload.get("_native_runtime") if isinstance(payload, dict) else None
+    if not isinstance(receipt, dict):
+        return False
+    try:
+        validated = validate_receipt(receipt, declared_native=False)
+    except NativeProvenanceError:
+        return False
+    return bool(
+        validated.get("schema") == SCHEMA_V4
+        and validated.get("engine") == ENGINE_LIGHTWEIGHT
+        and validated.get("surface") == surface
+        and validated.get("native_executed") is True
+    )
+
+
+def text_lightweight(text: str, *, surface: str) -> bool:
+    return payload_lightweight(parse_last_json(text), surface=surface)
+
+
+def stdout_lightweight_receipts(stdout: str, *, surface: str, expected_count: int) -> bool:
+    receipts = receipts_from_output(stdout)
+    if expected_count <= 0 or len(receipts) != expected_count:
+        return False
+    return all(payload_lightweight({"_native_runtime": receipt}, surface=surface) for receipt in receipts)
 
 
 def _wizard(url: str) -> str:
@@ -379,6 +431,11 @@ def _pid_path(ctx: RunContext) -> Path:
     return socket_path.parent / (socket_path.stem + ".pid")
 
 
+def _native_marker_path(ctx: RunContext) -> Path:
+    socket_path = _socket_path(ctx)
+    return socket_path.parent / (socket_path.stem + ".native.json")
+
+
 def _env(ctx: RunContext) -> dict[str, str]:
     env = ctx.env
     env.update(
@@ -390,7 +447,71 @@ def _env(ctx: RunContext) -> dict[str, str]:
             "OPENBROWSER_IDLE_TIMEOUT": os.environ.get("OPENBROWSER_IDLE_TIMEOUT", "86400"),
         }
     )
+    if ctx.arm in KEYCHAIN_NOT_APPLICABLE_LIGHTWEIGHT:
+        env[LIGHTWEIGHT_ENV] = "1"
+    else:
+        env.pop(LIGHTWEIGHT_ENV, None)
     return env
+
+
+def lightweight_warmup_requested(ctx: RunContext, *, fast: bool) -> bool:
+    """Return whether a fast arm should warm an idle native root without Chrome.
+
+    A lightweight warmup is only valid for the in-process engine, for a fast arm, and when the caller has emitted a
+    native launch spec that the warm resource lane can verify. Every other warmup path still starts Chrome and runs
+    the full mock-keychain proof.
+    """
+    env = _env(ctx)
+    return bool(
+        fast
+        and ctx.arm in KEYCHAIN_NOT_APPLICABLE_LIGHTWEIGHT
+        and env.get(LIGHTWEIGHT_ENV) == "1"
+        and env.get("OPENBROWSER_NATIVE_SPEC")
+    )
+
+
+def _service_log_tail(path: Path, limit: int = 600) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")[-limit:].strip()
+    except OSError:
+        return ""
+
+
+def _wait_for_idle_native_service(
+    ctx: RunContext,
+    process: subprocess.Popen,
+    log_path: Path,
+    *,
+    timeout: float = 10.0,
+) -> None:
+    """Wait until the idle native service owns its socket, PID file, and marker."""
+    pid_path = _pid_path(ctx)
+    socket_path = _socket_path(ctx)
+    marker_path = _native_marker_path(ctx)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError(
+                f"openbrowser-ai __native-serve exited {process.returncode}: {_service_log_tail(log_path)}"
+            )
+        if pid_path.exists() and socket_path.exists() and marker_path.exists():
+            try:
+                marker = json.loads(marker_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                marker = None
+            if read_pid_file(pid_path) == process.pid and isinstance(marker, dict) and marker.get("pid") == process.pid:
+                return
+        time.sleep(0.01)
+    with contextlib.suppress(Exception):
+        process.terminate()
+    try:
+        process.wait(timeout=2.0)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(Exception):
+            process.kill()
+        with contextlib.suppress(Exception):
+            process.wait(timeout=2.0)
+    raise RuntimeError(f"openbrowser-ai __native-serve was not ready: {_service_log_tail(log_path)}")
 
 
 class OpenBrowserArm:
@@ -409,6 +530,7 @@ class OpenBrowserArm:
         self.name = "openbrowser-fast" if fast_selectors else "openbrowser"
         self._result = ArmResult(ok=False)
         self._launch_proof: LaunchProof | None = None
+        self._native_service_process: subprocess.Popen | None = None
 
     def _invoke(
         self,
@@ -439,14 +561,17 @@ class OpenBrowserArm:
         return returncode, stdout, stderr
 
     def _parse_last_json(self) -> dict:
-        for line in reversed(self._result.stdout.splitlines()):
-            line = line.strip()
-            if line.startswith("{"):
-                try:
-                    return json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-        return {}
+        return parse_last_json(self._result.stdout)
+
+    def _last_payload_lightweight(self) -> bool:
+        return payload_lightweight(self._parse_last_json(), surface="cli")
+
+    def _invocations_lightweight(self) -> bool:
+        return stdout_lightweight_receipts(
+            self._result.stdout,
+            surface="cli",
+            expected_count=len(self._result.invocation_roles),
+        )
 
     def _keychain_profile(self, ctx: RunContext) -> str:
         return str(ctx.config / "profiles" / "daemon")
@@ -494,7 +619,7 @@ class OpenBrowserArm:
             elif ctx.task == "auth":
                 login = _fast_login if self.fast_selectors else _login
                 self._invoke(ctx, login(url + "/login", str(ctx.root / "storage_state.json")), 120, role="login")
-                if restart_for_auth:
+                if restart_for_auth and not self._last_payload_lightweight():
                     browser_launch_checkpoint(self._keychain_profile(ctx))
                 self._invoke(
                     ctx,
@@ -516,6 +641,9 @@ class OpenBrowserArm:
                     self._launch_proof = None
                     raise RuntimeError(f"launch proof invalid after task: {after}")
                 verified = True
+            elif self._invocations_lightweight():
+                verified = None
+                self._result.keychain_status = KEYCHAIN_NOT_APPLICABLE_LIGHTWEIGHT[self.name]
             else:
                 verified = verify_mock_keychain(self._keychain_profile(ctx))
             self._result.keychain_verified = verified
@@ -536,6 +664,29 @@ class OpenBrowserArm:
         self._launch_proof = None
         _write_config(ctx, extensions=self.extensions)
         started = time.monotonic()
+        if lightweight_warmup_requested(ctx, fast=self.fast_selectors):
+            log_path = ctx.config / "native-service.log"
+            env = _env(ctx)
+            with log_path.open("ab") as log:
+                process = subprocess.Popen(
+                    [self.binary, "__native-serve"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    env=env,
+                    start_new_session=True,
+                )
+            self._native_service_process = process
+            _wait_for_idle_native_service(ctx, process, log_path)
+            elapsed_ms = (time.monotonic() - started) * 1000.0
+            return {
+                "ok": True,
+                "engine": "lightweight-interactive",
+                "service": "native-idle",
+                "keychain_verified": None,
+                "keychain_status": KEYCHAIN_NOT_APPLICABLE_LIGHTWEIGHT[self.name],
+                "launch_proof_captured": False,
+            }, elapsed_ms
         returncode, stdout, stderr, _elapsed = run_process(
             [self.binary, "warm"],
             env=_env(ctx),
@@ -606,6 +757,19 @@ class OpenBrowserArm:
         with contextlib.suppress(Exception):
             run_process([self.binary, "daemon", "force-stop"], env=_env(ctx), timeout=30)
         kill_pidfile(_pid_path(ctx))
+        process = self._native_service_process
+        self._native_service_process = None
+        if process is not None:
+            if process.poll() is None:
+                with contextlib.suppress(Exception):
+                    process.terminate()
+            try:
+                process.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(Exception):
+                    process.kill()
+                with contextlib.suppress(Exception):
+                    process.wait(timeout=2.0)
         terminate_matching(str(ctx.profile))
         terminate_matching(str(ctx.root))
 

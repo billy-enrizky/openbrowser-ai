@@ -44,6 +44,158 @@ def fallback_receipt():
     }
 
 
+def lightweight_receipt(*, surface: str = "cli", context_id: str | None = None) -> dict:
+    receipt = {
+        "schema": "openbrowser-native-runtime-receipt-v4",
+        "engine": "lightweight-interactive",
+        "recognizer_version": "native-program-v2",
+        "program_sha256": PROGRAM,
+        "program_template_sha256": "d" * 64,
+        "binary_sha256": BIN,
+        "spec_sha256": SPEC,
+        "native_executed": True,
+        "fallback_reason": None,
+        "surface": surface,
+    }
+    if surface == "mcp":
+        receipt["context_id"] = context_id or "1" * 32
+    return receipt
+
+
+def test_v4_lightweight_receipt_is_accepted_for_cli_and_mcp():
+    cli = validate_receipt(lightweight_receipt(), declared_native=True)
+    assert cli["schema"] == "openbrowser-native-runtime-receipt-v4"
+    assert cli["engine"] == "lightweight-interactive"
+    assert cli["surface"] == "cli"
+    assert cli["action_program"] is None
+    assert cli["action_program_sha256"] == PROGRAM
+    assert cli["action_program_template_sha256"] == "d" * 64
+    assert cli["browser_identity"] is None
+    assert cli["effective_launch"] is None
+    mcp = validate_receipt(lightweight_receipt(surface="mcp"), declared_native=True)
+    assert mcp["surface"] == "mcp"
+    assert mcp["context_id"] == "1" * 32
+
+
+@pytest.mark.parametrize(
+    "field", ["browser", "browser_identity", "effective_launch", "action_program", "action_program_sha256"]
+)
+def test_v4_rejects_browser_launch_fields(field):
+    receipt = lightweight_receipt()
+    receipt[field] = None
+    with pytest.raises(NativeProvenanceError, match="browser-launch fields"):
+        validate_receipt(receipt, declared_native=True)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("engine", "chromium"),
+        ("surface", "web"),
+        ("native_executed", False),
+        ("fallback_reason", "unsupported"),
+        ("program_template_sha256", None),
+        ("program_sha256", None),
+        ("binary_sha256", None),
+        ("recognizer_version", ""),
+    ],
+)
+def test_v4_rejects_malformed_envelope(field, value):
+    receipt = lightweight_receipt()
+    receipt[field] = value
+    with pytest.raises(NativeProvenanceError):
+        validate_receipt(receipt, declared_native=True)
+
+
+def test_v4_surface_context_id_and_extra_keys_are_exact():
+    missing_context = lightweight_receipt(surface="mcp")
+    missing_context.pop("context_id")
+    with pytest.raises(NativeProvenanceError, match="missing keys"):
+        validate_receipt(missing_context, declared_native=True)
+    bad_context = lightweight_receipt(surface="mcp", context_id="1" * 31)
+    with pytest.raises(NativeProvenanceError, match="32-hex context_id"):
+        validate_receipt(bad_context, declared_native=True)
+    cli_with_context = {**lightweight_receipt(), "context_id": "1" * 32}
+    with pytest.raises(NativeProvenanceError, match="unexpected keys"):
+        validate_receipt(cli_with_context, declared_native=True)
+    extra = {**lightweight_receipt(), "pid": 1}
+    with pytest.raises(NativeProvenanceError, match="unexpected keys"):
+        validate_receipt(extra, declared_native=True)
+
+
+def test_v4_null_spec_is_only_tolerated_outside_a_declared_native_cell():
+    receipt = lightweight_receipt()
+    receipt["spec_sha256"] = None
+    validated = validate_receipt(receipt, declared_native=False)
+    assert validated["spec_sha256"] is None
+    with pytest.raises(NativeProvenanceError, match="launch spec hash"):
+        validate_receipt(receipt, declared_native=True)
+
+
+def test_v4_invocation_sequence_requires_shared_context_and_no_argv_identities():
+    from benchmarks.interactive.native_provenance import validate_invocation_receipts
+
+    entries = [
+        {"role": "login", "receipt": {**lightweight_receipt(surface="mcp"), "program_template_sha256": "e" * 64}},
+        {"role": "read", "receipt": {**lightweight_receipt(surface="mcp"), "program_template_sha256": "f" * 64}},
+    ]
+    pins = {"login": "e" * 64, "read": "f" * 64}
+    phases = validate_invocation_receipts(
+        entries,
+        expected_templates=pins,
+        expected_binary_sha256=BIN,
+        allow_lightweight=True,
+    )
+    assert [phase["role"] for phase in phases] == ["login", "read"]
+    with pytest.raises(NativeProvenanceError, match="explicit lightweight validation mode"):
+        validate_invocation_receipts(entries, expected_templates=pins)
+    with pytest.raises(NativeProvenanceError, match="no effective launch argv pins"):
+        validate_invocation_receipts(
+            entries,
+            expected_templates=pins,
+            expected_argv_sha256={"login": "a" * 64, "read": "a" * 64},
+            allow_lightweight=True,
+        )
+    with pytest.raises(NativeProvenanceError, match="no browser identity"):
+        validate_invocation_receipts(
+            entries,
+            expected_templates=pins,
+            require_distinct_identities=True,
+            allow_lightweight=True,
+        )
+    changed_context = [
+        entries[0],
+        {"role": "read", "receipt": {**entries[1]["receipt"], "context_id": "2" * 32}},
+    ]
+    with pytest.raises(NativeProvenanceError, match="share one context_id"):
+        validate_invocation_receipts(
+            changed_context,
+            expected_templates=pins,
+            allow_lightweight=True,
+        )
+    v2_read = {
+        "schema": "openbrowser-native-runtime-receipt-v2",
+        "native_executed": True,
+        "fallback_reason": None,
+        "recognizer_version": "native-program-v2",
+        "program_sha256": "9" * 64,
+        "program_template_sha256": "f" * 64,
+        "binary_sha256": BIN,
+        "spec_sha256": SPEC,
+        "effective_launch": {
+            "argv_sha256": "a" * 64,
+            "argv_template_sha256": "b" * 64,
+            "blank_page_policy": "pristine",
+            "blank_page_appended": False,
+            "profile_pristine": False,
+        },
+        "browser": {"pid": 42, "start_time": 1.0, "executable_sha256": "c" * 64, "transport": "pipe"},
+    }
+    mixed = [entries[0], {"role": "read", "receipt": v2_read}]
+    with pytest.raises(NativeProvenanceError, match="multiple receipt schemas"):
+        validate_invocation_receipts(mixed, expected_templates=pins, allow_lightweight=True)
+
+
 def test_native_receipt_is_accepted():
     from benchmarks.interactive.native_provenance import canonical_program_sha256
 

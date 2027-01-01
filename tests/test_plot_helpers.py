@@ -306,6 +306,56 @@ def test_warm_resource_rows_exclude_ineligible_observations():
     assert missing["metrics"]["peak_tree_rss_bytes"]["median"] is None
 
 
+def _lightweight_warm_row() -> dict:
+    receipt = {
+        "schema": "openbrowser-native-runtime-receipt-v4",
+        "engine": "lightweight-interactive",
+        "recognizer_version": "native-program-v2",
+        "program_sha256": "a" * 64,
+        "program_template_sha256": "b" * 64,
+        "binary_sha256": "c" * 64,
+        "spec_sha256": "d" * 64,
+        "native_executed": True,
+        "fallback_reason": None,
+        "surface": "cli",
+    }
+    return {
+        "record_type": "sample",
+        "task": "wizard",
+        "arm": "openbrowser-fast",
+        "ok": True,
+        "adapter_ok": True,
+        "oracle_ok": True,
+        "keychain_verified": None,
+        "keychain_status": "openbrowser-lightweight:no-chromium-engine",
+        "resource_ok": True,
+        "warm_fatal_read_errors": 0,
+        "warm_unverified_processes": 0,
+        "warm_observed_browser_during_native_run": 0,
+        "warm_peak_tree_rss_bytes": 100,
+        "reported": {"_native_runtime": receipt},
+        "native_invocation_roles": ["execute"],
+        "native_receipts": [{"role": "execute", "receipt": receipt}],
+    }
+
+
+def test_warm_row_eligibility_accepts_zero_browser_only_for_a_lightweight_receipt():
+    lightweight = _lightweight_warm_row()
+    assert plot._warm_row_eligible(lightweight) is True
+
+    chrome = {**lightweight, "keychain_verified": True}
+    chrome.pop("keychain_status")
+    chrome.pop("reported")
+    chrome.pop("native_receipts")
+    chrome["warm_observed_browser_during_native_run"] = 1
+    assert plot._warm_row_eligible(chrome) is True
+
+    assert plot._warm_row_eligible({**chrome, "warm_observed_browser_during_native_run": 0}) is False
+    assert plot._warm_row_eligible({**lightweight, "warm_observed_browser_during_native_run": 1}) is False
+    forged = {**lightweight, "arm": "playwright-mcp"}
+    assert plot._warm_row_eligible(forged) is False
+
+
 def test_provenance_denominator_covers_required_missing_arms():
     rows = [{"task": "wizard", "arm": arm, "provenance_verified": True} for arm in plot.CANONICAL_INTERACTIVE_ARMS[:5]]
     styles = plot.interactive_styles()

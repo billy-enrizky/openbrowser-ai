@@ -121,6 +121,10 @@ fn main() {
         run_recognize_program(&arguments[2]);
         return;
     }
+    if arguments.len() == 3 && arguments[1] == "__run-lightweight" {
+        run_lightweight_command(&arguments[2]);
+        return;
+    }
     if arguments.len() == 2 && arguments[1] == "__mcp-catalog" {
         println!(
             "{}",
@@ -133,6 +137,49 @@ fn main() {
     }
     if arguments.len() == 2 && arguments[1] == "--mcp" {
         run_mcp_mode(&arguments);
+        return;
+    }
+    if arguments.len() >= 3 && arguments[1] == "__interactive-probe" {
+        let (task, base, extra) = if arguments.len() == 3 {
+            (
+                "wizard".to_string(),
+                arguments[2].to_string_lossy().to_string(),
+                None,
+            )
+        } else {
+            (
+                arguments[2].to_string_lossy().to_string(),
+                arguments[3].to_string_lossy().to_string(),
+                arguments
+                    .get(4)
+                    .map(|value| value.to_string_lossy().to_string()),
+            )
+        };
+        let outcome = match task.as_str() {
+            "wizard" => openbrowser_native_client::interactive::run_wizard(&base),
+            "modal" => openbrowser_native_client::interactive::run_modal(&base),
+            "download" => openbrowser_native_client::interactive::run_download(
+                &base,
+                extra.as_deref().unwrap_or("."),
+            ),
+            "tabs" => openbrowser_native_client::interactive::run_tabs(&base),
+            "auth" => openbrowser_native_client::interactive::run_auth(
+                &base,
+                extra.as_deref().unwrap_or("."),
+            ),
+            "auth-read" => openbrowser_native_client::interactive::run_auth_read(
+                &base,
+                extra.as_deref().unwrap_or("."),
+            ),
+            other => Err(format!("unknown interactive probe task: {other}")),
+        };
+        match outcome {
+            Ok(value) => println!("{value}"),
+            Err(error) => {
+                eprintln!("interactive probe failed: {error}");
+                std::process::exit(1);
+            }
+        }
         return;
     }
     if arguments.len() == 3 && arguments[1] == "__spec-check" {
@@ -157,6 +204,9 @@ fn main() {
             run_warm_mode(&arguments);
         }
         Mode::Fast(code) => {
+            if try_lightweight(&code) {
+                return;
+            }
             match try_native(&code, false) {
                 Dispatch::NotAttempted => {}
                 Dispatch::Handled | Dispatch::Failed => return,
@@ -171,6 +221,9 @@ fn main() {
             }
         }
         Mode::FastResetThenExecute(code) => {
+            if try_lightweight(&code) {
+                return;
+            }
             match try_native(&code, true) {
                 Dispatch::NotAttempted => {}
                 Dispatch::Handled | Dispatch::Failed => return,
@@ -303,6 +356,93 @@ fn run_spec_check(path: &OsStr) {
         Err(reason) => {
             println!("{}", serde_json::json!({"ok": false, "reason": reason}));
             std::process::exit(1);
+        }
+    }
+}
+
+/// Opt-in lightweight interpreter tier for recognized interaction programs.
+///
+/// Returns true when the program was eligible and handled here. Once the
+/// lightweight engine accepts a program it either completes or exits with a
+/// lightweight failure; it never replays the program on Chrome, because a
+/// replay after side effects is not the same task.
+fn try_lightweight(code: &str) -> bool {
+    if !env_truthy("OPENBROWSER_LIGHTWEIGHT_INTERACTIVE") {
+        return false;
+    }
+    let program = match openbrowser_native_client::ir::recognize_program(code) {
+        Ok(program) => program,
+        Err(_) => return false,
+    };
+    let Some(result) = openbrowser_native_client::lightweight_runtime::run_planned(code, &program)
+    else {
+        return false;
+    };
+    let outcome = match result {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            eprintln!("lightweight runtime failed: {error}");
+            std::process::exit(1);
+        }
+    };
+    let template_sha256 = openbrowser_native_client::ir::program_template_sha256(&program.ir);
+    let spec_sha256 = env::var_os("OPENBROWSER_NATIVE_SPEC")
+        .and_then(|path| LaunchSpec::load(&PathBuf::from(path)).ok())
+        .map(|spec| spec.spec_sha256);
+    let mut lines = outcome.output;
+    if program.structured_output {
+        if let Some(last) = lines.iter().rposition(|line| {
+            serde_json::from_str::<Value>(line.trim())
+                .map(|value| value.is_object())
+                .unwrap_or(false)
+        }) {
+            if let Ok(value) = serde_json::from_str::<Value>(lines[last].trim()) {
+                let enriched = openbrowser_native_client::lightweight_runtime::attach_receipt(
+                    value,
+                    &program.sha256,
+                    &template_sha256,
+                    spec_sha256.as_deref(),
+                    None,
+                );
+                lines[last] =
+                    serde_json::to_string(&enriched).unwrap_or_else(|_| lines[last].clone());
+            }
+        }
+    }
+    if !lines.is_empty() {
+        println!("{}", lines.join("\n"));
+    }
+    true
+}
+
+fn run_lightweight_command(path: &OsStr) {
+    let code = match fs::read_to_string(Path::new(path)) {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("read program: {error}");
+            std::process::exit(2);
+        }
+    };
+    let program = match openbrowser_native_client::ir::recognize_program(&code) {
+        Ok(program) => program,
+        Err(reason) => {
+            eprintln!("recognize program: {reason}");
+            std::process::exit(2);
+        }
+    };
+    match openbrowser_native_client::lightweight_runtime::run_planned(&code, &program) {
+        Some(Ok(outcome)) => {
+            for line in outcome.output {
+                println!("{line}");
+            }
+        }
+        Some(Err(error)) => {
+            eprintln!("lightweight run failed: {error}");
+            std::process::exit(1);
+        }
+        None => {
+            eprintln!("program is not eligible for the lightweight runtime");
+            std::process::exit(3);
         }
     }
 }

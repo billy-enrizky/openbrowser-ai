@@ -54,9 +54,18 @@ KEYCHAIN_NOT_APPLICABLE_NON_CHROMIUM = MappingProxyType(
         "bareweb": "bareweb:no-chromium-engine",
     }
 )
+# The fast OpenBrowser arms may run a recognized program on the in-process lightweight engine. The adapter records
+# this status only when every invocation in the row carried a validated v4 lightweight receipt.
+KEYCHAIN_NOT_APPLICABLE_LIGHTWEIGHT = MappingProxyType(
+    {
+        "openbrowser-fast": "openbrowser-lightweight:no-chromium-engine",
+        "openbrowser-mcp-fast": "openbrowser-lightweight:no-chromium-engine",
+    }
+)
 _KEYCHAIN_NOT_APPLICABLE: dict[str, str] = {
     "ego-lite": KEYCHAIN_NOT_APPLICABLE,
     **KEYCHAIN_NOT_APPLICABLE_NON_CHROMIUM,
+    **KEYCHAIN_NOT_APPLICABLE_LIGHTWEIGHT,
 }
 
 

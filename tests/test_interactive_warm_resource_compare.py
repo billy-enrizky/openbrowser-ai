@@ -20,6 +20,7 @@ import pytest
 from benchmarks.interactive import resource_compare, resource_provenance
 from benchmarks.interactive import warm_resource_compare as warm
 from benchmarks.interactive.adapters.service_roots import ServiceIdentity
+from benchmarks.interactive.arms import KEYCHAIN_NOT_APPLICABLE_LIGHTWEIGHT
 from benchmarks.interactive.fixtures.server import BENCH_PASSWORD, REPORT_BYTES
 from benchmarks.interactive.resource_compare import ProcessTreeSampler, cleanup_owned
 
@@ -235,6 +236,15 @@ class ScriptedResultSampler(FakeSampler):
 
     def result(self) -> dict:
         return dict(self.values[-1]) if self.values else {}
+
+
+class ZeroBrowserSampler(FakeSampler):
+    def result(self) -> dict:
+        value = super().result()
+        if value:
+            value["observed_browser_processes"] = 0
+            value["observed_browser_during_native_run"] = 0
+        return value
 
 
 class FakeSession:
@@ -520,11 +530,11 @@ def test_all_four_warm_tasks_record_eligible_metrics(tmp_path):
     assert terminal["cleanup_verified"] is True
     assert terminal["provenance_verified"] is True
     assert terminal["observations"] == 8
-    assert terminal["sampler_method_version"] == warm.SAMPLER_METHOD_VERSION == 22
+    assert terminal["sampler_method_version"] == warm.SAMPLER_METHOD_VERSION == 23
     assert terminal["native_service_method_version"] == warm.NATIVE_SERVICE_METHOD_VERSION == 1
-    assert lines[0]["sampler_method_version"] == 22
+    assert lines[0]["sampler_method_version"] == 23
     assert lines[0]["native_service_method_version"] == 1
-    assert all(record["sampler_method_version"] == 22 for record in records)
+    assert all(record["sampler_method_version"] == 23 for record in records)
     assert all(record["native_service_method_version"] == 1 for record in records)
     assert all(session.closed for session in sessions)
 
@@ -1004,7 +1014,7 @@ def test_warm_header_keeps_warm_method_when_source_manifest_returns_cold_method(
     header = json.loads(output.read_text().splitlines()[0])
 
     assert header["method"] == warm.METHOD == "warm-session-resources-v3"
-    assert header["sampler_method_version"] == warm.SAMPLER_METHOD_VERSION == 22
+    assert header["sampler_method_version"] == warm.SAMPLER_METHOD_VERSION == 23
     assert header["native_service_method_version"] == warm.NATIVE_SERVICE_METHOD_VERSION == 1
 
 
@@ -1033,10 +1043,10 @@ def test_preflight_failure_writes_terminal_footer(tmp_path, monkeypatch):
     lines = [json.loads(line) for line in output.read_text().splitlines()]
     assert lines[0]["preflight_error"] == "RuntimeError"
     assert lines[0]["method"] == warm.METHOD == "warm-session-resources-v3"
-    assert lines[0]["sampler_method_version"] == warm.SAMPLER_METHOD_VERSION == 22
+    assert lines[0]["sampler_method_version"] == warm.SAMPLER_METHOD_VERSION == 23
     assert lines[0]["native_service_method_version"] == warm.NATIVE_SERVICE_METHOD_VERSION == 1
     assert lines[-1]["valid"] is False
-    assert lines[-1]["sampler_method_version"] == 22
+    assert lines[-1]["sampler_method_version"] == 23
     assert lines[-1]["native_service_method_version"] == 1
 
 
@@ -1103,6 +1113,113 @@ def valid_lane_bundle(tmp_path):
     output, records, _ = run_lane(tmp_path, arms=("a",))
     terminal = json.loads(output.read_text().splitlines()[-1])
     return records, terminal
+
+
+def lightweight_warm_receipt() -> dict:
+    return {
+        "schema": "openbrowser-native-runtime-receipt-v4",
+        "engine": "lightweight-interactive",
+        "recognizer_version": "native-program-v2",
+        "program_sha256": "a" * 64,
+        "program_template_sha256": "b" * 64,
+        "binary_sha256": "c" * 64,
+        "spec_sha256": "d" * 64,
+        "native_executed": True,
+        "fallback_reason": None,
+        "surface": "cli",
+    }
+
+
+def lightweight_warm_options() -> dict:
+    receipt = lightweight_warm_receipt()
+    return {
+        "record_override": {
+            "reported": {**REPORTED["wizard"], "_native_runtime": receipt},
+            "keychain_verified": None,
+            "keychain_status": KEYCHAIN_NOT_APPLICABLE_LIGHTWEIGHT["openbrowser-fast"],
+            "native_spec": {"sha256": "d" * 64},
+            "native_receipts": [{"role": "execute", "receipt": receipt}],
+            "native_invocation_roles": ["execute"],
+        }
+    }
+
+
+def zero_browser_sampler(pid, marker):
+    return ZeroBrowserSampler(
+        [
+            {"cpu": 1.0, "rss": 100, "footprint": 50},
+            {"cpu": 2.0, "rss": 120, "footprint": 60},
+        ]
+    )
+
+
+def test_lightweight_warm_row_accepts_zero_browser_only_with_validated_v4_receipt(tmp_path):
+    output, records, _sessions = run_lane(
+        tmp_path,
+        arms=("openbrowser-fast",),
+        tasks=("wizard",),
+        session_options=lightweight_warm_options(),
+        sampler_factory=zero_browser_sampler,
+    )
+    terminal = json.loads(output.read_text().splitlines()[-1])
+
+    assert records[0]["resource_ok"] is True
+    assert records[0]["warm_observed_browser_during_native_run"] == 0
+    assert terminal["valid"] is True
+    assert warm.lane_valid(
+        records,
+        terminal,
+        arms=("openbrowser-fast",),
+        tasks=("wizard",),
+        samples=1,
+    )
+
+
+def test_chrome_warm_row_with_zero_browser_still_fails(tmp_path):
+    output, records, _sessions = run_lane(
+        tmp_path,
+        arms=("openbrowser-fast",),
+        tasks=("wizard",),
+        sampler_factory=zero_browser_sampler,
+    )
+    terminal = json.loads(output.read_text().splitlines()[-1])
+
+    assert records[0]["resource_ok"] is False
+    assert terminal["valid"] is False
+    assert warm.lane_valid(records, terminal) is False
+
+
+def test_lightweight_warm_row_rejects_an_observed_browser(tmp_path):
+    output, records, _sessions = run_lane(
+        tmp_path,
+        arms=("openbrowser-fast",),
+        tasks=("wizard",),
+        session_options=lightweight_warm_options(),
+    )
+    terminal = json.loads(output.read_text().splitlines()[-1])
+
+    assert records[0]["resource_ok"] is False
+    assert records[0]["warm_observed_browser_during_native_run"] == 1
+    assert terminal["valid"] is False
+
+
+def test_lightweight_warm_row_still_requires_the_native_root_proof(tmp_path):
+    def ineligible_before(*args):
+        return FakeNativeRoot(*args, before_eligible=False)
+
+    output, records, _sessions = run_lane(
+        tmp_path,
+        arms=("openbrowser-fast",),
+        tasks=("wizard",),
+        session_options=lightweight_warm_options(),
+        sampler_factory=zero_browser_sampler,
+        native_root_factory=ineligible_before,
+    )
+    terminal = json.loads(output.read_text().splitlines()[-1])
+
+    assert records and records[0]["ok"] is False
+    assert terminal["valid"] is False
+    assert warm.lane_valid(records, terminal) is False
 
 
 def test_lane_valid_requires_every_gate(valid_lane_bundle):

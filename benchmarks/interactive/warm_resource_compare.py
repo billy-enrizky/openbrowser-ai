@@ -49,6 +49,7 @@ from .resource_compare import (
     NATIVE_SERVICE_METHOD_VERSION,
     SAMPLER_METHOD_VERSION,
     ProcessTreeSampler,
+    _record_lightweight_engine,
     arm_versions,
     binding_snapshot,
     cleanup_owned,
@@ -1576,14 +1577,21 @@ def run_warm_lane(
                             and getattr(native_before, "eligible", False) is True
                             and getattr(native_after, "eligible", False) is True
                         )
-                        browser_observed = resources.get("observed_browser_during_native_run", 0) > 0
+                        lightweight = _record_lightweight_engine(record, entry.arm)
+                        browser_count = resources.get("observed_browser_during_native_run")
+                        if lightweight:
+                            browser_ok = type(browser_count) is int and browser_count == 0
+                        elif record.get("ok") is True:
+                            browser_ok = type(browser_count) is int and browser_count > 0
+                        else:
+                            browser_ok = True
                         resource_ok = bool(
                             rss_valid
                             and worker_rss_valid
                             and native_ok
                             and resources.get("fatal_read_errors") == 0
                             and unverified == 0
-                            and (browser_observed if record.get("ok") is True else True)
+                            and browser_ok
                             and cpu_delta is not None
                         )
                         oracle = ORACLES[entry.task](
@@ -1826,8 +1834,17 @@ def _native_public_proof(read: object) -> dict | None:
     return proof
 
 
-def _native_snapshot_valid(snapshot: object, proof: dict, *, final: bool, require_browser: bool = True) -> bool:
+def _native_snapshot_valid(
+    snapshot: object,
+    proof: dict,
+    *,
+    final: bool,
+    require_browser: bool = True,
+    forbid_browser: bool = False,
+) -> bool:
     if not isinstance(snapshot, dict):
+        return False
+    if require_browser and forbid_browser:
         return False
     for key, version in (
         ("sampler_method_version", SAMPLER_METHOD_VERSION),
@@ -1836,7 +1853,16 @@ def _native_snapshot_valid(snapshot: object, proof: dict, *, final: bool, requir
         if type(snapshot.get(key)) is not int or snapshot[key] != version:
             return False
     counter_keys = ("samples", "observed_child_processes", "observed_browser_processes")
-    if not require_browser:
+    if forbid_browser:
+        if type(snapshot.get("observed_browser_processes")) is not int or snapshot["observed_browser_processes"] != 0:
+            return False
+        if (
+            type(snapshot.get("observed_browser_during_native_run")) is not int
+            or snapshot["observed_browser_during_native_run"] != 0
+        ):
+            return False
+        counter_keys = ("samples", "observed_child_processes")
+    elif not require_browser:
         counter_keys = ("samples", "observed_child_processes")
     if any(not _integer_counter(snapshot.get(key), minimum=1) for key in counter_keys):
         return False
@@ -1959,10 +1985,13 @@ def _warm_resource_row_valid(row: dict, ready: object) -> bool:
         ):
             return False
     baseline, final = row.get("warm_baseline_resources"), row.get("warm_final_resources")
-    require_browser = ok is True
+    lightweight = _record_lightweight_engine(row, str(row.get("arm") or ""))
+    require_browser = ok is True and not lightweight
     if not _native_snapshot_valid(
-        baseline, proof, final=False, require_browser=require_browser
-    ) or not _native_snapshot_valid(final, proof, final=True, require_browser=require_browser):
+        baseline, proof, final=False, require_browser=require_browser, forbid_browser=lightweight
+    ) or not _native_snapshot_valid(
+        final, proof, final=True, require_browser=require_browser, forbid_browser=lightweight
+    ):
         return False
     assert isinstance(baseline, dict) and isinstance(final, dict)
     if final["samples"] <= baseline["samples"]:
