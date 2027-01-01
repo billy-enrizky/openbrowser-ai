@@ -273,7 +273,7 @@ export function AutomationsView({ broker, onOpenThread }: { broker: BrokerClient
               {(automation.recent ?? []).length > 0 ? (
                 <div data-testid="automation-recent">
                   <strong>Recent runs</strong>
-                  <ul className="worktree-list">
+                  <ul className="automation-runs">
                     {(automation.recent ?? []).slice(0, 5).map((entry) => (
                       <li key={`${entry.at_ms}-${entry.run_id ?? entry.thread_id}`}>
                         {entry.thread_id && onOpenThread ? (

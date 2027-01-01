@@ -1147,6 +1147,14 @@ kbd {
   gap: var(--space-4);
 }
 
+.automation-runs {
+  display: grid;
+  gap: var(--space-2);
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
 .view-header .button-row {
   margin-top: 0;
   align-items: center;
