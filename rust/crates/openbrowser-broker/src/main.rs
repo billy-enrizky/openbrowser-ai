@@ -9,6 +9,7 @@ mod preinstall;
 mod projects;
 mod python_data;
 mod remote_transport;
+mod schedule;
 mod secrets;
 mod server;
 mod setup;
