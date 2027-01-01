@@ -5,9 +5,11 @@ Four files, played by `../InstallVideo.tsx`:
 | File | What it is |
 | --- | --- |
 | `openbrowser-install-light.webm`, `openbrowser-install-dark.webm` | 20 second silent loop, 1224 by 1440, 24 frames per second, VP9, one per theme |
-| `openbrowser-install-light-poster.webp`, `openbrowser-install-dark-poster.webp` | The still picture shown while the video loads and when it cannot play (frame 264) |
+| `openbrowser-install-light-poster.webp`, `openbrowser-install-dark-poster.webp` | The still picture shown while the video loads and when it cannot play (frame 372, the install card waiting for OpenBrowser) |
 
 The video shows the three install steps the page itself asks for: open Terminal, paste the install line, wait for the page to continue. It shows Mac and Linux. It has no step for reloading the extension, because the install never needs one.
+
+The line in the video is the short form. The line on the page also carries the extension's own id, so always copy the line from the page.
 
 The picture inside the video is redrawn from the extension's own colours and wording. It holds no screenshot, no account name and no file path.
 
