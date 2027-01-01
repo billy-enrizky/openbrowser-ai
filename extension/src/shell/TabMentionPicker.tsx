@@ -63,7 +63,7 @@ export function TabMentionPicker({
           </button>
         ))}
       </div>
-      <p className="tab-mention-hint">Up and Down to move, Enter to mention, Esc to close. Sending reads every mentioned tab: a bounded snapshot of title, origin, and visible text attaches to the message, and the debugger detaches after the read.</p>
+      <p className="tab-mention-hint">Up and Down to move, Enter to mention, Esc to close. Sending adds the title and text of every mentioned tab to your message.</p>
     </div>
   );
 }

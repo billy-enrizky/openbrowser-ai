@@ -232,7 +232,7 @@ describe("mcp helpers", () => {
         { ...baseTarget, supports_remote: false },
         { ...emptyMcpDraft(), serverName: "remote", transport: "remote", url: "https://example.com/mcp" },
       ),
-    ).toEqual({ ok: false, error: "This harness target does not support remote MCP servers." });
+    ).toEqual({ ok: false, error: "This agent cannot use servers on the web." });
 
     const existing = server();
     const unchanged = buildMcpMutation(baseTarget, draftFromServer(existing), existing);

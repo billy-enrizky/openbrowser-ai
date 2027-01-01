@@ -274,7 +274,7 @@ export function buildMcpMutation(
     const command = draft.command.trim();
     if (!command) return { ok: false, error: "Enter the executable for this local MCP server." };
   } else {
-    if (!target.supports_remote) return { ok: false, error: "This harness target does not support remote MCP servers." };
+    if (!target.supports_remote) return { ok: false, error: "This agent cannot use servers on the web." };
     const url = draft.url.trim();
     if (!isValidMcpUrl(url)) {
       return { ok: false, error: "Enter an http, https, ws, or wss URL without embedded credentials." };
