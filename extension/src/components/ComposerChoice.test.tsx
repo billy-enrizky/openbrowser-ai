@@ -74,11 +74,39 @@ describe("ComposerChoice", () => {
     return onChange;
   }
 
-  it("names the choice on the chip and reads out what it controls", () => {
+  it("names the choice on the chip and describes it without saying it twice", () => {
     render();
     expect(chip().textContent).toContain("Effort");
     expect(chip().textContent).toContain("Low");
-    expect(chip().getAttribute("aria-label")).toBe("Effort: Low. How much the agent thinks before it answers.");
+    expect(chip().getAttribute("aria-label")).toBe("Effort: Low");
+    const describedBy = chip().getAttribute("aria-describedby") ?? "";
+    expect(document.getElementById(describedBy)?.textContent).toBe("How much the agent thinks before it answers.");
+    expect(chip().hasAttribute("title")).toBe(false);
+  });
+
+  it("shows nothing when there is nothing to pick", () => {
+    act(() => {
+      root.render(<ComposerChoice label="Effort" help="Help." testId="effort-choice" value="" options={[]} onChange={vi.fn()} />);
+    });
+    expect(container.querySelector("[data-testid=effort-choice]")).toBeNull();
+  });
+
+  it("marks a risky value so it reads in the warning colour", () => {
+    act(() => {
+      root.render(<ComposerChoice label="Access" help="Help." testId="effort-choice" value="low" options={OPTIONS} onChange={vi.fn()} risky />);
+    });
+    expect(chip().getAttribute("data-risk")).toBe("true");
+    render();
+    expect(chip().hasAttribute("data-risk")).toBe(false);
+  });
+
+  it("leaves out the icon column when no option has an icon", async () => {
+    render();
+    await open();
+    const popup = document.querySelector("[data-testid=effort-choice-popup]") as HTMLElement;
+    expect(popup.dataset.icons).toBe("false");
+    expect(popup.querySelector(".choice-item__icon")).toBeNull();
+    expect(popup.querySelector("[role=listbox]")?.getAttribute("aria-labelledby")).toBeTruthy();
   });
 
   it("lists its current value and every choice on the chip so tools can read it without opening it", () => {
