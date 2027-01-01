@@ -6,7 +6,7 @@
     </linearGradient>
   </defs>
   <rect width="100" height="100" rx="22" fill="url(#tile)"/>
-  <rect x="0.75" y="0.75" width="98.5" height="98.5" rx="21.25" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1.5"/>
+  <rect x="0.5" y="0.5" width="99.0" height="99.0" rx="21.5" fill="none" stroke="#ffffff" stroke-opacity="0.14" stroke-width="1.0"/>
   <g transform="translate(16 17.6) scale(2.8333333333333335)" fill="none" stroke="#0b3a22" stroke-opacity="0.35" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></g>
   <g transform="translate(16 16) scale(2.8333333333333335)" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
     <path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>

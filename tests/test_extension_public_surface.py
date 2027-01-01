@@ -241,7 +241,7 @@ def _png_rgba_rows(path: Path) -> tuple[int, int, list[bytes]]:
 def test_extension_icons_are_the_brand_tile_at_every_size() -> None:
     manifest = load_json(EXT / "manifest.json")
     for section in (manifest["icons"], manifest["action"]["default_icon"]):
-        assert set(section) == {"16", "48", "128"}
+        assert set(section) == {"16", "32", "48", "128"}
         for size, relative in section.items():
             width, height, rows = _png_rgba_rows(EXT / relative)
             assert (width, height) == (int(size), int(size)), relative
