@@ -466,7 +466,11 @@ mod tests {
     fn the_two_drawing_tools_say_what_they_are_for_and_what_ui_check_needs() {
         let guide = TOOLS.iter().find(|tool| tool.name == "ui_guide").unwrap();
         assert!(guide.description.contains("chart"), "{}", guide.description);
-        assert!(guide.description.contains("mermaid"), "{}", guide.description);
+        assert!(
+            guide.description.contains("mermaid"),
+            "{}",
+            guide.description
+        );
         let check = TOOLS.iter().find(|tool| tool.name == "ui_check").unwrap();
         let schema = (check.schema)();
         assert_eq!(schema["required"], json!(["kind", "source"]));
