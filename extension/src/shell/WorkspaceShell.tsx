@@ -10,6 +10,9 @@ import { createAuditedTab } from "../lib/tab-actions";
 import { flushPendingTabAudits, subscribePendingTabAuditCount, tabAuditOrigin } from "../lib/tab-audit";
 import { consumeUserBrowserRequestToken, safeActivityId } from "../lib/tab-activity";
 import { listDecoratedTabs } from "../lib/tab-aliases";
+import { handleAgentTabsRequest } from "../lib/agent-tabs-request";
+import { chromeAgentTabsPort, closedGroupLabel, reopenClosedTabs, rememberClosedTabs, sharedNames } from "../lib/agent-tabs-chrome";
+import { markTabsInUse } from "../lib/agent-tab-marks";
 import { formatKeybinding, KEYBINDING_ACTIONS, KEYBINDING_LABELS, keybindingMatches, resolveKeybindings, type KeybindingAction } from "../lib/keybindings";
 import { isThemePreference, nextThemePreference, resolveTheme, type ResolvedTheme, type ThemePreference } from "../lib/theme";
 import { initWasmCore } from "../lib/wasm-core";
@@ -532,6 +535,35 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
   }, [broker.status]);
 
   const handleBrowserRequest = useCallback(async (method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> => {
+    if (method === "agent.tabs") {
+      return handleAgentTabsRequest(
+        {
+          port: chromeAgentTabsPort(),
+          preferences: () => useWorkspaceStore.getState().preferences,
+          names: sharedNames(),
+          record: (action) => useWorkspaceStore.getState().appendBrowserAction(action),
+          onClosed: (by, tabs) => {
+            const group = rememberClosedTabs(by, tabs);
+            toast(closedGroupLabel(group), {
+              duration: 30000,
+              action: {
+                label: "Undo",
+                onClick: () => {
+                  void reopenClosedTabs(group.id).then(
+                    (result) => {
+                      if (result.skipped > 0) toast.message(`Opened ${result.opened}. ${result.skipped} could not be opened again.`);
+                    },
+                    (error) => toast.error(userErrorMessage(error, "Could not open the tabs again")),
+                  );
+                },
+              },
+            });
+          },
+          onUsed: (ids) => markTabsInUse(ids),
+        },
+        params as never,
+      );
+    }
     const requestedBy = consumeUserBrowserRequestToken(params) ? "user" : "agent";
     const scope = useWorkspaceStore.getState().scope;
     const fresh = await listTabsAndWindows(scope);

@@ -1,4 +1,5 @@
 import { act } from "react";
+import { markTabsInUse, resetMarks } from "../lib/agent-tab-marks";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BrokerError, type BrokerClient } from "../lib/protocol";
@@ -903,6 +904,7 @@ describe("RightInspector all-tab browser controls", () => {
     container.remove();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+    resetMarks();
   });
 
   function render(broker: BrokerClient) {
@@ -936,6 +938,48 @@ describe("RightInspector all-tab browser controls", () => {
     const closeButton = workspaceRow?.querySelector<HTMLButtonElement>("[data-testid=inspector-close-10]");
     expect(closeButton?.disabled).toBe(true);
     expect(values).toBeTruthy();
+  });
+
+  it("uses plain words on the Browser tab and tells the truth about who can read a tab", async () => {
+    installChrome();
+    const broker = makeBroker(async (method, params) => ({ ok: true, duplicate: false, method, params }));
+    render(broker);
+    await settle(40);
+
+    const buttons = (id: string) => container.querySelector(`[data-testid=${id}]`)?.textContent ?? "";
+    expect(buttons("inspector-group-tabs")).toBe("Group shared tabs");
+    expect(buttons("inspector-scope-11")).toMatch(/^(Share|Stop sharing)$/);
+    expect(buttons("inspector-capture-11")).toBe("Take picture");
+
+    const notice = container.querySelector(".data-flow")?.textContent ?? "";
+    expect(notice).toContain("@tab");
+    expect(notice).toContain("Agents can use my tabs");
+    expect(notice).toContain("blocked");
+    expect(notice).not.toMatch(/bounded snapshot|loopback|harness|provenance/i);
+    expect(notice.length).toBeLessThan(420);
+    const text = container.textContent ?? "";
+    expect(text).not.toMatch(/\bIn scope\b|\bGroup scope\b|\bCapture\b/);
+  });
+
+  it("marks a tab that an agent is using and takes the mark away by itself", async () => {
+    installChrome();
+    const broker = makeBroker(async (method, params) => ({ ok: true, duplicate: false, method, params }));
+    render(broker);
+    await settle(40);
+    expect(container.querySelector("[data-testid=tab-in-use-11]")).toBeNull();
+
+    vi.useFakeTimers();
+    await act(async () => {
+      markTabsInUse([11]);
+    });
+    const badge = container.querySelector("[data-testid=tab-in-use-11]");
+    expect(badge?.textContent).toBe("Agent is using this tab");
+    expect(container.querySelector("[data-testid=tab-in-use-12]")).toBeNull();
+    await act(async () => {
+      vi.advanceTimersByTime(8100);
+    });
+    expect(container.querySelector("[data-testid=tab-in-use-11]")).toBeNull();
+    vi.useRealTimers();
   });
 
   it("keeps the tab summary mounted while a refresh is in flight", async () => {

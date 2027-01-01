@@ -582,7 +582,7 @@ export function OrchestratorPanel({
                 onChange={(event) => setDraft((current) => ({ ...current, summary: event.target.value }))}
               />
             </Field>
-            <Field label="Worktree slug" htmlFor="orchestrator-slug" help="Optional. The broker creates an owned worktree under .worktrees.">
+            <Field label="Folder name" htmlFor="orchestrator-slug" help="Optional. The worker gets its own copy of the project in a folder with this name.">
               <Input
                 id="orchestrator-slug"
                 data-testid="orchestrator-worktree-slug"
@@ -674,7 +674,7 @@ export function OrchestratorPanel({
 
       {unsupported ? (
         <div className="orchestrator-notice" role="status" data-testid="orchestrator-unsupported">
-          <span>This runtime does not support orchestrated workers. Harness-native workers from the selected run still appear below.</span>
+          <span>Starting workers from here does not work with this setup. Workers an agent starts itself still show below.</span>
         </div>
       ) : null}
 

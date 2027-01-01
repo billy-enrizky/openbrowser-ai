@@ -1306,7 +1306,7 @@ export function ThreadsView({
             <div className="conversation-empty">
               <span className="conversation-empty-mark" aria-hidden="true"><Activity size={20} /></span>
               <h2>Start from this thread</h2>
-              <p>Choose a local harness, model, effort, and permission mode. The broker owns the process, streams the reply, and keeps the receipt.</p>
+              <p>Pick an agent, a model, how hard it thinks and what it may do. Then write your message.</p>
             </div>
           ) : null}
           {earlierIndex !== null ? <ShowMore label="Show earlier messages" loading={loadingEarlier} onClick={() => void showEarlier()} /> : null}
@@ -1589,11 +1589,11 @@ export function ThreadsView({
                     ? "Access off"
                     : "Not open";
               const statusTitle = status === "shared"
-                ? "This tab is in scope, and sending attaches a bounded snapshot of it to the message"
+                ? "This tab is shared. Sending adds its title and text to your message."
                 : status === "reads-on-send"
-                  ? "Sending attaches a bounded snapshot of this tab (title, origin, visible text). The debugger attaches for the read and detaches right after."
+                  ? "Sending adds the title and text of this tab to your message."
                   : status === "disabled"
-                    ? "Agent browser access is disabled in Settings"
+                    ? "Agents may not use your tabs. Turn this on in Settings, Browser."
                     : "This tab is not open in this browser";
               return (
                 <span className="composer-mention-item" key={tabId} data-testid={`composer-tab-mention-item-${tabId}`}>
@@ -1737,7 +1737,7 @@ export function ThreadsView({
         {canRun && activeRun ? <p className="composer-note">Esc stops the run. No automatic timeout.</p> : null}
         {canRun && queuePausedWithPending ? <p className="composer-note" data-testid="queue-paused-note">Queued messages are paused after stop. Resume or cancel them before sending a new message.</p> : null}
         {canRun && selectedHarness?.experimental ? <p className="composer-note">Experimental adapter: CLI help and parser are verified; an authenticated end-to-end run is not yet verified.</p> : null}
-        {canRun && !activeRun && !selectedHarness?.experimental && !queuePausedWithPending ? <p className="composer-note">Mentioned tabs attach a bounded snapshot while browser access is on. No automatic timeout.</p> : null}
+        {canRun && !activeRun && !selectedHarness?.experimental && !queuePausedWithPending ? <p className="composer-note">Tabs you mention with @ are added to your message when Agents can use my tabs is on.</p> : null}
       </div>
       <div className="composer-context" aria-label="Workspace context">
         {store.host?.name ? (

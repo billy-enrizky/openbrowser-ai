@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 import { Menu } from "@base-ui/react/menu";
 import { toast } from "sonner";
 import { ArrowLeft, ArrowRight, ArrowUp, Check, ChevronLeft, ChevronRight, CircleAlert, Copy, Ellipsis, FilePlus2, FileText, Focus, Folder, GitBranch, GitCompareArrows, Globe, Link2, ListTree, LoaderCircle, type LucideIcon, MessageSquareText, Navigation, PanelTop, Pencil, Pin, PinOff, Plus, RefreshCw, RotateCw, Search, Sparkles, SquareTerminal, Trash2, Users, Volume2, VolumeX, Wrench, X } from "lucide-react";
@@ -26,6 +26,7 @@ import {
   renameAuditedTab,
 } from "../lib/tab-actions";
 import { listDecoratedTabs } from "../lib/tab-aliases";
+import { subscribeMarks, tabsInUse } from "../lib/agent-tab-marks";
 import { tabMentionLabel } from "../lib/tab-mentions";
 import { resolveBrowserAddress } from "../lib/browser-address";
 import { BrokerError, GIT_NETWORK_TIMEOUT_MS, GITHUB_CLI_TIMEOUT_MS, userErrorMessage, utf8ByteLength, type BrokerClient } from "../lib/protocol";
@@ -217,6 +218,7 @@ export function RightInspector({
 function BrowserPanel({ broker }: { broker: BrokerClient }) {
   const store = useWorkspaceStore();
   const browserAccess = store.preferences.agent_browser_access !== false;
+  const inUse = useSyncExternalStore(subscribeMarks, tabsInUse, tabsInUse);
   const autoShowPreview = store.preferences.auto_show_preview !== false;
   const [screenshot, setScreenshot] = useState<string | null>(null);
   const [previewVisible, setPreviewVisible] = useState(true);
@@ -650,7 +652,7 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
       </form>
       <div className="inspector-actions">
         <Button data-testid="inspector-create-tab" size="sm" variant="secondary" loading={panelBusy === "create"} onClick={() => void createTabAction()}>New tab</Button>
-        <Button data-testid="inspector-group-tabs" size="sm" variant="secondary" loading={panelBusy === "group"} onClick={() => void groupTabAction()}>Group scope</Button>
+        <Button data-testid="inspector-group-tabs" size="sm" variant="secondary" loading={panelBusy === "group"} onClick={() => void groupTabAction()}>Group shared tabs</Button>
         <Button size="sm" variant="secondary" loading={loading} onClick={() => void refresh()}><RefreshCw size={14} /> Refresh</Button>
         <Button data-testid="inspector-close-other-tabs" size="sm" variant="ghost" loading={panelBusy === "close-others"} onClick={() => void closeOtherTabsAction()}>
           <Trash2 size={14} /> Close other tabs
@@ -700,7 +702,8 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
                         </p>
                         {workspaceTab ? <span className="browser-tab-badge browser-tab-badge-workspace">Workspace</span> : null}
                         {tab.active ? <span className="browser-tab-badge browser-tab-badge-focus">Active</span> : null}
-                        {tab.in_scope ? <span className="browser-tab-badge browser-tab-badge-scope">In scope</span> : null}
+                        {inUse.has(tab.tab_id) ? <span className="browser-tab-badge browser-tab-badge-use" data-testid={`tab-in-use-${tab.tab_id}`}>Agent is using this tab</span> : null}
+                        {tab.in_scope ? <span className="browser-tab-badge browser-tab-badge-scope">Shared</span> : null}
                         {tab.pinned ? <span className="browser-tab-badge">Pinned</span> : null}
                         {tab.muted ? <span className="browser-tab-badge">Muted</span> : null}
                         {tab.discarded ? <span className="browser-tab-badge">Discarded</span> : null}
@@ -719,7 +722,7 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
                         disabled={busy}
                         onClick={() => void toggleScope(tab)}
                       >
-                        {tab.in_scope ? "Exclude" : "Include"}
+                        {tab.in_scope ? "Stop sharing" : "Share"}
                       </Button>
                       <Button
                         data-testid={`inspector-focus-${tab.tab_id}`}
@@ -747,10 +750,10 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
                         variant="ghost"
                         loading={busyAction === "capture"}
                         disabled={busy || !tab.in_scope || !browserAccess}
-                        title={!tab.in_scope ? "Include this tab in scope before capturing it" : undefined}
+                        title={!tab.in_scope ? "Share this tab before taking a picture of it" : undefined}
                         onClick={() => void captureTabAction(tab)}
                       >
-                        Capture
+                        Take picture
                       </Button>
                       <Menu.Root>
                         <Menu.Trigger
@@ -911,15 +914,15 @@ function BrowserPanel({ broker }: { broker: BrokerClient }) {
         );
       })}
       {readResult ? <div className="read-result" data-testid="inspector-read-result"><p>{readResult.title}</p><p className="tab-url">{readResult.url}</p></div> : null}
-      {screenshot && previewVisible ? <img className="inspector-screenshot" src={screenshot} data-sha256={screenshotHash ?? ""} alt="Authorized tab capture" /> : null}
+      {screenshot && previewVisible ? <img className="inspector-screenshot" src={screenshot} data-sha256={screenshotHash ?? ""} alt="Picture of the tab" /> : null}
       {screenshot && !previewVisible ? <Button data-testid="browser-show-preview" size="sm" variant="secondary" onClick={() => setPreviewVisible(true)}>Show preview</Button> : null}
-      <p className="data-flow">Page text stays in this browser until you send a message that mentions a tab with @tab:. Then, while agent browser access is on, a bounded snapshot of the mentioned tab's title, origin, and visible text crosses the authenticated loopback broker to the selected local harness for that run only, is redacted for known secret patterns, and is not saved in broker run records. Mention reads cover only that message; workspace scope, screenshots, and agent browser actions still require an explicit grant. Screenshots are captured locally, cross the authenticated loopback broker only for this workspace, and are not persisted in broker records or sent to models. Attachments are thread notes and are not sent to local harness runs.</p>
+      <p className="data-flow">{DATA_FLOW_NOTICE}</p>
     </div>
   );
 }
 
 const DATA_FLOW_NOTICE =
-  "Page text stays in this browser until you send a message that mentions a tab with @tab:. Then, while agent browser access is on, a bounded snapshot of the mentioned tab's title, origin, and visible text crosses the authenticated loopback broker to the selected local harness for that run only, is redacted for known secret patterns, and is not saved in broker run records. Mention reads cover only that message; workspace scope, screenshots, and agent browser actions still require an explicit grant. Screenshots are captured locally, cross the authenticated loopback broker only for this workspace, and are not persisted in broker records or sent to models. Attachments are thread notes and are not sent to local harness runs.";
+  "Page text stays in this browser. An agent reads a tab when you mention it with @tab, or while Agents can use my tabs is on in Settings. Agents never read a tab on a blocked site. Pictures of tabs stay on this computer.";
 
 async function sha256Hex(value: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
@@ -2732,17 +2735,17 @@ function SubagentsPanel({ broker, thread, onOpenThread }: { broker: BrokerClient
         <Button size="sm" variant="secondary" data-testid="subagents-refresh" loading={loading} onClick={() => void load(thread.thread_id)}>Refresh</Button>
       </div>
       <div className="worker-panel-section-head">
-        <strong>Harness-native workers</strong>
-        <span>Observed from the selected run stream</span>
+        <strong>Workers of this run</strong>
+        <span>Started by the agent</span>
       </div>
       <div className="worker-panel-head">
         <div>
           <strong>{workers.length ? `${workers.length} ${workers.length === 1 ? "worker" : "workers"}` : "Workers"}</strong>
-          <span>{workers.length ? `${running.length} running / ${snapshot?.status ?? thread.status}` : "Harness-native parallel workers"}</span>
+          <span>{workers.length ? `${running.length} running / ${snapshot?.status ?? thread.status}` : "Workers the agent starts"}</span>
         </div>
         <Button data-testid="start-worker" size="sm" variant="secondary" onClick={() => setLaunchSignal((value) => value + 1)}><Plus size={14} /> Worker</Button>
       </div>
-      {snapshot?.subagents_truncated ? <p className="worker-truncated">Older worker records were trimmed to keep this run bounded.</p> : null}
+      {snapshot?.subagents_truncated ? <p className="worker-truncated">Older workers are not shown.</p> : null}
       {workers.length === 0 && !error && broker.status !== "connected" ? (
         <div className="resource-empty" role="status" data-testid="subagents-empty">Connect the runtime to load workers.</div>
       ) : null}

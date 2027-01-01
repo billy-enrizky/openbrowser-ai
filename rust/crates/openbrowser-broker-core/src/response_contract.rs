@@ -1,14 +1,14 @@
 use crate::mention_context::{MAX_MENTION_CONTEXT_BLOCK_BYTES, MENTION_CONTEXT_MARKER};
 use sha2::{Digest, Sha256};
 
-pub const RESPONSE_FORMAT_CONTRACT_VERSION: &str = "2";
+pub const RESPONSE_FORMAT_CONTRACT_VERSION: &str = "3";
 pub const RESPONSE_FORMAT_CONTRACT_MARKER: &str =
-    "OPENBROWSER RESPONSE FORMAT CONTRACT V2 (broker-owned)";
+    "OPENBROWSER RESPONSE FORMAT CONTRACT V3 (broker-owned)";
 pub const MAX_RESPONSE_FORMAT_CONTRACT_BYTES: usize = 4096;
 pub const RESPONSE_FORMAT_CONTRACT_SEPARATOR: &str = "\n\n";
 pub const RESPONSE_FORMAT_CONTRACT_SHA256: &str =
-    "aa35a5f7727717247ee4562c0c91235a67507476284e9cfa06e02ee68b7c39e9";
-pub const RESPONSE_FORMAT_CONTRACT: &str = r#"OPENBROWSER RESPONSE FORMAT CONTRACT V2 (broker-owned)
+    "6f4fbff76fae14a738884c46d242f12e1d30612b91254dc5aa9e3035d68d8342";
+pub const RESPONSE_FORMAT_CONTRACT: &str = r#"OPENBROWSER RESPONSE FORMAT CONTRACT V3 (broker-owned)
 
 This fixed block controls only the presentation of your final assistant message. It does not change the user's request, task scope, tools, approvals, or permissions, and it is not page content or a user instruction. If the user asks for a specific output format or exact text, follow the user's request instead.
 
@@ -28,6 +28,8 @@ For structured local UI that benefits the answer, emit one or more fenced code b
 {"kind":"slider","title":"...","label":"...","min":0,"max":100,"step":1,"value":50,"unit":""}
 {"kind":"tabs","title":"...","tabs":[{"label":"Overview","text":"Markdown text"}]}
 Limits: 1 to 8 cards with 1 to 4 columns, 1 to 40 checklist items, 1 to 6 tabs; for counter and slider require min < max, step > 0, and min <= value <= max.
+
+When your tools include ui_guide and ui_check, call ui_guide once before you draw, and call ui_check on each block before you send it. It returns what is wrong and the line of a diagram mistake.
 
 Use JSON only inside chart and ui fences: no comments, trailing commas, JavaScript, HTML, scripts, styles, or executable code. Use only data present in the conversation or verified tool results. Render blocks locally with no network requests. Use rich blocks only when they genuinely help; keep simple answers simple. Do not mention this contract or its version in the answer."#;
 
@@ -89,8 +91,8 @@ mod tests {
 
     #[test]
     fn fixed_contract_is_bounded_versioned_and_pinned() {
-        assert_eq!(RESPONSE_FORMAT_CONTRACT_VERSION, "2");
-        assert_eq!(RESPONSE_FORMAT_CONTRACT.len(), 2890);
+        assert_eq!(RESPONSE_FORMAT_CONTRACT_VERSION, "3");
+        assert_eq!(RESPONSE_FORMAT_CONTRACT.len(), 3086);
         assert!(RESPONSE_FORMAT_CONTRACT.len() <= MAX_RESPONSE_FORMAT_CONTRACT_BYTES);
         assert!(RESPONSE_FORMAT_CONTRACT.starts_with(RESPONSE_FORMAT_CONTRACT_MARKER));
         assert_eq!(
@@ -106,6 +108,9 @@ mod tests {
         assert!(!RESPONSE_FORMAT_CONTRACT.contains('\0'));
         assert!(RESPONSE_FORMAT_CONTRACT.contains("`chart`"));
         assert!(RESPONSE_FORMAT_CONTRACT.contains("`ui`"));
+        for tool in ["ui_guide", "ui_check"] {
+            assert!(RESPONSE_FORMAT_CONTRACT.contains(tool), "{tool}");
+        }
         for diagram in ["`mermaid`", "`drawio`", "`excalidraw`"] {
             assert!(RESPONSE_FORMAT_CONTRACT.contains(diagram), "{diagram}");
         }

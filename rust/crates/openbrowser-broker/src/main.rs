@@ -1,4 +1,5 @@
 mod accounts;
+mod agent_tools;
 mod automations;
 mod harnesses;
 mod history;
@@ -122,6 +123,10 @@ fn no_local_discovery(flag: bool, variable: Option<&str>) -> bool {
 
 #[tokio::main]
 async fn main() {
+    // An agent starts `openbrowser-broker agent-tools` as its MCP server for the tab tools.
+    if std::env::args().nth(1).as_deref() == Some("agent-tools") {
+        std::process::exit(agent_tools::serve_stdio().await);
+    }
     let args = Args::parse();
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
     let data_dir = args

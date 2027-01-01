@@ -589,7 +589,7 @@ describe("OrchestratorPanel", () => {
 
     const notice = container.querySelector('[data-testid="orchestrator-unsupported"]') as HTMLElement;
     expect(notice).toBeTruthy();
-    expect(notice.textContent).toContain("This runtime does not support orchestrated workers.");
+    expect(notice.textContent).toContain("Starting workers from here does not work with this setup.");
     expect(container.textContent).not.toContain("OpenBrowser could not read this request");
     expect(container.querySelector('[data-testid="orchestrator-launch"]')).toBeNull();
     expect(Array.from(container.querySelectorAll("button")).some((button) => button.textContent?.includes("Retry"))).toBe(false);

@@ -124,6 +124,8 @@ pub struct HarnessRegistry {
     pub discover_local: bool,
     pub shell_path: Option<String>,
     pub env_keys_present: BTreeSet<String>,
+    /// The program that serves the tab tools to an agent run. Without it, runs get no tools.
+    pub tools_program: Option<String>,
 }
 
 /// Cursor has no option for the effort. It is a part of the model name.
@@ -171,7 +173,12 @@ impl HarnessRegistry {
             discover_local,
             shell_path: None,
             env_keys_present: BTreeSet::new(),
+            tools_program: None,
         }
+    }
+
+    pub fn set_tools_program(&mut self, program: Option<String>) {
+        self.tools_program = program;
     }
 
     pub fn set_shell_path(&mut self, path: Option<String>) {
@@ -1309,6 +1316,9 @@ impl HarnessRegistry {
                 if !matches!(effort_id, "default" | "provider-default") {
                     v.extend(["-c".into(), format!("model_reasoning_effort={effort_id}")]);
                 }
+                if let (Some(program), false) = (self.tools_program.as_deref(), ephemeral) {
+                    v.extend(crate::agent_tools::codex_config(program));
+                }
                 if continue_session.is_none() {
                     match permission_mode {
                         "supervised" => v.extend(["-s".into(), "read-only".into()]),
@@ -1341,6 +1351,9 @@ impl HarnessRegistry {
                 v.extend(["--model".into(), model_id.into()]);
                 if !matches!(effort_id, "default" | "provider-default") {
                     v.extend(["--effort".into(), effort_id.into()]);
+                }
+                if let (Some(program), false) = (self.tools_program.as_deref(), ephemeral) {
+                    v.extend(crate::agent_tools::claude_options(program));
                 }
                 match permission_mode {
                     "supervised" => v.extend([

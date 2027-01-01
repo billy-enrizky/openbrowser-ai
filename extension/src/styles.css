@@ -8165,3 +8165,51 @@ time.history-meta {
   justify-content: space-between;
   gap: 16px;
 }
+.blocked-sites {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.blocked-sites-add {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.blocked-sites-add .input {
+  flex: 1;
+  min-width: 0;
+}
+.blocked-sites-note {
+  margin: 0;
+  color: var(--danger);
+  font-size: 12px;
+}
+.blocked-sites-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 320px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+}
+.blocked-sites-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 4px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+.blocked-sites-list li:last-child {
+  border-bottom: 0;
+}
+.blocked-sites > .button {
+  align-self: flex-start;
+}
+.browser-tab-badge-use {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--text);
+}
