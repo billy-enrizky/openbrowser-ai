@@ -19,12 +19,25 @@ const LUCIDE_FOR: Record<string, LucideIcon> = {
   "local-terminal": SquareTerminal,
 };
 
+/* The marks differ in weight: OpenCode is a thick box, Claude Code a wide and short shape.
+   Each is scaled around the centre of its box so they look the same size side by side. */
+const OPTICAL_SCALE: Record<string, number> = {
+  opencode: 0.86,
+  "claude-code": 1.08,
+};
+
 export function AgentIcon({ harnessId, size = 14 }: { harnessId: string; size?: number }) {
   const brand = BRAND_PATHS[harnessId];
   if (brand) {
+    const scale = OPTICAL_SCALE[harnessId] ?? 1;
     return (
       <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false" className="agent-icon">
-        <path d={brand.path} fillRule={brand.evenodd ? "evenodd" : undefined} clipRule={brand.evenodd ? "evenodd" : undefined} />
+        <path
+          d={brand.path}
+          transform={scale === 1 ? undefined : `translate(12 12) scale(${scale}) translate(-12 -12)`}
+          fillRule={brand.evenodd ? "evenodd" : undefined}
+          clipRule={brand.evenodd ? "evenodd" : undefined}
+        />
       </svg>
     );
   }
