@@ -85,8 +85,12 @@ class TestInitModule:
         # Access something twice - second access should be cached
         # Use _import_cache to verify
         openbrowser._import_cache["_test_cached"] = "test_value"
-        assert openbrowser.__getattr__("_test_cached") == "test_value"
-        del openbrowser._import_cache["_test_cached"]
+        try:
+            assert openbrowser.__getattr__("_test_cached") == "test_value"
+            assert openbrowser.__dict__["_test_cached"] == "test_value"
+        finally:
+            openbrowser._import_cache.pop("_test_cached", None)
+            openbrowser.__dict__.pop("_test_cached", None)
 
     def test_lazy_import_module(self):
         """Line 140: lazy import returns module."""
