@@ -244,6 +244,7 @@ def run_one(
             "request_bytes": state.get("request_bytes", 0),
             "keychain_flag": "--use-mock-keychain",
             "keychain_verified": None,
+            "keychain_status": None,
             "openbrowser_extensions": openbrowser_extensions if arm_name == "openbrowser" else None,
             "binary_version": "",
             "native_spec": native_spec,
@@ -273,6 +274,7 @@ def run_one(
             "request_bytes": state.get("request_bytes", 0),
             "keychain_flag": "--use-mock-keychain",
             "keychain_verified": result.keychain_verified,
+            "keychain_status": result.keychain_status,
             "openbrowser_extensions": openbrowser_extensions if arm_name == "openbrowser" else None,
             "binary_version": (_binary_version(getattr(arm, "binary", "")) if arm is not None else "")
             if record_binary_version
@@ -508,7 +510,12 @@ def main() -> int:
         parser.error(str(error))
     if getattr(args, "native_pins", None) is not None:
         from .native_pins import cell_templates as pins_cell_templates
-        from .native_pins import load_pins, role_argv_templates
+        from .native_pins import (
+            invocation_program_templates,
+            is_lightweight_pins,
+            load_pins,
+            role_argv_templates,
+        )
 
         loaded = load_pins(args.native_pins)
         if args.native_binary_sha256 and args.native_binary_sha256 != loaded["binary_sha256"]:
@@ -519,23 +526,15 @@ def main() -> int:
         args.native_recognizer_version = loaded["recognizer_version"]
         pins_cells = pins_cell_templates(loaded)
         pins_roles = role_argv_templates(loaded)
+        lightweight_pins = is_lightweight_pins(loaded)
         if cell_templates is None:
-            cell_templates = {
-                cell: digest for cell, digest in pins_cells.items() if len(pins_roles.get(cell, {})) == 1
-            } or None
+            cell_templates = pins_cells or None
         if invocation_templates is None:
-            invocation_templates = {
-                cell: {
-                    role: loaded["programs"][
-                        "auth-login" if role == "login" else "auth-read" if role == "read" else cell.split(":", 1)[1]
-                    ]["template_sha256"]
-                    for role in roles
-                }
-                for cell, roles in pins_roles.items()
-                if len(roles) > 1
-            } or None
+            invocation_templates = invocation_program_templates(loaded) or None
         if invocation_argv is None:
             invocation_argv = pins_roles or None
+    else:
+        lightweight_pins = False
     from .resource_compare import native_lane_argument_error
 
     lane_error = native_lane_argument_error(
@@ -573,9 +572,10 @@ def main() -> int:
             has_invocation_template = invocation_templates is not None and cell in invocation_templates
             if not (has_cell_template or has_invocation_template):
                 parser.error(f"--native-{surface} requires a cell or per-role template pin for {cell}")
-            if invocation_argv is None or cell not in invocation_argv:
-                if args.native_pin_capture is None:
-                    parser.error(f"--native-{surface} requires per-role argv template pins for {cell}")
+            if (invocation_argv is None or cell not in invocation_argv) and (
+                args.native_pin_capture is None and not lightweight_pins
+            ):
+                parser.error(f"--native-{surface} requires per-role argv template pins for {cell}")
         if args.native_pin_capture is not None and args.native_goldens is None:
             parser.error("--native-pin-capture requires --native-goldens from the gate-1 capture")
         from .adapters.openbrowser import _default_binary
@@ -683,7 +683,12 @@ def main() -> int:
         for record in records:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
     if args.native_pin_capture is not None:
-        from .native_pins import build_pins, write_pins
+        from . import native_pins
+        from .native_pins import ENGINE_LIGHTWEIGHT, build_pins, write_pins
+        from .native_provenance import SCHEMA_V4, validate_receipt
+
+        if native_gate.get("declared") and not native_gate.get("verified"):
+            parser.error("native gate failed before pin capture; no pins written")
 
         goldens = json.loads(args.native_goldens.read_text())
         if goldens.get("all_match") is not True:
@@ -692,6 +697,8 @@ def main() -> int:
         for entry in goldens["entries"]:
             programs.setdefault(entry["program"], {})[entry["variant"]] = entry["template_sha256"]
         roles: dict[str, dict[str, str]] = {}
+        role_sequences: dict[str, list[str]] = {}
+        capture_kinds: set[str] = set()
         pin_problems: list[str] = []
         for arm, task in native_cells:
             cell = f"{arm}:{task}"
@@ -709,51 +716,98 @@ def main() -> int:
             if any(entry is None for entry in expected_by_role.values()):
                 pin_problems.append(f"{cell} has no goldens entry for program {task}")
                 continue
+            expected_surface = "mcp" if arm == "openbrowser-mcp-fast" else "cli"
             observed_templates = set()
             observed_raw: dict[str, set[str]] = {}
             role_argv: dict[str, set[str]] = {}
+            observed_role_sequences: set[tuple[str, ...]] = set()
             for row in cell_rows:
+                if row.get("native_verified") is not True:
+                    pin_problems.append(f"{cell} sample {row.get('sample')} failed the native gate")
+                    continue
                 receipts = row.get("native_receipts") or []
                 if not receipts:
                     pin_problems.append(f"{cell} sample {row.get('sample')} has no receipts")
                     continue
+                observed_role_sequences.add(tuple(str(entry.get("role") or "execute") for entry in receipts))
                 for entry in receipts:
                     receipt = entry.get("receipt") or {}
                     role = entry.get("role") or "execute"
+                    try:
+                        validated = validate_receipt(receipt, declared_native=True)
+                    except Exception as error:
+                        pin_problems.append(
+                            f"{cell} sample {row.get('sample')} role {role} has an invalid receipt: {error}"
+                        )
+                        continue
+                    schema = validated["schema"]
+                    if schema == SCHEMA_V4:
+                        capture_kinds.add("lightweight")
+                        if validated.get("engine") != ENGINE_LIGHTWEIGHT:
+                            pin_problems.append(f"{cell} role {role} is not a lightweight receipt")
+                        if validated.get("surface") != expected_surface:
+                            pin_problems.append(
+                                f"{cell} role {role} surface {validated.get('surface')!r} "
+                                f"does not match {expected_surface!r}"
+                            )
+                    else:
+                        capture_kinds.add("chrome")
                     template = receipt.get("program_template_sha256")
                     raw = receipt.get("program_sha256")
-                    launch = receipt.get("effective_launch") or {}
-                    argv_template = launch.get("argv_template_sha256")
-                    if template is None or raw is None or argv_template is None:
-                        pin_problems.append(f"{cell} sample {row.get('sample')} role {role} lacks v2 receipt fields")
+                    if template is None or raw is None:
+                        pin_problems.append(
+                            f"{cell} sample {row.get('sample')} role {role} lacks program receipt fields"
+                        )
                         continue
+                    if schema != SCHEMA_V4:
+                        launch = receipt.get("effective_launch") or {}
+                        argv_template = launch.get("argv_template_sha256")
+                        if argv_template is None:
+                            pin_problems.append(
+                                f"{cell} sample {row.get('sample')} role {role} lacks v2 receipt argv fields"
+                            )
+                            continue
+                        role_argv.setdefault(role, set()).add(argv_template)
                     if template != (expected_by_role.get(role) or {}).get("a"):
                         pin_problems.append(
                             f"{cell} sample {row.get('sample')} role {role} template does not match its goldens program"
                         )
                     observed_templates.add(template)
                     observed_raw.setdefault(role, set()).add(raw)
-                    role_argv.setdefault(role, set()).add(argv_template)
+            expected_roles = tuple(expected_by_role)
+            if observed_role_sequences and observed_role_sequences != {expected_roles}:
+                pin_problems.append(
+                    f"{cell} role sequences {sorted(observed_role_sequences)} do not match {[expected_roles]}"
+                )
             if task != "auth" and len(observed_templates) != 1:
                 pin_problems.append(f"{cell} receipts disagree on the program template: {sorted(observed_templates)}")
                 continue
             for role, raws in observed_raw.items():
                 if len(raws) < 2:
                     pin_problems.append(f"{cell} role {role} has no two-sample raw hash variation")
-            for role, templates in role_argv.items():
-                if len(templates) != 1:
-                    pin_problems.append(f"{cell} role {role} argv templates are unstable: {sorted(templates)}")
-            roles[cell] = {role: next(iter(values)) for role, values in role_argv.items()}
+            if capture_kinds == {"lightweight"}:
+                role_sequences[cell] = list(expected_roles)
+            else:
+                for role, templates in role_argv.items():
+                    if len(templates) != 1:
+                        pin_problems.append(f"{cell} role {role} argv templates are unstable: {sorted(templates)}")
+                roles[cell] = {role: next(iter(values)) for role, values in role_argv.items()}
         if pin_problems:
             for problem in pin_problems:
                 print(f"[native-pins] {problem}", flush=True)
             parser.error("native pin capture failed; no pins written")
+        if capture_kinds == {"lightweight"}:
+            capture_kind = "lightweight"
+        elif capture_kinds == {"chrome"}:
+            capture_kind = "chrome"
+        elif not capture_kinds:
+            parser.error("native pin capture observed no receipts")
+        else:
+            parser.error("native pin capture mixed lightweight and Chrome receipts")
         pins_schema = None
         catalog_hash = None
-        if args.native_m3_mcp:
+        if args.native_m3_mcp or capture_kind == "lightweight":
             import subprocess
-
-            from .native_pins import SCHEMA_V2
 
             completed = subprocess.run(
                 [str(Path(_default_binary())), "__mcp-catalog"], capture_output=True, text=True, timeout=60
@@ -764,24 +818,42 @@ def main() -> int:
                     break
             if not catalog_hash:
                 parser.error("native MCP catalog hash was not produced")
-            pins_schema = SCHEMA_V2
-        pins = build_pins(
-            schema=pins_schema or "openbrowser-native-pins-v1",
-            catalog_hash=catalog_hash,
-            recognizer_version=args.native_recognizer_version,
-            binary_sha256=args.native_binary_sha256,
-            spec_sha256=next(
-                receipt["receipt"]["spec_sha256"]
-                for row in records
-                for receipt in (row.get("native_receipts") or [])
-                if receipt.get("receipt", {}).get("spec_sha256")
-            ),
-            goldens_digest=goldens["digest"],
-            program_templates=programs,
-            role_argv_templates=roles,
+            if capture_kind != "lightweight":
+                pins_schema = native_pins.SCHEMA_V2
+        spec_sha256 = next(
+            receipt["receipt"]["spec_sha256"]
+            for row in records
+            for receipt in (row.get("native_receipts") or [])
+            if receipt.get("receipt", {}).get("spec_sha256")
         )
+        if capture_kind == "lightweight":
+            pins = build_pins(
+                schema=native_pins.SCHEMA_V3,
+                engine=ENGINE_LIGHTWEIGHT,
+                catalog_hash=catalog_hash,
+                recognizer_version=args.native_recognizer_version,
+                binary_sha256=args.native_binary_sha256,
+                spec_sha256=spec_sha256,
+                goldens_digest=goldens["digest"],
+                program_templates=programs,
+                role_sequences=role_sequences,
+                role_argv_templates={},
+            )
+            written_cells = len(role_sequences)
+        else:
+            pins = build_pins(
+                schema=pins_schema or native_pins.SCHEMA,
+                catalog_hash=catalog_hash,
+                recognizer_version=args.native_recognizer_version,
+                binary_sha256=args.native_binary_sha256,
+                spec_sha256=spec_sha256,
+                goldens_digest=goldens["digest"],
+                program_templates=programs,
+                role_argv_templates=roles,
+            )
+            written_cells = len(roles)
         write_pins(args.native_pin_capture, pins)
-        print(f"[native-pins] wrote {args.native_pin_capture} for {len(roles)} cells", flush=True)
+        print(f"[native-pins] wrote {args.native_pin_capture} for {written_cells} cells", flush=True)
     if native_gate.get("declared"):
         gate_path = args.output.with_suffix(".native.json")
         gate_path.write_text(json.dumps(native_gate, indent=2, sort_keys=True) + "\n")

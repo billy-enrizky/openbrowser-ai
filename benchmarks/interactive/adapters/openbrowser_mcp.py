@@ -13,6 +13,7 @@ import json
 import os
 import time
 
+from ..arms import KEYCHAIN_NOT_APPLICABLE_LIGHTWEIGHT
 from ..measurement import browser_launch_checkpoint
 from .base import ArmResult, RunContext, terminate_matching, verify_mock_keychain
 from .launch_proof import LaunchProof, capture_launch_proof, proof_status
@@ -32,6 +33,10 @@ from .openbrowser import (
     _tabs,
     _wizard,
     _write_config,
+    lightweight_warmup_requested,
+    parse_last_json,
+    stdout_lightweight_receipts,
+    text_lightweight,
 )
 
 
@@ -140,7 +145,7 @@ class OpenBrowserMcpArm:
                     120,
                     role="login",
                 )
-                if restart_for_auth:
+                if restart_for_auth and not text_lightweight(login_output, surface="mcp"):
                     browser_launch_checkpoint(self._mock_keychain_profile(ctx))
                 account_output = self._execute(
                     client,
@@ -153,7 +158,15 @@ class OpenBrowserMcpArm:
                 # MCP tool text carries no trailing newline; keep the two payloads on separate lines so the
                 # receipt parser and the oracle can read the read-phase JSON.
                 self._result.stdout += login_output.rstrip("\n") + "\n" + account_output.rstrip("\n") + "\n"
-                verified = verify_mock_keychain(self._mock_keychain_profile(ctx))
+                if stdout_lightweight_receipts(
+                    self._result.stdout,
+                    surface="mcp",
+                    expected_count=len(self._result.invocation_roles),
+                ):
+                    verified = None
+                    self._result.keychain_status = KEYCHAIN_NOT_APPLICABLE_LIGHTWEIGHT[self.name]
+                else:
+                    verified = verify_mock_keychain(self._mock_keychain_profile(ctx))
                 self._result.keychain_verified = verified
                 if verified is False:
                     raise RuntimeError("OpenBrowser MCP Chrome launched without --use-mock-keychain")
@@ -184,6 +197,13 @@ class OpenBrowserMcpArm:
                         self._launch_proof = None
                         raise RuntimeError(f"launch proof invalid after task: {after}")
                     verified = True
+                elif stdout_lightweight_receipts(
+                    self._result.stdout,
+                    surface="mcp",
+                    expected_count=len(self._result.invocation_roles),
+                ):
+                    verified = None
+                    self._result.keychain_status = KEYCHAIN_NOT_APPLICABLE_LIGHTWEIGHT[self.name]
                 else:
                     verified = verify_mock_keychain(self._mock_keychain_profile(ctx))
                 self._result.keychain_verified = verified
@@ -207,6 +227,19 @@ class OpenBrowserMcpArm:
         self._launch_proof = None
         started = time.monotonic()
         _write_config(ctx, extensions=False)
+        if lightweight_warmup_requested(ctx, fast=self.fast_selectors):
+            client = self._start(ctx)
+            context_id = self._create_context(client)
+            self._context_id = context_id
+            elapsed_ms = (time.monotonic() - started) * 1000.0
+            return {
+                "server": "started",
+                "context_id": context_id,
+                "engine": "lightweight-interactive",
+                "keychain_verified": None,
+                "keychain_status": KEYCHAIN_NOT_APPLICABLE_LIGHTWEIGHT[self.name],
+                "launch_proof_captured": False,
+            }, elapsed_ms
         client = self._start(ctx)
         context_id = self._create_context(client)
         self._context_id = context_id
@@ -231,14 +264,7 @@ class OpenBrowserMcpArm:
         }, elapsed_ms
 
     def _parse_last_json(self) -> dict:
-        for line in reversed(self._result.stdout.splitlines()):
-            line = line.strip()
-            if line.startswith("{"):
-                try:
-                    return json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-        return {}
+        return parse_last_json(self._result.stdout)
 
     def cleanup(self, ctx: RunContext) -> None:
         self._launch_proof = None

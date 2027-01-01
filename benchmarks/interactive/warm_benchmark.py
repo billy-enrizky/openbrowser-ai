@@ -345,6 +345,7 @@ def main() -> int:
                         "requests": state.get("request_count", 0),
                         "request_bytes": state.get("request_bytes", 0),
                         "keychain_verified": result.keychain_verified,
+                        "keychain_status": result.keychain_status,
                         "native_spec": native_specs.get(arm_name),
                     }
                     if native_specs.get(arm_name):

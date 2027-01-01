@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import copy
 import ctypes
+import ctypes.util
 import hashlib
 import json
 import logging
@@ -22,6 +23,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -43,6 +45,8 @@ MODULE = "benchmarks.interactive.resource_compare"
 LOGGER = logging.getLogger(__name__)
 DEFAULT_WORKDIR = Path("/tmp") if os.name != "nt" else Path(tempfile.gettempdir())
 SAMPLE_PREFIX = "r-"
+# 23 adds the direct-child watcher so a short-lived engine CLI is read between full tree
+# samples while the observation gate still requires a nonzero child count;
 # 22 proves an out-of-tree enumerated child that is still live by a run-scoped ownership
 # marker in its environment or command line after a fresh identity and closing fence, so a
 # descendant reparented by an exiting intermediate parent is adopted without trusting an
@@ -58,8 +62,8 @@ SAMPLE_PREFIX = "r-"
 # 17 re-probes a child whose identity read fails mid-exit before it latches unknown;
 # 16 fails closed on inconsistent running rechecks, prunes incomplete discovery reuse,
 # rejects invalid service create times, and measures every cleanup orphan before signaling;
-# do not mix with v21 evidence.
-SAMPLER_METHOD_VERSION = 22
+# do not mix with v22 evidence.
+SAMPLER_METHOD_VERSION = 23
 NATIVE_SERVICE_METHOD_VERSION = 1
 _NATIVE_LIVE_STATUSES = frozenset(
     {"running", "sleeping", "disk-sleep", "idle", "waking", "parked", "locked", "waiting"}
@@ -952,6 +956,213 @@ def _probe_payload(
         "resolution": resolution,
         "verification": verification,
     }
+
+
+DIRECT_CHILD_WATCH_INTERVAL_SECONDS = 0.004
+_MACOS_PROC_LISTCHILDPIDS: Callable[..., int] | None = None
+_MACOS_PROC_LISTCHILDPIDS_FAILED = False
+
+
+def _macos_child_pids(pid: int) -> list[int] | None:
+    """List direct children with libproc so macOS does not build a full process map."""
+    global _MACOS_PROC_LISTCHILDPIDS, _MACOS_PROC_LISTCHILDPIDS_FAILED
+    if _MACOS_PROC_LISTCHILDPIDS_FAILED:
+        return None
+    if _MACOS_PROC_LISTCHILDPIDS is None:
+        try:
+            library_name = ctypes.util.find_library("proc") or "/usr/lib/libproc.dylib"
+            function = ctypes.CDLL(library_name).proc_listchildpids
+            function.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+            function.restype = ctypes.c_int
+        except (OSError, AttributeError):
+            _MACOS_PROC_LISTCHILDPIDS_FAILED = True
+            return None
+        _MACOS_PROC_LISTCHILDPIDS = function
+    capacity = 64
+    for _ in range(4):
+        buffer = (ctypes.c_int * capacity)()
+        count = _MACOS_PROC_LISTCHILDPIDS(pid, buffer, capacity)
+        if count < 0:
+            return []
+        if count < capacity:
+            return [value for value in buffer[:count] if _valid_pid(value)]
+        capacity *= 4
+    return None
+
+
+def _direct_child_pids(pid: int, *, procfs_path: str | None = None) -> list[int] | None:
+    """Return the kernel's direct child PIDs for ``pid``, or None when unavailable.
+
+    Linux exposes the list in ``/proc/<pid>/task/<pid>/children`` and macOS through
+    ``proc_listchildpids``. Both stay well under a millisecond, unlike psutil's
+    ``children()`` which builds a full parent map from every process on macOS.
+    """
+    if not _valid_pid(pid):
+        return None
+    if sys.platform.startswith("linux") or procfs_path is not None:
+        proc_root = Path(procfs_path) if procfs_path is not None else Path("/proc")
+        task = proc_root / str(pid) / "task" / str(pid)
+        try:
+            listing = (task / "children").read_text(encoding="ascii")
+        except (FileNotFoundError, ProcessLookupError):
+            return None if task.exists() else []
+        except (OSError, UnicodeDecodeError):
+            return None
+        return [value for value in (int(token) for token in listing.split() if token.isdigit()) if _valid_pid(value)]
+    if sys.platform == "darwin":
+        return _macos_child_pids(pid)
+    return None
+
+
+def _classify_browser_main(
+    name: str,
+    process: Any,
+    engine_rule: Callable[[object, object], bool] | None,
+    *,
+    stages: dict[str, str] | None = None,
+) -> tuple[bool, bool]:
+    """Classify one process as a browser engine main with the sampler's exact rules.
+
+    Returns ``(browser_main, cacheable)``. A generic non-browser name is never cached so
+    a later name change is reclassified, matching the sampler's original behavior.
+    """
+
+    def stage(operation: str) -> None:
+        if stages is not None:
+            stages["operation"] = operation
+
+    lowered = name.lower()
+    if "helper" in lowered or "crashpad" in lowered:
+        return False, True
+    if any(token in lowered for token in ("chrome", "chromium", "headless_shell", "brave", "msedge", "ego lite")):
+        if len(name) >= 15:
+            stage("exe")
+            executable_name = Path(process.exe()).name.lower()
+            if "helper" in executable_name or "crashpad" in executable_name:
+                return False, True
+        stage("cmdline")
+        command = process.cmdline()
+        return not any(argument.startswith("--type=") for argument in command), True
+    if engine_rule is not None:
+        stage("cmdline")
+        command = process.cmdline()
+        return bool(engine_rule(name, command)), True
+    return False, False
+
+
+class DirectChildWatcher:
+    """Read the worker's direct children between full tree samples.
+
+    A short-lived engine CLI can be born and exit inside one psutil tree walk, so the
+    full sampler misses it. This watcher asks the kernel for the worker's direct child
+    PIDs and reads each child with bounded psutil calls, keeping identity and
+    browser-role checks identical to the sampler. It never mutates sampler state; the
+    sampler drains the readings afterwards on its own thread.
+    """
+
+    def __init__(
+        self,
+        root_pid: int,
+        *,
+        process_factory: Callable[[int], Any] | None = None,
+        footprint_reader: Callable[[int], int | None] | None = None,
+        engine_rule: Callable[[object, object], bool] | None = None,
+        child_pids: Callable[[int], list[int] | None] | None = None,
+        interval: float = DIRECT_CHILD_WATCH_INTERVAL_SECONDS,
+    ):
+        self._root_pid = root_pid
+        self._process = process_factory or psutil.Process
+        self._footprint = footprint_reader if footprint_reader is not None else make_footprint_reader()
+        self._engine_rule = engine_rule
+        self._child_pids = child_pids or _direct_child_pids
+        self._interval = interval
+        self._lock = threading.Lock()
+        self._readings: list[ProcessReading] = []
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._errors = 0
+        self._root_created = self._initial_root_created()
+
+    def _initial_root_created(self) -> float | None:
+        try:
+            created = self._process(self._root_pid).create_time()
+        except (psutil.Error, OSError, ValueError, TypeError, AttributeError):
+            return None
+        return created if _valid_create_time(created) else None
+
+    def poll_once(self) -> list[ProcessReading]:
+        """Read every current direct child once. Never raises."""
+        if self._root_created is None:
+            return []
+        try:
+            pids = self._child_pids(self._root_pid)
+        except Exception:
+            return []
+        if not pids:
+            return []
+        readings: list[ProcessReading] = []
+        for pid in sorted(set(pids)):
+            reading = self._read_child(pid)
+            if reading is not None:
+                readings.append(reading)
+        return readings
+
+    def _read_child(self, pid: int) -> ProcessReading | None:
+        if not _valid_pid(pid):
+            return None
+        try:
+            process = self._process(pid)
+            if process.ppid() != self._root_pid:
+                return None
+            created = process.create_time()
+            if not _valid_create_time(created):
+                return None
+            if process.status() in {psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD}:
+                return None
+            rss = process.memory_info().rss
+            if type(rss) is not int or rss < 0:
+                return None
+            cpu = process.cpu_times()
+            name = process.name()
+            browser_main, _cacheable = _classify_browser_main(name, process, self._engine_rule)
+            footprint = self._footprint(pid) if self._footprint is not None else None
+            closing = self._process(pid)
+            if closing.ppid() != self._root_pid or closing.create_time() != created:
+                return None
+            return ProcessReading(pid, created, rss, cpu.user + cpu.system, footprint, name, browser_main)
+        except (psutil.Error, OSError, ValueError, TypeError, AttributeError):
+            return None
+
+    def start(self) -> None:
+        if self._root_created is None or self._thread is not None:
+            return
+        self._thread = threading.Thread(target=self._run, name="ob-direct-child-watch", daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        while not self._stop.wait(self._interval):
+            try:
+                readings = self.poll_once()
+            except Exception:
+                self._errors += 1
+                continue
+            if not readings:
+                continue
+            with self._lock:
+                self._readings.extend(readings)
+
+    def stop(self) -> None:
+        self._stop.set()
+        thread = self._thread
+        if thread is not None:
+            thread.join(timeout=2.0)
+            self._thread = None
+
+    def drain(self) -> list[ProcessReading]:
+        with self._lock:
+            readings = self._readings
+            self._readings = []
+        return readings
 
 
 class ProcessTreeSampler:
@@ -3120,35 +3331,19 @@ class ProcessTreeSampler:
                 cpu = process.cpu_times()
                 operation = "name"
                 name = process.name()
-                lowered = name.lower()
                 role = self._browser_roles.get(identity)
                 if role is None:
-                    if "helper" in lowered or "crashpad" in lowered:
-                        role = False
-                        self._browser_roles[identity] = role
-                    elif any(
-                        token in lowered
-                        for token in ("chrome", "chromium", "headless_shell", "brave", "msedge", "ego lite")
-                    ):
-                        if len(name) >= 15:
-                            operation = "exe"
-                            executable_name = Path(process.exe()).name.lower()
-                            if "helper" in executable_name or "crashpad" in executable_name:
-                                role = False
-                                self._browser_roles[identity] = role
-                        if role is None:
-                            operation = "cmdline"
-                            command = process.cmdline()
-                            role = not any(argument.startswith("--type=") for argument in command)
-                            self._browser_roles[identity] = role
-                    elif self._engine_rule is not None:
-                        operation = "cmdline"
-                        command = process.cmdline()
-                        role = bool(self._engine_rule(name, command))
-                        self._browser_roles[identity] = role
-                    else:
-                        role = False
-                browser_main = role is True
+                    stages = {"operation": operation}
+                    try:
+                        browser_main, cacheable = _classify_browser_main(
+                            name, process, self._engine_rule, stages=stages
+                        )
+                    finally:
+                        operation = stages["operation"]
+                    if cacheable:
+                        self._browser_roles[identity] = browser_main
+                else:
+                    browser_main = role is True
                 operation = "footprint"
                 footprint = self._footprint(process.pid) if self._footprint is not None else None
                 operation = "identity_recheck"
@@ -3180,6 +3375,28 @@ class ProcessTreeSampler:
         if os.name == "posix":
             self._note_clock_boundary()
         self._ledger.observe(readings, phase=phase)
+
+    def observe_direct_children(self, readings: list[ProcessReading]) -> int:
+        """Merge identity-fenced direct-child readings captured between full tree samples."""
+        accepted: list[ProcessReading] = []
+        seen: set[tuple[int, float]] = set()
+        for reading in readings:
+            if not isinstance(reading, ProcessReading):
+                continue
+            identity = reading.identity
+            if identity in seen or identity == self._ledger.root_identity:
+                continue
+            if not _valid_pid(reading.pid) or not _valid_create_time(reading.created_at):
+                continue
+            if identity in self._excluded_identities:
+                continue
+            if identity in self._unverified or identity in self._child_identity_unverified:
+                continue
+            seen.add(identity)
+            accepted.append(reading)
+        if accepted:
+            self._ledger.observe(accepted, phase="native_run")
+        return len(accepted)
 
     def result(self) -> dict:
         live_unknown = (
@@ -3461,17 +3678,78 @@ def observation_integrity_ok(resources: dict, cleanup: dict) -> bool:
     )
 
 
-def observation_ok(resources: dict, cleanup: dict) -> bool:
-    """Return whether the resource observation is comparable and cleanup is verified."""
+def observation_ok(resources: dict, cleanup: dict, *, require_browser: bool = True) -> bool:
+    """Return whether the resource observation is comparable and cleanup is verified.
+
+    Chrome-family rows require an observed browser main process. A validated v4 lightweight row instead proves the
+    absence of a browser and requires only the measured child process tree (the CLI invocation or the MCP server).
+    """
     child_count = resources.get("observed_child_processes")
     browser_count = resources.get("observed_browser_during_native_run")
+    if require_browser:
+        browser_ok = type(browser_count) is int and browser_count > 0
+    else:
+        browser_ok = type(browser_count) is int and browser_count == 0
     return bool(
-        observation_integrity_ok(resources, cleanup)
-        and type(child_count) is int
-        and child_count > 0
-        and type(browser_count) is int
-        and browser_count > 0
+        observation_integrity_ok(resources, cleanup) and type(child_count) is int and child_count > 0 and browser_ok
     )
+
+
+def _record_lightweight_engine(record: dict, arm: str) -> bool:
+    """Return whether one worker row carries a validated v4 lightweight receipt for its arm."""
+    from .native_provenance import (
+        ENGINE_LIGHTWEIGHT,
+        SCHEMA_V4,
+        NativeProvenanceError,
+        validate_receipt,
+    )
+
+    expected_surface = {
+        "openbrowser-fast": "cli",
+        "openbrowser-mcp-fast": "mcp",
+    }.get(arm)
+    if expected_surface is None:
+        return False
+
+    def valid_lightweight(receipt: object) -> bool:
+        if not isinstance(receipt, dict):
+            return False
+        try:
+            validated = validate_receipt(receipt, declared_native=True)
+        except NativeProvenanceError:
+            return False
+        return bool(
+            validated.get("schema") == SCHEMA_V4
+            and validated.get("engine") == ENGINE_LIGHTWEIGHT
+            and validated.get("surface") == expected_surface
+        )
+
+    reported = record.get("reported")
+    receipt = reported.get("_native_runtime") if isinstance(reported, dict) else None
+    if not valid_lightweight(receipt):
+        return False
+    roles = record.get("native_invocation_roles")
+    invocations = record.get("native_receipts")
+    if roles is not None and (not isinstance(roles, list) or not all(isinstance(role, str) and role for role in roles)):
+        return False
+    if invocations is not None:
+        if not isinstance(invocations, list) or not invocations:
+            return False
+        if not isinstance(roles, list) or len(roles) != len(invocations):
+            return False
+        last_receipt = None
+        for role, entry in zip(roles, invocations, strict=True):
+            if not isinstance(entry, dict) or entry.get("role") != role:
+                return False
+            invocation_receipt = entry.get("receipt")
+            if not valid_lightweight(invocation_receipt):
+                return False
+            last_receipt = invocation_receipt
+        if last_receipt != receipt:
+            return False
+    elif isinstance(roles, list) and len(roles) > 1:
+        return False
+    return True
 
 
 def observation_valid(
@@ -3645,6 +3923,7 @@ def run_sample(
         env["OPENBROWSER_BENCH_NATIVE_CELLS"] = ",".join(f"{arm}:{task}" for arm, task in (native_cells or []))
         worker = None
         sampler = None
+        watcher = None
         timed_out = False
         failure = None
         cleanup = {
@@ -3665,6 +3944,14 @@ def run_sample(
                     sampler = ProcessTreeSampler(worker.pid, ownership_marker=str(root))
                 else:
                     sampler = ProcessTreeSampler(worker.pid, ownership_marker=str(root), engine_rule=engine_rule)
+                if hasattr(sampler, "_process"):
+                    watcher = DirectChildWatcher(
+                        worker.pid,
+                        process_factory=sampler._process,
+                        footprint_reader=getattr(sampler, "_footprint", None),
+                        engine_rule=engine_rule,
+                    )
+                    watcher.start()
                 sampler.sample()
                 while worker.poll() is None:
                     remaining = worker_timeout - (time.monotonic() - started)
@@ -3682,6 +3969,13 @@ def run_sample(
                     if worker is not None and worker.poll() is None:
                         worker.kill()
                         worker.wait(timeout=5)
+                    if watcher is not None:
+                        watcher.stop()
+                        observe_children = (
+                            getattr(sampler, "observe_direct_children", None) if sampler is not None else None
+                        )
+                        if callable(observe_children):
+                            observe_children(watcher.drain())
                     if sampler is not None:
                         try:
                             finalize_resource_capture(sampler)
@@ -3750,11 +4044,12 @@ def run_sample(
         elif len(spec_files) > 1:
             record["native_spec_file"] = {"verified": False, "error": "multiple_spec_files"}
         resources = sampler.result() if sampler is not None else {}
+        lightweight = _record_lightweight_engine(record, arm)
         record.update(
             {
                 "resources": resources,
                 "resource_window_seconds": elapsed,
-                "resource_ok": observation_ok(resources, cleanup),
+                "resource_ok": observation_ok(resources, cleanup, require_browser=not lightweight),
                 "observation_valid": observation_valid(
                     record,
                     worker_record_read=worker_record_read,
@@ -3883,10 +4178,12 @@ def apply_native_gate(
     binary hash, before the cell can support a native claim.
     """
     from .native_provenance import (
-        NativeProvenanceError,
-        attach_receipt,
+        ENGINE_LIGHTWEIGHT,
         SCHEMA_V2,
         SCHEMA_V3,
+        SCHEMA_V4,
+        NativeProvenanceError,
+        attach_receipt,
         canonical_program_template_sha256,
         is_hex64,
         validate_invocation_receipts,
@@ -3914,12 +4211,28 @@ def apply_native_gate(
                 raise NativeProvenanceError("missing _native_runtime receipt")
             attach_receipt(record, receipt, declared_native=True)
             provenance = record["native_runtime"]
-            if require_browser_identity and provenance.get("browser_identity") is None:
-                raise NativeProvenanceError("native row lacks the browser identity block")
-            if required_transport is not None:
-                identity = provenance.get("browser_identity")
-                if not isinstance(identity, dict) or identity.get("transport") != required_transport:
-                    raise NativeProvenanceError(f"native row transport must be {required_transport}")
+            arm_name = str(record.get("arm"))
+            is_lightweight = provenance.get("schema") == SCHEMA_V4
+            if is_lightweight:
+                expected_surface = {
+                    "openbrowser-fast": "cli",
+                    "openbrowser-mcp-fast": "mcp",
+                }.get(arm_name)
+                if expected_surface is None:
+                    raise NativeProvenanceError("v4 lightweight receipts are only valid for the fast OpenBrowser arms")
+                if provenance.get("engine") != ENGINE_LIGHTWEIGHT:
+                    raise NativeProvenanceError("v4 receipt does not declare the lightweight engine")
+                if provenance.get("surface") != expected_surface:
+                    raise NativeProvenanceError(
+                        f"v4 receipt surface {provenance.get('surface')!r} does not match {expected_surface!r}"
+                    )
+            else:
+                if require_browser_identity and provenance.get("browser_identity") is None:
+                    raise NativeProvenanceError("native row lacks the browser identity block")
+                if required_transport is not None:
+                    identity = provenance.get("browser_identity")
+                    if not isinstance(identity, dict) or identity.get("transport") != required_transport:
+                        raise NativeProvenanceError(f"native row transport must be {required_transport}")
             if expected_recognizer_version is not None and (
                 provenance["recognizer_version"] != expected_recognizer_version
             ):
@@ -3928,13 +4241,12 @@ def apply_native_gate(
                 raise NativeProvenanceError("receipt binary_sha256 does not match the bound installed entry")
             if expected_program_sha256 is not None and provenance["action_program_sha256"] != expected_program_sha256:
                 raise NativeProvenanceError("action program hash does not match the pinned program")
-            arm_name = str(record.get("arm"))
             if arm_name == "openbrowser-mcp-fast":
-                if provenance.get("schema") != SCHEMA_V3:
-                    raise NativeProvenanceError("MCP arm row must carry a v3 surface-mcp receipt")
+                if provenance.get("schema") not in (SCHEMA_V3, SCHEMA_V4):
+                    raise NativeProvenanceError("MCP arm row must carry a v3 or v4 surface-mcp receipt")
             elif arm_name == "openbrowser-fast":
-                if provenance.get("schema") != SCHEMA_V2:
-                    raise NativeProvenanceError("CLI arm row must carry a v2 receipt")
+                if provenance.get("schema") not in (SCHEMA_V2, SCHEMA_V4):
+                    raise NativeProvenanceError("CLI arm row must carry a v2 or v4 receipt")
             template = provenance.get("action_program_template_sha256") or canonical_program_template_sha256(
                 provenance["action_program"]
             )
@@ -3942,10 +4254,41 @@ def apply_native_gate(
                 raise NativeProvenanceError("action program template hash does not match the pre-registered program")
             cell = f"{record.get('arm')}:{record.get('task')}"
             invocation_pins = (expected_invocation_templates or {}).get(cell)
-            roles = record.get("native_invocation_roles") or []
+            if str(record.get("task")) == "auth" and (not invocation_pins or len(invocation_pins) < 2):
+                raise NativeProvenanceError(f"cell {cell} auth requires at least two per-role pins")
+            raw_roles = record.get("native_invocation_roles")
+            if raw_roles is None:
+                roles: list[str] = []
+            elif isinstance(raw_roles, list) and all(isinstance(role, str) and role for role in raw_roles):
+                roles = raw_roles
+            else:
+                raise NativeProvenanceError("native_invocation_roles must be a list of non-empty role names")
+            raw_invocations = record.get("native_receipts")
+            if raw_invocations is not None:
+                if not isinstance(raw_invocations, list) or not raw_invocations:
+                    raise NativeProvenanceError(f"cell {cell} has no native invocation receipts")
+                if roles and len(roles) != len(raw_invocations):
+                    raise NativeProvenanceError(f"cell {cell} invocation roles do not match its receipts")
+                observed_roles: list[str] = []
+                for index, entry in enumerate(raw_invocations):
+                    if not isinstance(entry, dict):
+                        raise NativeProvenanceError(f"cell {cell} native receipt {index} must be an object")
+                    entry_role = entry.get("role")
+                    if not isinstance(entry_role, str) or not entry_role:
+                        raise NativeProvenanceError(f"cell {cell} native receipt {index} has no role")
+                    if roles and entry_role != roles[index]:
+                        raise NativeProvenanceError(
+                            f"cell {cell} native receipt {index} role does not match its sequence"
+                        )
+                    observed_roles.append(entry_role)
+                if not roles:
+                    roles = observed_roles
             if len(roles) > 1 and not invocation_pins:
                 raise NativeProvenanceError(f"cell {cell} has {len(roles)} invocations but no per-role pins")
-            if invocation_pins and not allow_missing_argv_pins and not (expected_invocation_argv or {}).get(cell):
+            cell_argv_pins = (expected_invocation_argv or {}).get(cell)
+            if is_lightweight and cell_argv_pins:
+                raise NativeProvenanceError(f"v4 lightweight cell {cell} cannot use launch argv pins")
+            if invocation_pins and not allow_missing_argv_pins and not is_lightweight and not cell_argv_pins:
                 raise NativeProvenanceError(f"cell {cell} has per-role pins but no per-role launch argv pins")
             if expected_cell_program_templates is not None and not invocation_pins:
                 pinned = expected_cell_program_templates.get(cell)
@@ -3953,8 +4296,8 @@ def apply_native_gate(
                     raise NativeProvenanceError(f"cell {cell} has no pinned program template")
                 if template != pinned:
                     raise NativeProvenanceError(f"action program template hash does not match the cell pin for {cell}")
-            single_role_argv = (expected_invocation_argv or {}).get(cell)
-            if single_role_argv and not invocation_pins and not allow_missing_argv_pins:
+            single_role_argv = cell_argv_pins
+            if single_role_argv and not invocation_pins and not allow_missing_argv_pins and not is_lightweight:
                 launch = provenance.get("effective_launch") or {}
                 role_pin = single_role_argv.get("execute") or next(iter(single_role_argv.values()))
                 if launch.get("argv_template_sha256") != role_pin:
@@ -3970,22 +4313,40 @@ def apply_native_gate(
             if expected_spec_sha256 is not None and provenance["spec_sha256"] != expected_spec_sha256:
                 raise NativeProvenanceError("launch spec hash does not match the pinned spec")
             if invocation_pins:
-                phases = validate_invocation_receipts(
-                    record.get("native_receipts") or [],
-                    expected_templates=invocation_pins,
-                    expected_binary_sha256=expected_binary_sha256,
-                    expected_recognizer_version=expected_recognizer_version,
-                    expected_argv_sha256=(expected_invocation_argv or {}).get(cell),
-                    require_distinct_identities=True,
-                )
+                if is_lightweight:
+                    phases = validate_invocation_receipts(
+                        record.get("native_receipts") or [],
+                        expected_templates=invocation_pins,
+                        expected_binary_sha256=expected_binary_sha256,
+                        expected_recognizer_version=expected_recognizer_version,
+                        allow_lightweight=True,
+                        expected_surface=expected_surface,
+                    )
+                else:
+                    phases = validate_invocation_receipts(
+                        record.get("native_receipts") or [],
+                        expected_templates=invocation_pins,
+                        expected_binary_sha256=expected_binary_sha256,
+                        expected_recognizer_version=expected_recognizer_version,
+                        expected_argv_sha256=cell_argv_pins,
+                        require_distinct_identities=True,
+                    )
                 record["native_invocation_phases"] = phases
+            if is_lightweight and raw_invocations is not None:
+                last_entry = raw_invocations[-1]
+                if not isinstance(last_entry, dict) or last_entry.get("receipt") != receipt:
+                    raise NativeProvenanceError(f"cell {cell} reported receipt does not match its last invocation")
             spec_file = record.get("native_spec_file")
             if not isinstance(spec_file, dict) or spec_file.get("verified") is not True:
                 raise NativeProvenanceError("native row does not prove the emitted launch spec file")
             if spec_file.get("sha256") != emitted_sha:
                 raise NativeProvenanceError("emitted launch spec file does not match the row spec hash")
             resources = record.get("resources")
-            if isinstance(resources, dict) and resources.get("service_identity_observed") is not True:
+            if (
+                not is_lightweight
+                and isinstance(resources, dict)
+                and resources.get("service_identity_observed") is not True
+            ):
                 raise NativeProvenanceError("native row does not prove the session service identity was sampled")
             binary_hashes.add(provenance["binary_sha256"])
             program_hashes.add(provenance["action_program_sha256"])
@@ -4499,7 +4860,12 @@ def main() -> int:
         parser.error(str(error))
     if getattr(args, "native_pins", None) is not None:
         from .native_pins import cell_templates as pins_cell_templates
-        from .native_pins import load_pins, role_argv_templates
+        from .native_pins import (
+            invocation_program_templates,
+            is_lightweight_pins,
+            load_pins,
+            role_argv_templates,
+        )
 
         loaded = load_pins(args.native_pins)
         supplied_binary = getattr(args, "native_binary_sha256", None)
@@ -4513,23 +4879,15 @@ def main() -> int:
         args._pins_binary_sha256 = loaded["binary_sha256"]
         pins_cells = pins_cell_templates(loaded)
         pins_roles = role_argv_templates(loaded)
+        lightweight_pins = is_lightweight_pins(loaded)
         if cell_templates is None:
-            cell_templates = {
-                cell: digest for cell, digest in pins_cells.items() if len(pins_roles.get(cell, {})) == 1
-            } or None
+            cell_templates = pins_cells or None
         if invocation_templates is None:
-            invocation_templates = {
-                cell: {
-                    role: loaded["programs"][
-                        "auth-login" if role == "login" else "auth-read" if role == "read" else cell.split(":", 1)[1]
-                    ]["template_sha256"]
-                    for role in roles
-                }
-                for cell, roles in pins_roles.items()
-                if len(roles) > 1
-            } or None
+            invocation_templates = invocation_program_templates(loaded) or None
         if invocation_argv is None:
             invocation_argv = pins_roles or None
+    else:
+        lightweight_pins = False
     lane_error = native_lane_argument_error(
         args,
         native_cells,
@@ -4564,7 +4922,7 @@ def main() -> int:
             has_invocation_template = invocation_templates is not None and cell in invocation_templates
             if not (has_cell_template or has_invocation_template):
                 parser.error(f"--native-{surface} requires a cell or per-role template pin for {cell}")
-            if invocation_argv is None or cell not in invocation_argv:
+            if (invocation_argv is None or cell not in invocation_argv) and not lightweight_pins:
                 parser.error(f"--native-{surface} requires per-role argv template pins for {cell}")
         from .adapters.openbrowser import _default_binary
         from .native_preflight import declared_cells, run_preflight
