@@ -385,6 +385,18 @@ pub fn stand_in_agent() -> PathBuf {
         .clone()
 }
 
+/// Puts an agent command into the folder where the broker looks for it, so the agent shows up
+/// in the list of agents. The file is a copy of the stand-in agent and never runs in these tests.
+pub fn install_agent(home: &Path, command: &str) {
+    let bin = home.join(".local").join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::copy(
+        stand_in_agent(),
+        bin.join(format!("{command}{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .unwrap();
+}
+
 pub fn process_running(pid: u32) -> bool {
     if cfg!(windows) {
         let output = Command::new("tasklist")

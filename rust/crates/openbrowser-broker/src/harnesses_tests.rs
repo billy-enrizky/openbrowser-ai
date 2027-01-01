@@ -105,14 +105,7 @@ fn agents_and_models_are_found_without_showing_keys() {
     home.write(".cursor/cli-config.json", r#"{"model": "gpt-5.3-codex"}"#);
     let agents = home.registry().capabilities();
     let ids: Vec<&str> = agents.iter().map(|agent| agent.id.as_str()).collect();
-    let wanted = [
-        "codex",
-        "claude-code",
-        "opencode",
-        "cursor",
-        "openbrowser-code",
-        "local-terminal",
-    ];
+    let wanted = ["codex", "claude-code", "opencode", "cursor"];
     assert_eq!(ids, wanted);
     for (index, wanted) in [
         vec!["gpt-6.1-sol", "gpt-5.6-sol"],
@@ -158,9 +151,10 @@ fn a_choice_that_an_agent_does_not_offer_is_refused() {
             "permission mode",
         ),
         (
-            ["local-terminal", "none", "fixed", "supervised"],
-            "agent runs",
+            ["openbrowser-code", "none", "fixed", "supervised"],
+            "unknown",
         ),
+        (["local-terminal", "none", "fixed", "supervised"], "unknown"),
     ] {
         let [agent, model, effort, permission] = choice;
         let built = registry.build_run_argv_with_profile(

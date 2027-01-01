@@ -417,10 +417,11 @@ async fn a_returning_page_receives_every_event_once_and_in_order() {
 #[tokio::test]
 async fn a_command_from_a_web_page_always_asks() {
     let home = TempDir::new().unwrap();
+    install_agent(home.path(), "codex");
     let broker = start_broker(home.path()).await;
     let mut ws = pair(&broker).await;
     let selection = json!({
-        "harness_id": "local-terminal", "model_id": "none", "effort_id": "fixed", "permission_mode": "full-access",
+        "harness_id": "codex", "permission_mode": "full-access",
     });
     ok(&mut ws, "selection.set", selection).await;
     let mut request = json!({
