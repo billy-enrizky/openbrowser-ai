@@ -124,6 +124,25 @@ async fn start_run_with(ws: &mut Ws, harness_id: &str) -> Value {
     ok(ws, "run.start", request).await["run_id"].clone()
 }
 
+/// Starts a run and returns the reply as it is, ok or error.
+async fn start_run_reply(ws: &mut Ws, harness_id: &str) -> Value {
+    let thread = ok(ws, "thread.create", json!({"title": "tools"})).await["thread_id"].clone();
+    let caps = ok(ws, "capabilities.get", json!({})).await;
+    let agent = caps["harnesses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == harness_id)
+        .unwrap()
+        .clone();
+    let model = &agent["models"][0];
+    let request = json!({
+        "thread_id": thread, "prompt": "list my tabs", "harness_id": harness_id, "model_id": model["id"],
+        "effort_id": model["efforts"][0]["id"], "permission_mode": "supervised",
+    });
+    rpc(ws, "run.start", request).await
+}
+
 async fn run_ends(ws: &mut Ws, run_id: &Value) {
     wait_until(30, "the run ends", async || {
         let run = ok(ws, "run.get", json!({"run_id": run_id})).await["run"].clone();
@@ -257,10 +276,12 @@ async fn claude_code_gets_the_tab_tools_in_its_options_and_the_token_in_its_envi
         .position(|item| item == "--allowedTools")
         .expect("no --allowedTools");
     assert_eq!(arguments[allowed + 1], "mcp__openbrowser_workspace");
-    assert!(
-        at + 1 < arguments.iter().position(|item| item == "--").unwrap(),
-        "the prompt must stay after the options"
-    );
+    // On Windows the prompt goes through standard input, so no "--" is left in the arguments.
+    if let Some(separator) = arguments.iter().position(|item| item == "--") {
+        assert!(at + 1 < separator, "the prompt must stay after the options");
+    } else {
+        assert!(cfg!(windows), "no -- in the arguments: {arguments:?}");
+    }
     let token = token_of(&home);
     assert!(token.len() >= 32, "token: {token:?}");
     assert!(
@@ -275,6 +296,20 @@ async fn opencode_gets_the_tab_tools_in_its_config_text_and_the_token_in_its_env
     let home = Home::for_agent("opencode");
     let broker = start_broker(home.path()).await;
     let mut page = pair(&broker).await;
+    if cfg!(windows) {
+        // OpenCode installs as a .cmd file on Windows, and OpenBrowser refuses to start that one
+        // (deliver_prompt). The config text is built only where a run can start.
+        let reply = start_run_reply(&mut page, "opencode").await;
+        assert_eq!(reply["type"], "run.start.error", "{reply}");
+        assert!(
+            reply["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Install its Windows version"),
+            "{reply}"
+        );
+        return;
+    }
     start_run_with(&mut page, "opencode").await;
     home.until_file("started").await;
 
