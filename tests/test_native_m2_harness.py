@@ -111,6 +111,81 @@ def test_pins_round_trip_and_tamper_detection(tmp_path: Path) -> None:
         native_pins.load_pins(path)
 
 
+def test_lightweight_pins_v3_round_trip_role_sequences_and_catalog(tmp_path: Path) -> None:
+    pins = native_pins.build_pins(
+        schema=native_pins.SCHEMA_V3,
+        engine=native_pins.ENGINE_LIGHTWEIGHT,
+        catalog_hash="9" * 64,
+        recognizer_version="native-program-v2",
+        binary_sha256="a" * 64,
+        spec_sha256="b" * 64,
+        goldens_digest="c" * 64,
+        program_templates={
+            "wizard": {"a": "d" * 64},
+            "auth-login": {"a": "e" * 64},
+            "auth-read": {"a": "f" * 64},
+        },
+        role_sequences={
+            "openbrowser-fast:wizard": ["execute"],
+            "openbrowser-fast:auth": ["login", "read"],
+        },
+        role_argv_templates={},
+    )
+    path = native_pins.write_pins(tmp_path / "native-pins-v3.json", pins)
+    loaded = native_pins.load_pins(path)
+
+    assert native_pins.is_lightweight_pins(loaded) is True
+    assert loaded["receipt_schema"] == "openbrowser-native-runtime-receipt-v4"
+    assert native_pins.role_sequences(loaded) == {
+        "openbrowser-fast:wizard": ["execute"],
+        "openbrowser-fast:auth": ["login", "read"],
+    }
+    assert native_pins.role_argv_templates(loaded) == {}
+    assert native_pins.cell_templates(loaded) == {"openbrowser-fast:wizard": "d" * 64}
+    assert native_pins.invocation_program_templates(loaded) == {
+        "openbrowser-fast:auth": {"login": "e" * 64, "read": "f" * 64}
+    }
+    native_pins.require_complete(
+        loaded,
+        programs=["wizard", "auth-login", "auth-read"],
+        cells=["openbrowser-fast:wizard", "openbrowser-fast:auth"],
+    )
+
+    body = json.loads(path.read_text())
+    body["roles"]["openbrowser-fast:auth"] = ["login"]
+    path.write_text(json.dumps(body))
+    with pytest.raises(NativeProvenanceError, match="self-hash"):
+        native_pins.load_pins(path)
+
+
+def test_lightweight_pins_v3_reject_argv_templates_and_missing_catalog() -> None:
+    with pytest.raises(NativeProvenanceError, match="must not carry launch argv"):
+        native_pins.build_pins(
+            schema=native_pins.SCHEMA_V3,
+            engine=native_pins.ENGINE_LIGHTWEIGHT,
+            catalog_hash="9" * 64,
+            recognizer_version="native-program-v2",
+            binary_sha256="a" * 64,
+            spec_sha256="b" * 64,
+            goldens_digest="c" * 64,
+            program_templates={"wizard": {"a": "d" * 64}},
+            role_sequences={"openbrowser-fast:wizard": ["execute"]},
+            role_argv_templates={"openbrowser-fast:wizard": {"execute": "e" * 64}},
+        )
+    with pytest.raises(NativeProvenanceError, match="catalog hash"):
+        native_pins.build_pins(
+            schema=native_pins.SCHEMA_V3,
+            engine=native_pins.ENGINE_LIGHTWEIGHT,
+            catalog_hash=None,
+            recognizer_version="native-program-v2",
+            binary_sha256="a" * 64,
+            spec_sha256="b" * 64,
+            goldens_digest="c" * 64,
+            program_templates={"wizard": {"a": "d" * 64}},
+            role_sequences={"openbrowser-fast:wizard": ["execute"]},
+        )
+
+
 def test_pins_reject_variant_disagreement() -> None:
     with pytest.raises(NativeProvenanceError):
         native_pins.build_pins(

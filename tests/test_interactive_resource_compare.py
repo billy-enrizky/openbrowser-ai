@@ -9,6 +9,7 @@ import math
 import os
 import shutil
 import tempfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -957,7 +958,7 @@ def test_source_manifest_separates_harness_and_application_content(monkeypatch, 
     assert first["harness_digest"] == second["harness_digest"]
     assert first["expected_app_digest"] != second["expected_app_digest"]
     assert first["source_digest"] != second["source_digest"]
-    assert first["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 22
+    assert first["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 23
     assert first["configuration_digest"] == second["configuration_digest"]
     assert any("effective UID" in item and "Known ancestry" in item for item in first["limitations"])
 
@@ -2892,7 +2893,7 @@ def test_sampler_skips_cmdline_for_non_browser_processes():
     result = sampler.result()
     assert calls == []
     assert result["fatal_read_errors"] == 0
-    assert result["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 22
+    assert result["sampler_method_version"] == module.SAMPLER_METHOD_VERSION == 23
 
 
 def test_sampler_skips_cmdline_for_helper_and_crashpad():
@@ -3609,7 +3610,7 @@ def test_lane_writes_strict_terminal_metadata(monkeypatch, tmp_path):
     raw = [json.loads(line) for line in output.read_text().splitlines()]
 
     assert raw[0]["expected_observations"] == 4
-    assert raw[-1]["sampler_method_version"] == 22
+    assert raw[-1]["sampler_method_version"] == 23
     assert raw[-1]["expected_observations"] == 4
     assert raw[-1]["observations"] == 4
     assert raw[-1]["valid"] is True
@@ -3673,6 +3674,16 @@ def test_observation_ok_rejects_fatal_read_even_with_verified_cleanup():
 
     assert module.observation_ok(resources, {"verified": True}) is False
     assert module.observation_ok({**resources, "fatal_read_errors": 0}, {"verified": True}) is True
+
+
+def test_observation_ok_requires_browser_by_default_and_accepts_zero_only_when_exempt():
+    module = resource_module()
+    no_browser = valid_resource_observation(module, observed_browser_during_native_run=0)
+    with_browser = valid_resource_observation(module, observed_browser_during_native_run=1)
+
+    assert module.observation_ok(no_browser, {"verified": True}) is False
+    assert module.observation_ok(no_browser, {"verified": True}, require_browser=False) is True
+    assert module.observation_ok(with_browser, {"verified": True}, require_browser=False) is False
 
 
 def test_observation_ok_rejects_unreconciled_children_exit_with_verified_cleanup():
@@ -4259,8 +4270,8 @@ def test_sampler7_end_gone_records_effective_disposition(monkeypatch):
     sampler.record_discovery_end_fences()
 
     result = sampler.result()
-    assert module.SAMPLER_METHOD_VERSION == 22
-    assert result["sampler_method_version"] == 22
+    assert module.SAMPLER_METHOD_VERSION == 23
+    assert result["sampler_method_version"] == 23
     assert result["raw_fatal_read_errors"] == 1
     assert result["fatal_read_errors"] == 0
     assert result["fatal_read_identities"] == []
@@ -9838,3 +9849,158 @@ def test_main_exit_code_ignores_task_failures_but_not_observation_failures(monke
             ],
         )
         assert module.main() == expected
+
+
+# ---------------------------------------------------------------------------
+# Direct-child watcher for short-lived engine CLIs
+# ---------------------------------------------------------------------------
+
+
+def test_direct_child_pids_parses_linux_children_listing(tmp_path):
+    module = resource_module()
+    task_dir = tmp_path / "123" / "task" / "123"
+    task_dir.mkdir(parents=True)
+    (task_dir / "children").write_text("456 789\n", encoding="ascii")
+
+    assert module._direct_child_pids(123, procfs_path=str(tmp_path)) == [456, 789]
+
+    (task_dir / "children").unlink()
+    assert module._direct_child_pids(123, procfs_path=str(tmp_path)) is None
+    assert module._direct_child_pids(999, procfs_path=str(tmp_path)) == []
+
+
+def test_direct_child_watcher_reads_child_with_sampler_classification():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0, rss=900, cpu=0.25)
+    child._ppid = 10
+    child.name_value = "Google Chrome"
+    child.executable = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    processes = {10: root, 20: child}
+    watcher = module.DirectChildWatcher(
+        10,
+        process_factory=lambda pid: processes[pid],
+        footprint_reader=lambda pid: 400,
+        child_pids=lambda pid: [20],
+    )
+
+    readings = watcher.poll_once()
+
+    assert len(readings) == 1
+    reading = readings[0]
+    assert reading.identity == (20, 2.0)
+    assert reading.rss_bytes == 900
+    assert reading.cpu_seconds == pytest.approx(0.25)
+    assert reading.footprint_bytes == 400
+    assert reading.name == "Google Chrome"
+    assert reading.browser_main is True
+
+    child.name_value = "Google Chrome Helper"
+    assert watcher.poll_once()[0].browser_main is False
+
+
+def test_direct_child_watcher_rejects_non_child_zombie_and_changed_identity():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0)
+    processes = {10: root, 20: child}
+
+    def lookup(pid):
+        if pid not in processes:
+            raise module.psutil.NoSuchProcess(pid)
+        return processes[pid]
+
+    watcher = module.DirectChildWatcher(
+        10,
+        process_factory=lookup,
+        footprint_reader=lambda pid: None,
+        child_pids=lambda pid: [20],
+    )
+
+    child._ppid = 999
+    assert watcher.poll_once() == []
+    child._ppid = 10
+    child.state = module.psutil.STATUS_ZOMBIE
+    assert watcher.poll_once() == []
+    child.state = "running"
+
+    original_create_time = child.create_time
+    calls = {"count": 0}
+
+    def changing_create_time():
+        calls["count"] += 1
+        return 2.0 if calls["count"] == 1 else 3.0
+
+    child.create_time = changing_create_time
+    assert watcher.poll_once() == []
+    child.create_time = original_create_time
+
+    del processes[20]
+    assert watcher.poll_once() == []
+
+
+def test_sampler_observe_direct_children_turns_an_unobserved_lightweight_row_into_a_valid_observation():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    sampler = fake_sampler(module, {10: root})
+    sampler.sample()
+
+    before = sampler.result()
+    assert before["observed_child_processes"] == 0
+    assert module.observation_ok(before, {"verified": True}, require_browser=False) is False
+
+    accepted = sampler.observe_direct_children(
+        [
+            module.ProcessReading(20, 2.0, 5_000_000, 0.2, None, "openbrowser-ai", False),
+            module.ProcessReading(10, 1.0, 9_999, 0.0, None, "python", False),
+            module.ProcessReading(21, 3.0, 1_000, 0.1, None, "openbrowser-ai", False),
+        ]
+    )
+
+    after = sampler.result()
+    assert accepted == 2
+    assert after["observed_child_processes"] == 2
+    assert after["observed_browser_during_native_run"] == 0
+    assert after["peak_child_tree_rss_bytes"] == 5_001_000
+    assert module.observation_ok(after, {"verified": True}, require_browser=False) is True
+    assert module.observation_ok(after, {"verified": True}) is False
+
+
+def test_sampler_observe_direct_children_skips_unverified_identities():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    sampler = fake_sampler(module, {10: root})
+    sampler._unverified.add((20, 2.0))
+
+    accepted = sampler.observe_direct_children(
+        [module.ProcessReading(20, 2.0, 5_000_000, 0.2, None, "openbrowser-ai", False)]
+    )
+
+    assert accepted == 0
+    assert sampler.result()["observed_child_processes"] == 0
+
+
+def test_direct_child_watcher_thread_buffers_and_drains_readings():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    child = FakeProcess(20, 2.0, rss=1234)
+    child._ppid = 10
+    processes = {10: root, 20: child}
+    watcher = module.DirectChildWatcher(
+        10,
+        process_factory=lambda pid: processes[pid],
+        footprint_reader=lambda pid: None,
+        child_pids=lambda pid: [20],
+        interval=0.001,
+    )
+    watcher.start()
+    readings = []
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline and not readings:
+        time.sleep(0.005)
+        readings = watcher.drain()
+    watcher.stop()
+
+    assert readings
+    assert readings[0].identity == (20, 2.0)
+    assert watcher.drain() == []
