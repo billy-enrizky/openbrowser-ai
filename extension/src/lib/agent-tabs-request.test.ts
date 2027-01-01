@@ -94,4 +94,29 @@ describe("handleAgentTabsRequest", () => {
     await expect(handleAgentTabsRequest(env, { tool: 5 } as never)).rejects.toThrow("The tab tool call was not understood.");
     await expect(handleAgentTabsRequest(env, undefined as never)).rejects.toThrow("The tab tool call was not understood.");
   });
+
+  it("gives the drawing guide even when the person switched tab use off, and touches no tab", async () => {
+    const { env, actions, port } = setup({ agent_browser_access: false });
+    const list = vi.spyOn(port, "list");
+    const result = await handleAgentTabsRequest(env, { tool: "ui_guide", input: {}, run_id: "r1", harness_id: "codex" });
+    expect(result.guide).toContain("```mermaid");
+    expect(result.guide).toContain("ui_check");
+    expect(list).not.toHaveBeenCalled();
+    expect(actions).toEqual([]);
+  });
+
+  it("checks a block for an agent and answers what is wrong with the line of a diagram", async () => {
+    const { env } = setup({ agent_browser_access: false });
+    const good = await handleAgentTabsRequest(env, { tool: "ui_check", input: { kind: "chart", source: '{"type":"bar","labels":["A"],"series":[{"name":"x","values":[1]}]}' }, run_id: "r1", harness_id: "codex" });
+    expect(good).toEqual({ ok: true, summary: "bar chart, 1 label, 1 series" });
+    const bad = await handleAgentTabsRequest(env, { tool: "ui_check", input: { kind: "chart", source: '{"type":"pie"}' }, run_id: "r1", harness_id: "codex" });
+    expect(bad.ok).toBe(false);
+    expect(bad.error).toContain('"pie"');
+  });
+
+  it("refuses a check that names no kind or sends no source", async () => {
+    const { env } = setup();
+    await expect(handleAgentTabsRequest(env, { tool: "ui_check", input: { source: "x" }, run_id: "r1", harness_id: "codex" })).rejects.toThrow(/kind/);
+    await expect(handleAgentTabsRequest(env, { tool: "ui_check", input: { kind: "chart" }, run_id: "r1", harness_id: "codex" })).rejects.toThrow(/source/);
+  });
 });

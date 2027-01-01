@@ -1,5 +1,7 @@
 import { AgentToolError, runAgentTool, type AgentTabsPolicy, type AgentTabsPort, type ClosedTab } from "./agent-tabs";
 import { savedBlockedSites } from "./blocked-sites";
+import { checkBlock } from "./ui-check";
+import { uiGuideText } from "./ui-guide";
 
 const AGENT_NAMES: Record<string, string> = {
   codex: "Codex",
@@ -51,9 +53,20 @@ function validCall(call: unknown): call is AgentTabsCall {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Result = Record<string, any>;
 
+/** The two drawing tools touch no tab, so the switch, the blocked list and the log of tab actions do not apply. */
+async function drawingTool(tool: string, input: Record<string, unknown>): Promise<Result | null> {
+  if (tool === "ui_guide") return { guide: uiGuideText() };
+  if (tool !== "ui_check") return null;
+  if (typeof input.kind !== "string") throw new AgentToolError("Give the kind of the block: mermaid, drawio, excalidraw, chart or ui.");
+  if (typeof input.source !== "string") throw new AgentToolError("Give the source of the block as text.");
+  return { ...(await checkBlock(input.kind, input.source)) };
+}
+
 /** Runs one tab tool for an agent run, under the person's switch and blocked list, and writes the log row. */
 export async function handleAgentTabsRequest(env: AgentRequestEnv, call: AgentTabsCall): Promise<Result> {
   if (!validCall(call)) throw new AgentToolError("The tab tool call was not understood.");
+  const drawn = await drawingTool(call.tool, call.input ?? {});
+  if (drawn) return drawn;
   const prefs = env.preferences();
   const by = agentLabel(call.harness_id);
   const input = call.input ?? {};

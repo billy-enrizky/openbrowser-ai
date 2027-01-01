@@ -114,6 +114,16 @@ pub const TOOLS: &[ToolSpec] = &[
         description: "Close up to 20 tabs. The person sees what was closed and can undo it. The OpenBrowser tab and tabs on blocked sites stay open.",
         schema: || json!({"type": "object", "properties": {"tab_ids": tab_ids()}, "required": ["tab_ids"]}),
     },
+    ToolSpec {
+        name: "ui_guide",
+        description: "Read this before you draw. It lists what OpenBrowser draws in an answer: mermaid diagrams, draw.io and Excalidraw files, charts, and small interfaces (cards, checklist, counter, slider, tabs), each with an example. Use them when a picture or a chart explains better than text.",
+        schema: || json!({"type": "object", "properties": {}}),
+    },
+    ToolSpec {
+        name: "ui_check",
+        description: "Check one block before you send it. Give its kind and its source. The answer says what OpenBrowser would draw, or what is wrong, with the line for a diagram. Fix the block and check again.",
+        schema: || json!({"type": "object", "properties": {"kind": {"type": "string", "enum": ["mermaid", "drawio", "excalidraw", "chart", "ui"]}, "source": {"type": "string", "description": "The text inside the fenced code block."}}, "required": ["kind", "source"]}),
+    },
 ];
 
 pub fn is_tool(name: &str) -> bool {
@@ -410,7 +420,7 @@ mod tests {
     }
 
     #[test]
-    fn eight_tools_each_with_a_description_and_an_object_schema() {
+    fn ten_tools_each_with_a_description_and_an_object_schema() {
         let names: Vec<&str> = TOOLS.iter().map(|tool| tool.name).collect();
         assert_eq!(
             names,
@@ -422,7 +432,9 @@ mod tests {
                 "tabs_change",
                 "tabs_rename",
                 "tabs_group",
-                "tabs_close"
+                "tabs_close",
+                "ui_guide",
+                "ui_check"
             ]
         );
         for tool in TOOLS {
@@ -448,6 +460,21 @@ mod tests {
             !option[1].contains(&format!("{TOKEN_ENV}=")),
             "a token value is in the option"
         );
+    }
+
+    #[test]
+    fn the_two_drawing_tools_say_what_they_are_for_and_what_ui_check_needs() {
+        let guide = TOOLS.iter().find(|tool| tool.name == "ui_guide").unwrap();
+        assert!(guide.description.contains("chart"), "{}", guide.description);
+        assert!(guide.description.contains("mermaid"), "{}", guide.description);
+        let check = TOOLS.iter().find(|tool| tool.name == "ui_check").unwrap();
+        let schema = (check.schema)();
+        assert_eq!(schema["required"], json!(["kind", "source"]));
+        assert_eq!(
+            schema["properties"]["kind"]["enum"],
+            json!(["mermaid", "drawio", "excalidraw", "chart", "ui"])
+        );
+        assert!(check.description.contains("line"), "{}", check.description);
     }
 
     #[test]
@@ -519,7 +546,7 @@ mod tests {
         let list = answer_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
             .unwrap()
             .unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 8);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 10);
         let ping = answer_line(r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#)
             .unwrap()
             .unwrap();
