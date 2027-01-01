@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Pause, Play } from "lucide-react";
-import lightVideo from "./media/openbrowser-agents-light.webm";
-import lightPoster from "./media/openbrowser-agents-light-poster.webp";
-import darkVideo from "./media/openbrowser-agents-dark.webm";
-import darkPoster from "./media/openbrowser-agents-dark-poster.webp";
+import lightVideo from "./media/openbrowser-install-light.webm";
+import lightPoster from "./media/openbrowser-install-light-poster.webp";
+import darkVideo from "./media/openbrowser-install-dark.webm";
+import darkPoster from "./media/openbrowser-install-dark-poster.webp";
 
 /** The pictures are part of the package. Nothing is loaded from the internet. */
 const VIDEO = {
@@ -24,10 +24,10 @@ function prefersReducedMotion(): boolean {
 }
 
 /**
- * A short looping example of three agents at work in one window. It is an example, and the label says so.
- * The video is decoration for the sighted: the words next to it say the same thing.
+ * A short looping video of the install: open Terminal, paste the line, wait. The words next to it say the same
+ * thing, so the video is help for people who like to see it first, and the still picture describes it.
  */
-export function ExampleVideo() {
+export function InstallVideo() {
   const [theme, setTheme] = useState(currentTheme);
   const [playing, setPlaying] = useState(() => !prefersReducedMotion());
   const [failed, setFailed] = useState(false);
@@ -62,9 +62,9 @@ export function ExampleVideo() {
 
   const source = VIDEO[theme];
   return (
-    <aside className="setup-stage" data-testid="setup-video-panel" aria-label="Example of agents at work">
+    <aside className="setup-stage" data-testid="setup-video-panel" aria-label="How to install OpenBrowser">
       {failed ? (
-        <img className="setup-stage-media" src={source.poster} alt="Three agents working in one OpenBrowser window" />
+        <img className="setup-stage-media" src={source.poster} alt="Open Terminal, paste the install line, and wait. OpenBrowser continues by itself." />
       ) : (
         <video
           key={theme}
@@ -84,14 +84,14 @@ export function ExampleVideo() {
           onError={() => setFailed(true)}
         />
       )}
-      {loading && !failed ? <span className="setup-stage-loading spinner" role="status" aria-label="Loading the example" /> : null}
-      <span className="setup-stage-label">Example</span>
+      {loading && !failed ? <span className="setup-stage-loading spinner" role="status" aria-label="Loading the video" /> : null}
+      <span className="setup-stage-label">How to install</span>
       {failed ? null : (
         <button
           type="button"
           className="setup-stage-pause"
           data-testid="setup-video-toggle"
-          aria-label={playing ? "Pause the example" : "Play the example"}
+          aria-label={playing ? "Pause the video" : "Play the video"}
           onClick={toggle}
         >
           {playing ? <Pause size={18} strokeWidth={2} aria-hidden="true" /> : <Play size={18} strokeWidth={2} aria-hidden="true" />}

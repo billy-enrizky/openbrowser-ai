@@ -1,6 +1,6 @@
 import { Activity } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { ExampleVideo } from "./ExampleVideo";
+import { InstallVideo } from "./InstallVideo";
 import { detectPlatform, type SetupPlatform } from "./platform";
 import type { SetupStep } from "./steps";
 import { AgentsStep } from "./steps/Agents";
@@ -145,7 +145,7 @@ export function SetupPage({ setup, onStartChat, platform }: SetupPageProps) {
           </div>
         </div>
       </main>
-      <ExampleVideo />
+      <InstallVideo />
     </div>
   );
 }

@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ExampleVideo } from "./ExampleVideo";
+import { InstallVideo } from "./InstallVideo";
 import { SetupPage } from "./SetupPage";
 import { makeSetup } from "./test-support";
 
@@ -55,10 +55,10 @@ afterEach(async () => {
   delete document.documentElement.dataset.theme;
 });
 
-describe("ExampleVideo", () => {
-  it("shows a muted looping video that plays by itself, and says it is an example", async () => {
+describe("InstallVideo", () => {
+  it("shows a muted looping video that plays by itself, and says what it shows", async () => {
     await act(async () => {
-      root.render(<ExampleVideo />);
+      root.render(<InstallVideo />);
     });
     const element = video()!;
     expect(element).not.toBeNull();
@@ -66,13 +66,13 @@ describe("ExampleVideo", () => {
     expect(element.loop).toBe(true);
     expect(element.autoplay).toBe(true);
     expect(element.getAttribute("playsinline")).not.toBeNull();
-    expect(container.textContent).toContain("Example");
-    expect(container.querySelector("[data-testid=setup-video-panel]")?.getAttribute("aria-label")).toBe("Example of agents at work");
+    expect(container.textContent).toContain("How to install");
+    expect(container.querySelector("[data-testid=setup-video-panel]")?.getAttribute("aria-label")).toBe("How to install OpenBrowser");
   });
 
   it("uses a file from the package and never an address on the internet", async () => {
     await act(async () => {
-      root.render(<ExampleVideo />);
+      root.render(<InstallVideo />);
     });
     const source = video()!.getAttribute("src") ?? "";
     const poster = video()!.getAttribute("poster") ?? "";
@@ -80,13 +80,13 @@ describe("ExampleVideo", () => {
       expect(address).not.toMatch(/^https?:/);
       expect(address).not.toMatch(/^\/\//);
     }
-    expect(source).toMatch(/openbrowser-agents-light.*\.webm$/);
-    expect(poster).toMatch(/openbrowser-agents-light-poster.*\.webp$/);
+    expect(source).toMatch(/openbrowser-install-light.*\.webm$/);
+    expect(poster).toMatch(/openbrowser-install-light-poster.*\.webp$/);
   });
 
   it("shows the spinner while the video loads and takes it away when it can play", async () => {
     await act(async () => {
-      root.render(<ExampleVideo />);
+      root.render(<InstallVideo />);
     });
     expect(container.querySelector(".setup-stage-loading")).not.toBeNull();
     await act(async () => {
@@ -97,64 +97,64 @@ describe("ExampleVideo", () => {
 
   it("pauses and plays from the button, and the button names what it will do", async () => {
     await act(async () => {
-      root.render(<ExampleVideo />);
+      root.render(<InstallVideo />);
     });
     const element = video()!;
     Object.defineProperty(element, "paused", { configurable: true, writable: true, value: false });
-    expect(toggle().getAttribute("aria-label")).toBe("Pause the example");
+    expect(toggle().getAttribute("aria-label")).toBe("Pause the video");
     await act(async () => {
       toggle().click();
     });
     expect(pause).toHaveBeenCalledTimes(1);
-    expect(toggle().getAttribute("aria-label")).toBe("Play the example");
+    expect(toggle().getAttribute("aria-label")).toBe("Play the video");
     expect(toggle().hasAttribute("aria-pressed")).toBe(false);
     Object.defineProperty(element, "paused", { configurable: true, writable: true, value: true });
     await act(async () => {
       toggle().click();
     });
     expect(play).toHaveBeenCalledTimes(1);
-    expect(toggle().getAttribute("aria-label")).toBe("Pause the example");
+    expect(toggle().getAttribute("aria-label")).toBe("Pause the video");
   });
 
   it("starts paused for a person who asked their computer for less movement", async () => {
     mockMotion(true);
     await act(async () => {
-      root.render(<ExampleVideo />);
+      root.render(<InstallVideo />);
     });
     expect(video()!.autoplay).toBe(false);
-    expect(toggle().getAttribute("aria-label")).toBe("Play the example");
+    expect(toggle().getAttribute("aria-label")).toBe("Play the video");
   });
 
   it("shows the still picture with a description when the video cannot load, and drops the pause button", async () => {
     await act(async () => {
-      root.render(<ExampleVideo />);
+      root.render(<InstallVideo />);
     });
     await act(async () => {
       video()!.dispatchEvent(new Event("error"));
     });
     expect(video()).toBeNull();
     const picture = container.querySelector("img.setup-stage-media") as HTMLImageElement;
-    expect(picture.alt).toBe("Three agents working in one OpenBrowser window");
+    expect(picture.alt).toBe("Open Terminal, paste the install line, and wait. OpenBrowser continues by itself.");
     expect(container.querySelector("[data-testid=setup-video-toggle]")).toBeNull();
     expect(container.querySelector(".setup-stage-loading")).toBeNull();
   });
 
   it("switches to the dark video when the theme changes", async () => {
     await act(async () => {
-      root.render(<ExampleVideo />);
+      root.render(<InstallVideo />);
     });
-    expect(video()!.getAttribute("src")).toMatch(/agents-light/);
+    expect(video()!.getAttribute("src")).toMatch(/install-light/);
     await act(async () => {
       document.documentElement.dataset.theme = "dark";
       await Promise.resolve();
     });
-    expect(video()!.getAttribute("src")).toMatch(/agents-dark/);
-    expect(video()!.getAttribute("poster")).toMatch(/agents-dark-poster/);
+    expect(video()!.getAttribute("src")).toMatch(/install-dark/);
+    expect(video()!.getAttribute("poster")).toMatch(/install-dark-poster/);
   });
 
   it("shows the spinner again while the file for the new theme loads", async () => {
     await act(async () => {
-      root.render(<ExampleVideo />);
+      root.render(<InstallVideo />);
     });
     await act(async () => {
       video()!.dispatchEvent(new Event("canplay"));
