@@ -17,7 +17,7 @@ export const CHOICE_LABEL = {
 
 export const CHOICE_HELP = {
   agent: "Which coding agent answers in this thread.",
-  profile: "Which saved account and settings the agent uses.",
+  profile: "Which saved sign-in or key the agent uses.",
   model: "Which AI model the agent thinks with.",
   effort: "How much the agent thinks before it answers. More effort is slower.",
   permission: "What the agent may do on your computer without asking.",
@@ -56,7 +56,7 @@ const PERMISSION_HINTS: Record<string, Record<string, string>> = {
   codex: {
     supervised: "Reads your files and answers. Changes nothing.",
     "auto-accept-edits": "Edits files in the project folder.",
-    auto: "Edits files in the project folder. Requests to go further are reviewed automatically.",
+    auto: "Edits files in the project folder. An automatic check approves bigger steps.",
   },
   "claude-code": {
     supervised: "Reads your files. Anything that needs your approval is refused.",
@@ -65,15 +65,41 @@ const PERMISSION_HINTS: Record<string, Record<string, string>> = {
   },
   cursor: {
     supervised: "Runs commands inside a sandbox.",
-    auto: "Runs safe steps by itself and asks about the rest.",
+    auto: "Runs safe steps by itself.",
   },
 };
 
 const DEFAULT_PERMISSION_HINTS: Record<string, string> = {
-  supervised: "Follows the agent's own rules for what it may do.",
+  supervised: "Follows the rules the agent already has.",
 };
 
 export function permissionHint(harnessId: string, modeId: string): string | undefined {
   if (modeId === "full-access") return FULL_ACCESS_HINT;
   return PERMISSION_HINTS[harnessId]?.[modeId] ?? DEFAULT_PERMISSION_HINTS[modeId];
+}
+
+/*
+ * The broker names some access levels with words a newcomer does not know ("CLI policy",
+ * "Workspace write", "Auto review"). These labels replace them on screen. An unknown level
+ * keeps the name the broker sent.
+ */
+const PERMISSION_LABELS: Record<string, Record<string, string>> = {
+  codex: { supervised: "Read only", "auto-accept-edits": "Edit files", auto: "Auto review" },
+  "claude-code": { supervised: "Read only", "auto-accept-edits": "Edit files", auto: "Auto" },
+  cursor: { supervised: "Sandboxed", auto: "Auto review" },
+};
+
+const DEFAULT_PERMISSION_LABELS: Record<string, string> = {
+  supervised: "Agent default",
+};
+
+export function permissionLabel(harnessId: string, modeId: string, brokerName: string): string {
+  if (modeId === "full-access") return "Full access";
+  return PERMISSION_LABELS[harnessId]?.[modeId] ?? DEFAULT_PERMISSION_LABELS[modeId] ?? brokerName;
+}
+
+/** What a profile hint says about the key a profile relies on. */
+export function profileKeyHint(envKey: string | null | undefined, detected: boolean | undefined): string | undefined {
+  if (!envKey) return undefined;
+  return detected ? "Its key is set on this computer" : "Its key is not set on this computer. Add it in Settings, Agents.";
 }
