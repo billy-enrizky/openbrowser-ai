@@ -178,6 +178,7 @@ pub fn with_results(automation: &Value, runs: &BTreeMap<String, Value>) -> Value
         .map(|entry| {
             let run = entry["run_id"].as_str().and_then(|id| runs.get(id));
             let result = match run {
+                None if entry["start_failed"] == true => "failed",
                 None if entry["run_id"].is_null() => "waiting for approval",
                 None => "gone",
                 Some(run) if run_record_active(run) => "working",
@@ -337,6 +338,7 @@ async fn remember(
     automation_id: &str,
     thread_id: &str,
     run_id: Option<&str>,
+    start_failed: bool,
 ) {
     let mut s = state.lock().await;
     let Some(automation) = s.domain.automations.get_mut(automation_id) else {
@@ -348,7 +350,12 @@ async fn remember(
         .unwrap_or_default();
     history.insert(
         0,
-        json!({"thread_id": thread_id, "run_id": run_id, "at_ms": now_ms()}),
+        json!({
+            "thread_id": thread_id,
+            "run_id": run_id,
+            "at_ms": now_ms(),
+            "start_failed": start_failed,
+        }),
     );
     history.truncate(HISTORY_LIMIT);
     automation["history"] = json!(history);
@@ -412,7 +419,7 @@ async fn start_agent(
     match started {
         Ok(run) => {
             let run_id = run["run_id"].as_str().map(str::to_string);
-            remember(state, automation_id, &thread_id, run_id.as_deref()).await;
+            remember(state, automation_id, &thread_id, run_id.as_deref(), false).await;
             let fired = json!({
                 "automation_id": automation_id,
                 "thread_id": thread_id,
@@ -425,7 +432,7 @@ async fn start_agent(
         }
         Err((_, message)) => {
             // The thread stays, and it says why nothing ran.
-            remember(state, automation_id, &thread_id, None).await;
+            remember(state, automation_id, &thread_id, None, true).await;
             let mut s = state.lock().await;
             let redactor = s.redactor.clone();
             let note = format!("This automation could not start. {message}");
@@ -496,7 +503,7 @@ async fn ask_for_command(
         COMMAND_TIMEOUT_SECONDS,
         Some(thread_id.clone()),
     )?;
-    remember(state, automation_id, &thread_id, None).await;
+    remember(state, automation_id, &thread_id, None, false).await;
     let mut s = state.lock().await;
     s.emit_event("approval.requested", json!(request))?;
     let fired = json!({

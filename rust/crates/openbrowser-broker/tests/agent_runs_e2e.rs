@@ -1764,6 +1764,7 @@ async fn an_automation_with_an_agent_that_is_not_installed_fails_in_plain_words(
             .contains("no-such-agent"),
         "{item}"
     );
+    assert_eq!(item["last_result"], "failed", "{item}");
     let thread = &item["recent"][0]["thread_id"];
     let detail = ok(&mut ws, "thread.get", json!({"thread_id": thread})).await;
     let note = detail["messages"][0]["content"].as_str().unwrap();
