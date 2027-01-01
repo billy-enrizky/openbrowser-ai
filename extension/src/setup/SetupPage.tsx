@@ -1,4 +1,6 @@
+import { Activity } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { ExampleVideo } from "./ExampleVideo";
 import { detectPlatform, type SetupPlatform } from "./platform";
 import type { SetupStep } from "./steps";
 import { AgentsStep } from "./steps/Agents";
@@ -102,40 +104,48 @@ export function SetupPage({ setup, onStartChat, platform }: SetupPageProps) {
     <div className="setup-frame" data-testid="setup-page" data-step={shown}>
       <main className="setup">
         <div className="setup-top">
-          <span className="setup-brand">OpenBrowser</span>
-          <div className="setup-dots" role="img" aria-label={`Step ${stepNumber} of 5`}>
-            {[1, 2, 3, 4, 5].map((index) => (
-              <i key={index} className={index <= stepNumber ? "on" : ""} />
-            ))}
-          </div>
+          <span className="setup-brand">
+            <span className="setup-logo" aria-hidden="true">
+              <Activity size={16} strokeWidth={1.75} />
+            </span>
+            OpenBrowser
+          </span>
         </div>
         <section className="setup-step" key={shown} data-testid={`setup-step-${shown}`}>
           {content}
         </section>
         <div className="setup-foot">
-          {back ? (
-            <button type="button" className="setup-link" data-testid="setup-back" onClick={() => setOverride(back)}>
-              Back
-            </button>
-          ) : null}
-          {FINISH_LATER.has(shown) ? (
-            <button
-              type="button"
-              className="setup-link setup-skip"
-              data-testid="setup-finish-later"
-              disabled={finishing}
-              onClick={() => {
-                if (finishing) return;
-                setFinishing(true);
-                void setup.finishLater().finally(() => setFinishing(false));
-              }}
-            >
-              {finishing ? <span className="spinner" aria-hidden="true" /> : null}
-              Finish later
-            </button>
-          ) : null}
+          <div className="setup-dots" role="img" aria-label={`Step ${stepNumber} of 5`}>
+            {[1, 2, 3, 4, 5].map((index) => (
+              <i key={index} className={index <= stepNumber ? "on" : ""} />
+            ))}
+          </div>
+          <div className="setup-foot-links">
+            {back ? (
+              <button type="button" className="setup-link" data-testid="setup-back" onClick={() => setOverride(back)}>
+                Back
+              </button>
+            ) : null}
+            {FINISH_LATER.has(shown) ? (
+              <button
+                type="button"
+                className="setup-link setup-skip"
+                data-testid="setup-finish-later"
+                disabled={finishing}
+                onClick={() => {
+                  if (finishing) return;
+                  setFinishing(true);
+                  void setup.finishLater().finally(() => setFinishing(false));
+                }}
+              >
+                {finishing ? <span className="spinner" aria-hidden="true" /> : null}
+                Finish later
+              </button>
+            ) : null}
+          </div>
         </div>
       </main>
+      <ExampleVideo />
     </div>
   );
 }

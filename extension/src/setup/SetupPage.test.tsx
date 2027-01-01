@@ -78,7 +78,7 @@ describe("SetupPage", () => {
 
   it("shows the draft heading and main button on every step", async () => {
     await render(<SetupPage setup={makeSetup({ step: "start" })} platform="mac" />);
-    expect(heading()).toBe("Let AI agents work in your browser and on your projects");
+    expect(heading()).toBe("Let AI agents work for you");
     expect(buttonNamed("Get started")).toBeTruthy();
 
     await render(<SetupPage setup={makeSetup({ step: "install" })} platform="mac" />);
