@@ -6,8 +6,10 @@
 //! browser-only API falls back to the existing CDP browser path.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rquickjs::{qjs, Context, Ctx, Function, Runtime};
 use serde_json::{json, Value};
@@ -237,6 +239,401 @@ pub(crate) fn scrape(
         "engine_used": ENGINE_NAME,
         "status_code": fetched.status,
     }))
+}
+
+#[derive(Default)]
+pub(crate) struct InteractiveBus {
+    pub(crate) cookies: Vec<(String, String)>,
+    pub(crate) storage: HashMap<String, String>,
+    pub(crate) broadcasts: Vec<(String, String)>,
+}
+
+/// In-process interactive session: one QuickJS runtime, one shared tab bus,
+/// and any number of live page contexts on that runtime.
+pub(crate) struct InteractiveSession {
+    runtime: Runtime,
+    bus: Arc<Mutex<InteractiveBus>>,
+    timeout_ms: u64,
+}
+
+/// One open page inside an [`InteractiveSession`].
+pub(crate) struct InteractivePage {
+    ctx: Context,
+    timeout_ms: u64,
+}
+
+fn epoch_ms() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0)
+}
+
+fn format_js_error(ctx: &Ctx<'_>, error: rquickjs::Error) -> String {
+    let caught = ctx.catch();
+    let formatter: Option<Function> = ctx
+        .eval("(function(value){ if (!value) return String(value); if (value.stack) return String(value.name || 'Error') + ': ' + String(value.message || '') + '\\n' + String(value.stack); return String(value); })")
+        .ok();
+    match formatter {
+        Some(formatter) => formatter
+            .call::<_, String>((caught,))
+            .unwrap_or_else(|_| format!("{error:?}")),
+        None => format!("{error:?}"),
+    }
+}
+
+fn cookie_header_of(bus: &Arc<Mutex<InteractiveBus>>) -> String {
+    match bus.lock() {
+        Ok(guard) => guard
+            .cookies
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect::<Vec<_>>()
+            .join("; "),
+        Err(_) => String::new(),
+    }
+}
+
+fn store_set_cookies(bus: &Arc<Mutex<InteractiveBus>>, headers: &[(String, String)]) {
+    let pairs = crate::interactive::parse_set_cookies(headers);
+    if pairs.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = bus.lock() {
+        for (name, value) in pairs {
+            if let Some(existing) = guard.cookies.iter_mut().find(|(key, _)| *key == name) {
+                existing.1 = value;
+            } else {
+                guard.cookies.push((name, value));
+            }
+        }
+    }
+}
+
+fn http_from_js(
+    url: &str,
+    base: &str,
+    init_json: &str,
+    bus: &Arc<Mutex<InteractiveBus>>,
+    timeout_ms: u64,
+) -> String {
+    let init: Value = serde_json::from_str(init_json).unwrap_or(Value::Null);
+    let method = init
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or("GET")
+        .to_ascii_uppercase();
+    let body = init.get("body").and_then(Value::as_str).unwrap_or("");
+    let mut headers: Vec<(String, String)> = Vec::new();
+    if let Some(map) = init.get("headers").and_then(Value::as_object) {
+        for (name, value) in map {
+            if let Some(value) = value.as_str() {
+                headers.push((name.clone(), value.to_string()));
+            }
+        }
+    }
+    let resolved = crate::scrape_worker::resolve_location(base, url);
+    let cookie = cookie_header_of(bus);
+    let payload = if method == "GET" || method == "HEAD" {
+        crate::interactive::http_request(&method, &resolved, None, &headers, &cookie, timeout_ms)
+    } else {
+        crate::interactive::http_request(
+            &method,
+            &resolved,
+            Some(body),
+            &headers,
+            &cookie,
+            timeout_ms,
+        )
+    };
+    match payload {
+        Ok(response) => {
+            store_set_cookies(bus, &response.headers);
+            json!({
+                "ok": true,
+                "status": response.status,
+                "url": response.final_url,
+                "body": response.body,
+                "headers": {},
+            })
+            .to_string()
+        }
+        Err(error) => json!({"ok": false, "error": error}).to_string(),
+    }
+}
+
+impl InteractiveSession {
+    pub(crate) fn new(timeout_ms: u64) -> Result<Self, String> {
+        let runtime = Runtime::new().map_err(|error| format!("quickjs runtime: {error}"))?;
+        runtime.set_memory_limit(MAX_MEMORY_BYTES);
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms.clamp(1_000, 120_000));
+        runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
+        Ok(Self {
+            runtime,
+            bus: Arc::new(Mutex::new(InteractiveBus::default())),
+            timeout_ms,
+        })
+    }
+
+    pub(crate) fn cookie_header(&self) -> String {
+        cookie_header_of(&self.bus)
+    }
+
+    pub(crate) fn cookies(&self) -> Vec<(String, String)> {
+        self.bus
+            .lock()
+            .map(|guard| guard.cookies.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn set_cookies(&self, cookies: Vec<(String, String)>) {
+        if let Ok(mut guard) = self.bus.lock() {
+            guard.cookies = cookies;
+        }
+    }
+
+    pub(crate) fn get(&self, url: &str) -> Result<(String, String), String> {
+        let cookie = self.cookie_header();
+        let response =
+            crate::interactive::http_request("GET", url, None, &[], &cookie, self.timeout_ms)?;
+        store_set_cookies(&self.bus, &response.headers);
+        Ok((response.final_url, response.body))
+    }
+
+    pub(crate) fn post(&self, url: &str, body: &str) -> Result<(String, String), String> {
+        let cookie = self.cookie_header();
+        let headers = vec![(
+            "Content-Type".to_string(),
+            "application/x-www-form-urlencoded".to_string(),
+        )];
+        let response = crate::interactive::http_request(
+            "POST",
+            url,
+            Some(body),
+            &headers,
+            &cookie,
+            self.timeout_ms,
+        )?;
+        store_set_cookies(&self.bus, &response.headers);
+        Ok((response.final_url, response.body))
+    }
+
+    pub(crate) fn open_page(
+        &self,
+        final_url: &str,
+        html: &str,
+        opener: bool,
+    ) -> Result<InteractivePage, String> {
+        let document = parse_html(html);
+        let document_json = document.tree_json_string(0);
+        let context =
+            Context::full(&self.runtime).map_err(|error| format!("quickjs context: {error}"))?;
+        let bus = Arc::clone(&self.bus);
+        let timeout_ms = self.timeout_ms;
+        context.with(|ctx| -> Result<(), String> {
+            let parse_document = Function::new(ctx.clone(), |html: String| -> String {
+                tree_for_document(&html)
+            })
+            .map_err(|error| format!("quickjs parse_document host: {error}"))?;
+            let parse_fragment = Function::new(ctx.clone(), |fragment: String| -> String {
+                tree_for_fragment(&fragment)
+            })
+            .map_err(|error| format!("quickjs parse_fragment host: {error}"))?;
+            let fetch = Function::new(ctx.clone(), move |url: String, base: String| -> String {
+                fetch_payload(&url, &base, timeout_ms)
+            })
+            .map_err(|error| format!("quickjs fetch host: {error}"))?;
+            let bus_fetch = Arc::clone(&bus);
+            let fetch_ex = Function::new(
+                ctx.clone(),
+                move |url: String, base: String, init: String| -> String {
+                    http_from_js(&url, &base, &init, &bus_fetch, timeout_ms)
+                },
+            )
+            .map_err(|error| format!("quickjs fetch_ex host: {error}"))?;
+            let bus_post = Arc::clone(&bus);
+            let broadcast_post =
+                Function::new(ctx.clone(), move |name: String, data: String| -> String {
+                    if let Ok(mut guard) = bus_post.lock() {
+                        guard.broadcasts.push((name, data));
+                    }
+                    "true".to_string()
+                })
+                .map_err(|error| format!("quickjs broadcast host: {error}"))?;
+            let bus_poll = Arc::clone(&bus);
+            let broadcast_poll = Function::new(ctx.clone(), move || -> String {
+                let drained: Vec<(String, String)> = match bus_poll.lock() {
+                    Ok(mut guard) => std::mem::take(&mut guard.broadcasts),
+                    Err(_) => Vec::new(),
+                };
+                let items: Vec<Value> = drained
+                    .iter()
+                    .map(|(name, data)| json!([name, data]))
+                    .collect();
+                serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_string())
+            })
+            .map_err(|error| format!("quickjs broadcast poll host: {error}"))?;
+            let bus_get = Arc::clone(&bus);
+            let ls_get = Function::new(ctx.clone(), move |key: String| -> String {
+                let found = bus_get
+                    .lock()
+                    .ok()
+                    .and_then(|guard| guard.storage.get(&key).cloned());
+                match found {
+                    Some(value) => json!({"found": true, "value": value}).to_string(),
+                    None => json!({"found": false}).to_string(),
+                }
+            })
+            .map_err(|error| format!("quickjs storage get host: {error}"))?;
+            let bus_set = Arc::clone(&bus);
+            let ls_set = Function::new(ctx.clone(), move |key: String, value: String| -> String {
+                if let Ok(mut guard) = bus_set.lock() {
+                    guard.storage.insert(key, value);
+                }
+                "true".to_string()
+            })
+            .map_err(|error| format!("quickjs storage set host: {error}"))?;
+            ctx.globals()
+                .set("__ob_parse_document", parse_document)
+                .map_err(|error| format!("quickjs set parse_document: {error}"))?;
+            ctx.globals()
+                .set("__ob_parse_fragment", parse_fragment)
+                .map_err(|error| format!("quickjs set parse_fragment: {error}"))?;
+            ctx.globals()
+                .set("__ob_fetch", fetch)
+                .map_err(|error| format!("quickjs set fetch: {error}"))?;
+            ctx.globals()
+                .set("__ob_fetch_ex", fetch_ex)
+                .map_err(|error| format!("quickjs set fetch_ex: {error}"))?;
+            ctx.globals()
+                .set("__ob_broadcast_post", broadcast_post)
+                .map_err(|error| format!("quickjs set broadcast_post: {error}"))?;
+            ctx.globals()
+                .set("__ob_broadcast_poll", broadcast_poll)
+                .map_err(|error| format!("quickjs set broadcast_poll: {error}"))?;
+            ctx.globals()
+                .set("__ob_ls_get", ls_get)
+                .map_err(|error| format!("quickjs set ls_get: {error}"))?;
+            ctx.globals()
+                .set("__ob_ls_set", ls_set)
+                .map_err(|error| format!("quickjs set ls_set: {error}"))?;
+            let bytecode = bootstrap_bytecode(&ctx)?;
+            run_bootstrap(&ctx, bytecode.as_slice())?;
+            let open: Function = ctx
+                .globals()
+                .get("__ob_interactive_open")
+                .map_err(|error| format!("quickjs interactive open: {error}"))?;
+            open.call::<_, String>((document_json, final_url.to_string(), opener))
+                .map_err(|error| {
+                    format!("quickjs interactive open: {}", format_js_error(&ctx, error))
+                })?;
+            Ok(())
+        })?;
+        Ok(InteractivePage {
+            ctx: context,
+            timeout_ms: self.timeout_ms,
+        })
+    }
+}
+
+impl InteractivePage {
+    pub(crate) fn step(&self, step: &Value) -> Result<Value, String> {
+        if step.get("op").and_then(Value::as_str) == Some("wait_timers") {
+            return self.wait_timers();
+        }
+        let raw: String = self.ctx.with(|ctx| -> Result<String, String> {
+            let step_fn: Function = ctx
+                .globals()
+                .get("__ob_interactive_step")
+                .map_err(|error| format!("quickjs interactive step: {error}"))?;
+            step_fn
+                .call::<_, String>((step.to_string(),))
+                .map_err(|error| {
+                    format!("quickjs interactive step: {}", format_js_error(&ctx, error))
+                })
+        })?;
+        serde_json::from_str(&raw)
+            .map_err(|error| format!("quickjs step output is not JSON: {error}"))
+    }
+
+    pub(crate) fn steps(&self, steps: &[Value]) -> Result<Vec<Value>, String> {
+        let mut outcomes = Vec::with_capacity(steps.len());
+        for step in steps {
+            outcomes.push(self.step(step)?);
+        }
+        Ok(outcomes)
+    }
+
+    pub(crate) fn wait_timers(&self) -> Result<Value, String> {
+        let deadline = Instant::now() + Duration::from_millis(self.timeout_ms.max(5_000));
+        let mut total = 0u64;
+        loop {
+            let due: Option<f64> = self.ctx.with(|ctx| -> Result<Option<f64>, String> {
+                let due_fn: Function = ctx
+                    .globals()
+                    .get("__ob_timer_next_due")
+                    .map_err(|error| format!("quickjs timer next: {error}"))?;
+                let raw: String = due_fn.call(()).map_err(|error| {
+                    format!("quickjs timer next: {}", format_js_error(&ctx, error))
+                })?;
+                let value: Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
+                Ok(value.get("due").and_then(Value::as_f64))
+            })?;
+            let Some(due) = due else {
+                break;
+            };
+            let now = epoch_ms();
+            if due > now {
+                let wait = (due - now).ceil().clamp(1.0, 5_000.0) as u64;
+                std::thread::sleep(Duration::from_millis(wait));
+            }
+            let ran: u64 = self.ctx.with(|ctx| -> Result<u64, String> {
+                let run_fn: Function = ctx
+                    .globals()
+                    .get("__ob_timer_run")
+                    .map_err(|error| format!("quickjs timer run: {error}"))?;
+                let raw: String = run_fn.call(()).map_err(|error| {
+                    format!("quickjs timer run: {}", format_js_error(&ctx, error))
+                })?;
+                let value: Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
+                Ok(value.get("ran").and_then(Value::as_u64).unwrap_or(0))
+            })?;
+            total += ran;
+            if ran == 0 {
+                break;
+            }
+            if Instant::now() > deadline {
+                return Err("timer pump exceeded budget".to_string());
+            }
+        }
+        Ok(json!({"ok": true, "ran": total}))
+    }
+
+    pub(crate) fn pump_due(&self) -> Result<Value, String> {
+        self.call_global("__ob_timer_run")
+    }
+
+    pub(crate) fn deliver(&self) -> Result<Value, String> {
+        self.call_global("__ob_interactive_deliver")
+    }
+
+    pub(crate) fn pagehide(&self) -> Result<Value, String> {
+        self.call_global("__ob_interactive_pagehide")
+    }
+
+    fn call_global(&self, name: &str) -> Result<Value, String> {
+        let raw: String = self.ctx.with(|ctx| -> Result<String, String> {
+            let function: Function = ctx
+                .globals()
+                .get(name)
+                .map_err(|error| format!("quickjs {name}: {error}"))?;
+            function
+                .call(())
+                .map_err(|error| format!("quickjs {name}: {}", format_js_error(&ctx, error)))
+        })?;
+        serde_json::from_str(&raw)
+            .map_err(|error| format!("quickjs {name} output is not JSON: {error}"))
+    }
 }
 
 #[cfg(test)]
