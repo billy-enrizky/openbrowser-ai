@@ -589,3 +589,61 @@ def unknown_command_text(
             else:
                 message = f"{message} (Did you mean one of: {possibilities}?)"
     return f"{usage}\nTry '{program} --help' for help.\n\nError: {message}\n"
+
+
+_ROOT_SHORT_FLAGS = frozenset("f")
+_ROOT_SHORT_VALUE_OPTIONS = frozenset("op")
+
+
+def _unknown_short_option(args: list[str]) -> str | None:
+    """Return the first unknown root short option in the first argv token.
+
+    Mirrors Click's short-option cluster parsing for the first token: ``-f``
+    is a known root flag, ``-o`` and ``-p`` take a value (the rest of the
+    token or the next token), and any other character raises ``NoSuchOption``
+    for that ``-<char>`` before Click reads later tokens. Tokens that match a
+    known root option are left to Click so value errors and prompt handling
+    stay unchanged.
+    """
+    if not args:
+        return None
+    token = args[0]
+    if len(token) < 2 or token[0] != "-" or token[1] == "-":
+        return None
+    for char in token[1:]:
+        if char in _ROOT_SHORT_FLAGS:
+            continue
+        if char in _ROOT_SHORT_VALUE_OPTIONS:
+            return None
+        return f"-{char}"
+    return None
+
+
+def unknown_option_text(
+    args: list[str],
+    program: str | None = None,
+    click_version: tuple[int, int] | None = None,
+) -> str | None:
+    """Return Click's stderr text for an unknown root short option, or None.
+
+    Click's ``OptionParser._match_short_opt`` raises ``NoSuchOption`` for the
+    first character of a short-option cluster that is not on the root group
+    (``-o``, ``-f``, ``-p``) and never attaches suggestions to short options.
+    The text tracks the installed Click minor: 8.1-8.3 ``No such option: -x``,
+    8.4+ ``No such option '-x'.``, and 8.5 flips the root usage to
+    ``[COMMAND] [ARGS]...``.
+    """
+    name = _unknown_short_option(args)
+    if name is None:
+        return None
+    if click_version is None:
+        click_version = _click_major_minor()
+    if click_version not in SUPPORTED_CLICK_MINORS:
+        return None
+    if program is None:
+        program = program_name()
+        if program is None:
+            return None
+    usage = (ROOT_USAGE_OPTIONAL if click_version >= (8, 5) else ROOT_USAGE).replace(PROGRAM_NAME, program, 1)
+    message = f"No such option {name!r}." if click_version >= (8, 4) else f"No such option: {name}"
+    return f"{usage}\nTry '{program} --help' for help.\n\nError: {message}\n"
