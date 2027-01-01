@@ -71,6 +71,12 @@ const CAPABILITIES = {
 
 const PROJECTS = [{ id: "p1", name: "site", path: "/work/site", branch: "main", head: "abc", dirty: false, changed_files: 0, is_default: true }];
 
+async function openForm(container: HTMLElement) {
+  await act(async () => {
+    (container.querySelector("[data-testid=automation-new]") as HTMLButtonElement).click();
+  });
+}
+
 function button(container: HTMLElement, label: string): HTMLButtonElement {
   return [...container.querySelectorAll("button")].find((item) => item.textContent?.trim() === label) as HTMLButtonElement;
 }
@@ -158,6 +164,7 @@ describe("AutomationsView", () => {
       if (method === "automation.list") return { automations: [] };
       return {};
     });
+    await openForm(container);
     await act(async () => {
       setNativeValue(container.querySelector("#automation-name") as HTMLInputElement, "Morning summary");
       setNativeValue(container.querySelector("#automation-prompt") as HTMLTextAreaElement, "Summarize what changed.");
@@ -183,17 +190,45 @@ describe("AutomationsView", () => {
       schedule: { kind: "weekdays", time: "09:00" },
       enabled: true,
     });
+    expect(container.querySelector("[data-testid=automation-form]")).toBeNull();
+    expect(container.querySelector("[data-testid=automation-new]")).not.toBeNull();
+  });
+
+  it("keeps the form hidden until New automation is pressed, and Cancel closes it", async () => {
+    await show(async () => ({ automations: [], projects: [] }));
+    expect(container.querySelector("[data-testid=automation-form]")).toBeNull();
+    await openForm(container);
+    expect(container.querySelector("[data-testid=automation-form]")).not.toBeNull();
+    expect(container.querySelector("[data-testid=automation-new]")).toBeNull();
+    await act(async () => {
+      setNativeValue(container.querySelector("#automation-name") as HTMLInputElement, "Half written");
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid=automation-cancel]") as HTMLButtonElement).click();
+    });
+    expect(container.querySelector("[data-testid=automation-form]")).toBeNull();
+    await openForm(container);
     expect((container.querySelector("#automation-name") as HTMLInputElement).value).toBe("");
+  });
+
+  it("puts the list first and the form below it when both show", async () => {
+    await show(async (method) => (method === "project.list" ? { projects: [] } : { automations: [record()] }));
+    await openForm(container);
+    const card = container.querySelector("[data-testid=automation-card]") as HTMLElement;
+    const form = container.querySelector("[data-testid=automation-form]") as HTMLElement;
+    expect(card.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("offers only agents that can work, not the plain shell", async () => {
     await show(async () => ({ automations: [], projects: [] }));
+    await openForm(container);
     const names = [...container.querySelectorAll("#automation-agent option")].map((option) => option.textContent);
     expect(names).toEqual(["First agent that is ready", "Codex", "Claude Code"]);
   });
 
   it("keeps Add automation off until there is a name and words for the agent", async () => {
     await show(async () => ({ automations: [], projects: [] }));
+    await openForm(container);
     const save = container.querySelector("[data-testid=automation-save]") as HTMLButtonElement;
     expect(save.disabled).toBe(true);
     await act(async () => {
@@ -208,6 +243,7 @@ describe("AutomationsView", () => {
 
   it("asks for days, hours or a date only when that choice is made", async () => {
     await show(async () => ({ automations: [], projects: [] }));
+    await openForm(container);
     expect(container.querySelector("#automation-time")).not.toBeNull();
     await act(async () => {
       setNativeValue(container.querySelector("#automation-when") as HTMLSelectElement, "days");
@@ -226,6 +262,7 @@ describe("AutomationsView", () => {
 
   it("says what is missing and sends nothing when no day is chosen", async () => {
     const { broker } = await show(async () => ({ automations: [], projects: [] }));
+    await openForm(container);
     await act(async () => {
       setNativeValue(container.querySelector("#automation-name") as HTMLInputElement, "Nightly");
       setNativeValue(container.querySelector("#automation-prompt") as HTMLTextAreaElement, "Check.");
@@ -252,6 +289,7 @@ describe("AutomationsView", () => {
       if (method === "automation.create") throw new BrokerError({ code: "invalid_request", message: "invalid_request: That folder does not exist: /gone", method, request_id: "r" });
       return { automations: [], projects: [] };
     });
+    await openForm(container);
     await act(async () => {
       setNativeValue(container.querySelector("#automation-name") as HTMLInputElement, "Nightly");
       setNativeValue(container.querySelector("#automation-prompt") as HTMLTextAreaElement, "Check.");

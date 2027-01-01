@@ -1147,6 +1147,28 @@ kbd {
   gap: var(--space-4);
 }
 
+.view-header .button-row {
+  margin-top: 0;
+  align-items: center;
+}
+
+/* The automation form: a gap between its parts, and a text box that looks like the other fields. */
+.automation-form {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.automation-form textarea.input {
+  min-height: 84px;
+  resize: vertical;
+  font: inherit;
+  line-height: 1.4;
+}
+
+.automation-form .muted {
+  margin: 0;
+}
+
 .project-meta {
   display: flex;
   align-items: center;

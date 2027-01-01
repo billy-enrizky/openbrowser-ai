@@ -65,6 +65,7 @@ export function AutomationsView({ broker, onOpenThread }: { broker: BrokerClient
   const [error, setError] = useState<{ scope: "list" | "action"; message: string } | null>(null);
   const [form, setForm] = useState<Form>(EMPTY_FORM);
   const [editing, setEditing] = useState<string | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState<{ id: string; action: "run" | "pause" | "delete" } | null>(null);
   const loadSequence = useRef(0);
@@ -140,6 +141,7 @@ export function AutomationsView({ broker, onOpenThread }: { broker: BrokerClient
       }
       setForm(EMPTY_FORM);
       setEditing(null);
+      setFormOpen(false);
       setError(null);
       await load();
       toast.success(editing ? "Automation changed" : "Automation added");
@@ -183,6 +185,7 @@ export function AutomationsView({ broker, onOpenThread }: { broker: BrokerClient
       await broker.request("automation.delete", { automation_id: automation.automation_id });
       if (editing === automation.automation_id) {
         setEditing(null);
+        setFormOpen(false);
         setForm(EMPTY_FORM);
       }
       setError(null);
@@ -198,10 +201,18 @@ export function AutomationsView({ broker, onOpenThread }: { broker: BrokerClient
   const startEditing = (automation: Automation) => {
     setEditing(automation.automation_id);
     setForm(formFrom(automation));
+    setFormOpen(true);
+    setError(null);
+  };
+  const startNew = () => {
+    setEditing(null);
+    setForm(EMPTY_FORM);
+    setFormOpen(true);
     setError(null);
   };
   const stopEditing = () => {
     setEditing(null);
+    setFormOpen(false);
     setForm(EMPTY_FORM);
     setError(null);
   };
@@ -213,7 +224,10 @@ export function AutomationsView({ broker, onOpenThread }: { broker: BrokerClient
     <div className="view-stack">
       <header className="view-header">
         <h1>Automations</h1>
-        <Button variant="secondary" data-testid="automations-refresh" loading={loading} disabled={loading} onClick={() => void load()}>Refresh</Button>
+        <div className="button-row">
+          <Button variant="secondary" data-testid="automations-refresh" loading={loading} disabled={loading} onClick={() => void load()}>Refresh</Button>
+          {formOpen ? null : <Button variant="primary" data-testid="automation-new" onClick={startNew}>New automation</Button>}
+        </div>
       </header>
       <p className="muted" data-testid="automations-note">Your computer must be on. Chrome can be closed. After a restart, open Chrome once.</p>
       {error ? (
@@ -226,99 +240,11 @@ export function AutomationsView({ broker, onOpenThread }: { broker: BrokerClient
           )}
         </div>
       ) : null}
-      <Card data-testid="automation-form">
-        <CardHeader title={editing ? "Change this automation" : "New automation"} />
-        <div className="form-grid">
-          <Field label="Name" htmlFor="automation-name">
-            <Input id="automation-name" value={form.name} onChange={(event) => set("name", event.target.value)} placeholder="Morning summary" />
-          </Field>
-          <Field label="Agent" htmlFor="automation-agent">
-            <Select
-              id="automation-agent"
-              value={form.harnessId}
-              onChange={(event) => setForm((current) => ({ ...current, harnessId: event.target.value, modelId: "" }))}
-            >
-              <option value="">First agent that is ready</option>
-              {agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
-            </Select>
-          </Field>
-          <Field label="Model" htmlFor="automation-model">
-            <Select id="automation-model" value={form.modelId} disabled={!chosenAgent} onChange={(event) => set("modelId", event.target.value)}>
-              <option value="">Default model</option>
-              {models.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
-            </Select>
-          </Field>
-          <Field label="Project" htmlFor="automation-project">
-            <Select id="automation-project" value={form.project} onChange={(event) => set("project", event.target.value)}>
-              <option value="">No project</option>
-              {projects.map((project) => <option key={project.id || project.path} value={project.path}>{projectDisplayLabel(project.path) || project.name}</option>)}
-            </Select>
-          </Field>
-        </div>
-        <Field label="What should the agent do?" htmlFor="automation-prompt">
-          <textarea
-            id="automation-prompt"
-            rows={3}
-            value={form.prompt}
-            onChange={(event) => set("prompt", event.target.value)}
-            placeholder="Summarize what changed in this project since yesterday."
-          />
-        </Field>
-        <div className="form-grid">
-          <Field label="When" htmlFor="automation-when">
-            <Select id="automation-when" value={form.when.kind} onChange={(event) => setWhen({ kind: event.target.value as WhenKind })}>
-              {WHEN_CHOICES.map((choice) => <option key={choice.kind} value={choice.kind}>{choice.label}</option>)}
-            </Select>
-          </Field>
-          {form.when.kind === "every_hours" ? (
-            <Field label="Hours" htmlFor="automation-hours">
-              <Input id="automation-hours" type="number" min={1} max={168} value={form.when.hours} onChange={(event) => setWhen({ hours: event.target.value })} />
-            </Field>
-          ) : form.when.kind === "once" ? (
-            <Field label="Date and time" htmlFor="automation-once">
-              <Input id="automation-once" type="datetime-local" value={form.when.onceAt} onChange={(event) => setWhen({ onceAt: event.target.value })} />
-            </Field>
-          ) : (
-            <Field label="Time" htmlFor="automation-time">
-              <Input id="automation-time" type="time" value={form.when.time} onChange={(event) => setWhen({ time: event.target.value })} />
-            </Field>
-          )}
-        </div>
-        {form.when.kind === "days" ? (
-          <div className="button-row" role="group" aria-label="Days" data-testid="automation-days">
-            {DAY_SHORT.map((name, day) => {
-              const on = form.when.days.includes(day);
-              return (
-                <Button
-                  key={name}
-                  size="sm"
-                  variant={on ? "primary" : "secondary"}
-                  aria-pressed={on}
-                  onClick={() => setWhen({ days: on ? form.when.days.filter((item) => item !== day) : [...form.when.days, day] })}
-                >
-                  {name}
-                </Button>
-              );
-            })}
-          </div>
-        ) : null}
-        <label className="toggle-row" htmlFor="automation-edit-files">
-          <input id="automation-edit-files" type="checkbox" checked={form.canChangeFiles} onChange={(event) => set("canChangeFiles", event.target.checked)} />
-          <span>Let the agent change files</span>
-        </label>
-        <p className="muted">{form.canChangeFiles ? "The agent may edit files in this project without asking." : "The agent only reads. It asks before it changes anything."}</p>
-        <div className="button-row">
-          <Button variant="primary" data-testid="automation-save" onClick={() => void save()} disabled={!canSave} loading={saving}>
-            {editing ? "Save changes" : "Add automation"}
-          </Button>
-          {editing ? <Button variant="ghost" onClick={stopEditing}>Cancel</Button> : null}
-        </div>
-      </Card>
       {loading && automations.length === 0 ? <Skeleton rows={4} label="Loading your automations" /> : null}
       {!loading && !error && sorted.length === 0 ? (
         <EmptyState
           title={connected ? "No automations yet" : "OpenBrowser is not connected"}
-          detail={connected ? "Add one above and an agent will do it on time." : "Connect it in Settings to see your automations."}
+          detail={connected ? "Press New automation and an agent will do it on time." : "Connect it in Settings to see your automations."}
         />
       ) : null}
       <div className="card-grid">
@@ -372,6 +298,97 @@ export function AutomationsView({ broker, onOpenThread }: { broker: BrokerClient
           );
         })}
       </div>
+      {formOpen ? (
+      <Card data-testid="automation-form" className="automation-form">
+        <CardHeader title={editing ? "Change this automation" : "New automation"} />
+        <div className="form-grid">
+          <Field label="Name" htmlFor="automation-name">
+            <Input id="automation-name" value={form.name} onChange={(event) => set("name", event.target.value)} placeholder="Morning summary" />
+          </Field>
+          <Field label="Agent" htmlFor="automation-agent">
+            <Select
+              id="automation-agent"
+              value={form.harnessId}
+              onChange={(event) => setForm((current) => ({ ...current, harnessId: event.target.value, modelId: "" }))}
+            >
+              <option value="">First agent that is ready</option>
+              {agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+            </Select>
+          </Field>
+          <Field label="Model" htmlFor="automation-model">
+            <Select id="automation-model" value={form.modelId} disabled={!chosenAgent} onChange={(event) => set("modelId", event.target.value)}>
+              <option value="">Default model</option>
+              {models.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
+            </Select>
+          </Field>
+          <Field label="Project" htmlFor="automation-project">
+            <Select id="automation-project" value={form.project} onChange={(event) => set("project", event.target.value)}>
+              <option value="">No project</option>
+              {projects.map((project) => <option key={project.id || project.path} value={project.path}>{projectDisplayLabel(project.path) || project.name}</option>)}
+            </Select>
+          </Field>
+        </div>
+        <Field label="What should the agent do?" htmlFor="automation-prompt">
+          <textarea
+            id="automation-prompt"
+            className="input"
+            rows={3}
+            value={form.prompt}
+            onChange={(event) => set("prompt", event.target.value)}
+            placeholder="Summarize what changed in this project since yesterday."
+          />
+        </Field>
+        <div className="form-grid">
+          <Field label="When" htmlFor="automation-when">
+            <Select id="automation-when" value={form.when.kind} onChange={(event) => setWhen({ kind: event.target.value as WhenKind })}>
+              {WHEN_CHOICES.map((choice) => <option key={choice.kind} value={choice.kind}>{choice.label}</option>)}
+            </Select>
+          </Field>
+          {form.when.kind === "every_hours" ? (
+            <Field label="Hours" htmlFor="automation-hours">
+              <Input id="automation-hours" type="number" min={1} max={168} value={form.when.hours} onChange={(event) => setWhen({ hours: event.target.value })} />
+            </Field>
+          ) : form.when.kind === "once" ? (
+            <Field label="Date and time" htmlFor="automation-once">
+              <Input id="automation-once" type="datetime-local" value={form.when.onceAt} onChange={(event) => setWhen({ onceAt: event.target.value })} />
+            </Field>
+          ) : (
+            <Field label="Time" htmlFor="automation-time">
+              <Input id="automation-time" type="time" value={form.when.time} onChange={(event) => setWhen({ time: event.target.value })} />
+            </Field>
+          )}
+        </div>
+        {form.when.kind === "days" ? (
+          <div className="button-row" role="group" aria-label="Days" data-testid="automation-days">
+            {DAY_SHORT.map((name, day) => {
+              const on = form.when.days.includes(day);
+              return (
+                <Button
+                  key={name}
+                  size="sm"
+                  variant={on ? "primary" : "secondary"}
+                  aria-pressed={on}
+                  onClick={() => setWhen({ days: on ? form.when.days.filter((item) => item !== day) : [...form.when.days, day] })}
+                >
+                  {name}
+                </Button>
+              );
+            })}
+          </div>
+        ) : null}
+        <label className="toggle-row" htmlFor="automation-edit-files">
+          <input id="automation-edit-files" type="checkbox" checked={form.canChangeFiles} onChange={(event) => set("canChangeFiles", event.target.checked)} />
+          <span>Let the agent change files</span>
+        </label>
+        <p className="muted">{form.canChangeFiles ? "The agent may edit files in this project without asking." : "The agent only reads. It asks before it changes anything."}</p>
+        <div className="button-row">
+          <Button variant="primary" data-testid="automation-save" onClick={() => void save()} disabled={!canSave} loading={saving}>
+            {editing ? "Save changes" : "Add automation"}
+          </Button>
+          <Button variant="ghost" data-testid="automation-cancel" onClick={stopEditing}>Cancel</Button>
+        </div>
+      </Card>
+      ) : null}
     </div>
   );
 }
