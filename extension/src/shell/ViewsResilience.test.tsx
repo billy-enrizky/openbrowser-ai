@@ -3,7 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrokerClient, HarnessCapability } from "../lib/protocol";
 import { modelsForProfile, selectionForProfile } from "../lib/protocol";
-import { AutomationsView, ProjectsView } from "./Views";
+import { ProjectsView } from "./Views";
 
 function makeBroker(handler: (method: string, params?: Record<string, unknown>) => Promise<any>, status = "connected"): BrokerClient {
   return {
@@ -15,34 +15,10 @@ function makeBroker(handler: (method: string, params?: Record<string, unknown>) 
   } as unknown as BrokerClient;
 }
 
-function setNativeValue(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
-  const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-  const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-  setter?.call(el, value);
-  el.dispatchEvent(new Event("input", { bubbles: true }));
-  el.dispatchEvent(new Event("change", { bubbles: true }));
-}
-
 async function settle(ms = 15) {
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, ms));
   });
-}
-
-function automationRecord(overrides: Record<string, unknown> = {}) {
-  return {
-    automation_id: "auto-1",
-    name: "Nightly audit",
-    prompt: "Check the fixture",
-    argv: ["printf", "automation-ok"],
-    cwd: "/tmp",
-    interval_seconds: 60,
-    enabled: true,
-    created_at_ms: 1,
-    last_run_at_ms: null,
-    next_run_at_ms: 2,
-    ...overrides,
-  };
 }
 
 describe("Workspace views schema resilience", () => {
@@ -273,143 +249,6 @@ describe("Workspace views schema resilience", () => {
       }),
     );
     expect(onSelectProject).toHaveBeenCalledWith(expect.objectContaining({ path: "/tmp/e2e-typed-project" }));
-  });
-
-  it("renders AutomationsView with an inline load error and Retry that preserves the loaded automations", async () => {
-    let attempts = 0;
-    const broker = makeBroker(async (method) => {
-      if (method === "automation.list") {
-        attempts += 1;
-        if (attempts === 1) return { automations: [automationRecord()] };
-        if (attempts === 2) throw new Error("automation.list unavailable");
-        return { automations: [] };
-      }
-      return {};
-    });
-
-    await act(async () => {
-      root.render(<AutomationsView broker={broker} />);
-    });
-    await settle();
-    expect(container.textContent).toContain("Nightly audit");
-
-    await act(async () => {
-      (container.querySelector("[data-testid=automations-refresh]") as HTMLButtonElement).click();
-    });
-    await settle();
-    expect(container.querySelector("[data-testid=automations-error]")?.textContent).toContain("automation.list unavailable");
-    expect(container.querySelector("[data-testid=automations-retry]")).not.toBeNull();
-    expect(container.textContent).toContain("Nightly audit");
-
-    await act(async () => {
-      (container.querySelector("[data-testid=automations-retry]") as HTMLButtonElement).click();
-    });
-    await settle();
-    expect(container.querySelector("[data-testid=automations-error]")).toBeNull();
-    expect(container.textContent).toContain("No automations");
-  });
-
-  it("shows the AutomationsView disconnected state and an inline error after Refresh", async () => {
-    const broker = makeBroker(async (method) => {
-      if (method === "automation.list") throw new Error("Broker is not connected.");
-      return {};
-    }, "disconnected");
-
-    await act(async () => {
-      root.render(<AutomationsView broker={broker} />);
-    });
-    await settle();
-    expect(container.textContent).toContain("Connect the runtime to load automations");
-    expect(broker.request).not.toHaveBeenCalled();
-
-    await act(async () => {
-      (container.querySelector("[data-testid=automations-refresh]") as HTMLButtonElement).click();
-    });
-    await settle();
-    expect(container.querySelector("[data-testid=automations-error]")?.textContent?.toLowerCase()).toContain("not connected");
-    expect(container.querySelector("[data-testid=automations-retry]")).not.toBeNull();
-    expect(broker.request).toHaveBeenCalledWith("automation.list");
-  });
-
-  it("keeps the form draft and shows a dismissible inline action error when automation create fails", async () => {
-    const broker = makeBroker(async (method) => {
-      if (method === "automation.list") return { automations: [] };
-      if (method === "automation.create") throw new Error("interval must be at least 5 seconds");
-      return {};
-    });
-
-    await act(async () => {
-      root.render(<AutomationsView broker={broker} />);
-    });
-    await settle();
-
-    await act(async () => {
-      setNativeValue(container.querySelector("#automation-name") as HTMLInputElement, "Nightly audit");
-    });
-    const createButton = [...container.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Create automation") as HTMLButtonElement;
-    await act(async () => {
-      createButton.click();
-    });
-    await settle();
-    expect(container.querySelector("[data-testid=automations-error]")?.textContent).toContain("interval must be at least 5 seconds");
-    expect(container.querySelector("[data-testid=automations-error-dismiss]")).not.toBeNull();
-    expect((container.querySelector("#automation-name") as HTMLInputElement).value).toBe("Nightly audit");
-
-    await act(async () => {
-      (container.querySelector("[data-testid=automations-error-dismiss]") as HTMLButtonElement).click();
-    });
-    expect(container.querySelector("[data-testid=automations-error]")).toBeNull();
-  });
-
-  it("shows an inline action error and keeps the card when automation delete fails", async () => {
-    const broker = makeBroker(async (method) => {
-      if (method === "automation.list") return { automations: [automationRecord()] };
-      if (method === "automation.delete") throw new Error("automation.delete unavailable");
-      return {};
-    });
-
-    await act(async () => {
-      root.render(<AutomationsView broker={broker} />);
-    });
-    await settle();
-    const deleteButton = [...container.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Delete") as HTMLButtonElement;
-    await act(async () => {
-      deleteButton.click();
-    });
-    await settle();
-    expect(container.querySelector("[data-testid=automations-error]")?.textContent).toContain("automation.delete unavailable");
-    expect(container.querySelector("[data-testid=automations-error-dismiss]")).not.toBeNull();
-    expect(container.textContent).toContain("Nightly audit");
-  });
-
-  it("shows a spinner on AutomationsView refresh while the list request is pending", async () => {
-    let release!: () => void;
-    let calls = 0;
-    const broker = makeBroker(async (method) => {
-      if (method === "automation.list") {
-        calls += 1;
-        if (calls === 1) return { automations: [automationRecord()] };
-        await new Promise<void>((resolve) => { release = resolve; });
-        return { automations: [automationRecord()] };
-      }
-      return {};
-    });
-    await act(async () => {
-      root.render(<AutomationsView broker={broker} />);
-    });
-    await settle();
-    const refresh = container.querySelector("[data-testid=automations-refresh]") as HTMLButtonElement;
-    await act(async () => {
-      refresh.click();
-    });
-    expect(refresh.disabled).toBe(true);
-    expect(refresh.querySelector(".spinner")).not.toBeNull();
-    await act(async () => {
-      release();
-    });
-    await settle();
-    expect(refresh.disabled).toBe(false);
-    expect(refresh.querySelector(".spinner")).toBeNull();
   });
 
   it("shows the ProjectsView disconnected state instead of an empty project list", async () => {

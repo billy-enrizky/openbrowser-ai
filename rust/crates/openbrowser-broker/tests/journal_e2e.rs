@@ -164,7 +164,7 @@ async fn nothing_happens_when_it_cannot_be_recorded() {
         ("thread.create", json!({"title": "phantom"})),
         (
             "automation.create",
-            json!({"name": "phantom", "interval_seconds": 60}),
+            json!({"name": "phantom", "prompt": "Say hello", "interval_seconds": 60}),
         ),
     ] {
         let error = refused(&mut ws, method, payload).await;

@@ -1535,3 +1535,345 @@ async fn a_conversation_whose_folder_is_gone_says_so() {
     let threads = ok(&mut ws, "thread.list", json!({})).await;
     assert_eq!(threads["threads"], json!([]), "nothing is left behind");
 }
+
+// Automations: a prompt starts a real agent, with no page connected.
+
+const EVERY_MINUTE: i64 = 60;
+
+async fn make_automation(ws: &mut Ws, extra: Value) -> Value {
+    let mut payload = json!({
+        "name": "Morning notes",
+        "prompt": "Summarize what changed yesterday",
+        "interval_seconds": EVERY_MINUTE,
+    });
+    for (key, value) in extra.as_object().unwrap() {
+        payload[key] = value.clone();
+    }
+    let reply = rpc(ws, "automation.create", payload).await;
+    assert_eq!(reply["type"], "automation.create.ok", "{reply}");
+    reply["payload"]["automation"].clone()
+}
+
+async fn listed(ws: &mut Ws, id: &Value) -> Value {
+    let all = ok(ws, "automation.list", json!({})).await;
+    let found = all["automations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["automation_id"] == *id);
+    found.cloned().expect("the automation is listed")
+}
+
+#[tokio::test]
+async fn run_now_starts_a_real_agent_with_the_prompt_and_shows_the_result() {
+    let home = Home::new(&[
+        json!({"type": "thread.started", "thread_id": "auto-session"}),
+        says("Three files changed."),
+        json!({"type": "turn.completed", "usage": {"input_tokens": 3, "output_tokens": 4}}),
+    ]);
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let made = make_automation(&mut ws, json!({"harness_id": "codex"})).await;
+    let id = made["automation_id"].clone();
+
+    let reply = rpc(&mut ws, "automation.run_now", json!({"automation_id": id})).await;
+    assert_eq!(reply["type"], "automation.run_now.ok", "{reply}");
+
+    let done = wait_until(20, "the result is shown", async || {
+        let item = listed(&mut ws, &id).await;
+        (item["last_result"] == "done").then_some(item)
+    })
+    .await;
+    let recent = done["recent"].as_array().unwrap();
+    assert_eq!(recent.len(), 1, "{done}");
+    let thread = &recent[0]["thread_id"];
+    let run = ok(&mut ws, "run.get", json!({"run_id": recent[0]["run_id"]})).await["run"].clone();
+    assert_eq!(run["status"], "completed", "{run}");
+    assert_eq!(run["harness_id"], "codex");
+    assert_eq!(run["permission_mode"], "supervised", "read-only by default");
+    assert_eq!(run["provenance"]["kind"], "automation");
+    assert_eq!(run["provenance"]["automation_id"], id);
+    assert!(
+        home.prompt_for("codex")
+            .contains("Summarize what changed yesterday"),
+        "the agent got the automation prompt"
+    );
+
+    let detail = ok(&mut ws, "thread.get", json!({"thread_id": thread})).await;
+    assert_eq!(detail["title"], "Morning notes", "{detail}");
+    let chat: Vec<&Value> = detail["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["kind"] == "chat")
+        .collect();
+    assert_eq!(chat.len(), 2, "{detail}");
+    assert_eq!(chat[0]["content"], "Summarize what changed yesterday");
+    assert_eq!(chat[1]["content"], "Three files changed.");
+    assert!(events(&mut ws).await.iter().any(|event| {
+        event["event"] == "automation.fired" && event["payload"]["run_id"] == run["run_id"]
+    }));
+}
+
+#[tokio::test]
+async fn an_automation_that_may_change_files_runs_with_the_edit_mode() {
+    let home = Home::new(&[
+        says("Done."),
+        json!({"type": "turn.completed", "usage": {}}),
+    ]);
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let made = make_automation(&mut ws, json!({"can_change_files": true})).await;
+    let id = made["automation_id"].clone();
+    ok(&mut ws, "automation.run_now", json!({"automation_id": id})).await;
+    let done = wait_until(20, "the result is shown", async || {
+        let item = listed(&mut ws, &id).await;
+        (item["last_result"] == "done").then_some(item)
+    })
+    .await;
+    let run_id = done["recent"][0]["run_id"].clone();
+    let run = ok(&mut ws, "run.get", json!({"run_id": run_id})).await["run"].clone();
+    assert_eq!(run["permission_mode"], "auto-accept-edits", "{run}");
+}
+
+#[tokio::test]
+async fn run_now_refuses_a_second_run_while_the_agent_still_works() {
+    let home = Home::new(&[
+        json!({"type": "thread.started", "thread_id": "slow"}),
+        json!("@wait release"),
+    ]);
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let made = make_automation(&mut ws, json!({})).await;
+    let id = made["automation_id"].clone();
+    ok(&mut ws, "automation.run_now", json!({"automation_id": id})).await;
+    let working = wait_until(20, "the agent works", async || {
+        let item = listed(&mut ws, &id).await;
+        (item["last_result"] == "working").then_some(item)
+    })
+    .await;
+    assert_eq!(working["recent"].as_array().unwrap().len(), 1);
+
+    let second = rpc(&mut ws, "automation.run_now", json!({"automation_id": id})).await;
+    assert_eq!(second["type"], "automation.run_now.error", "{second}");
+    assert_eq!(
+        second["error"], "The agent is still working on the last run.",
+        "{second}"
+    );
+    assert_eq!(
+        listed(&mut ws, &id).await["recent"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    fs::write(home.bin().join("release"), "").unwrap();
+    wait_until(20, "the run ends", async || {
+        (listed(&mut ws, &id).await["last_result"] != "working").then_some(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_run_that_was_missed_while_the_computer_slept_runs_once_inside_twelve_hours() {
+    let home = Home::new(&[
+        says("Morning."),
+        json!({"type": "turn.completed", "usage": {}}),
+    ]);
+    let mut broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let made = make_automation(
+        &mut ws,
+        json!({"interval_seconds": null, "schedule": {"kind": "daily", "time": "09:00"}}),
+    )
+    .await;
+    let id = made["automation_id"].clone();
+    assert_eq!(made["schedule"], json!({"kind": "daily", "time": "09:00"}));
+    assert!(made["next_run_at_ms"].as_i64().unwrap() > 0, "{made}");
+    broker.stop();
+    let eleven_hours_ago = now_ms() - 11 * 3_600_000;
+    edit_automations(&broker, |automation| {
+        automation["next_run_at_ms"] = json!(eleven_hours_ago)
+    });
+    broker.start().await;
+    let mut ws = pair(&broker).await;
+    let done = wait_until(20, "the missed run happens", async || {
+        let item = listed(&mut ws, &id).await;
+        (item["last_result"] == "done").then_some(item)
+    })
+    .await;
+    assert_eq!(done["recent"].as_array().unwrap().len(), 1, "{done}");
+    assert!(
+        done["next_run_at_ms"].as_i64().unwrap() > now_ms(),
+        "the next run is in the future: {done}"
+    );
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(
+        listed(&mut ws, &id).await["recent"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+        "it ran once"
+    );
+}
+
+#[tokio::test]
+async fn a_run_that_is_older_than_twelve_hours_is_skipped_and_waits_for_the_next_time() {
+    let home = Home::new(&[says("No."), json!({"type": "turn.completed", "usage": {}})]);
+    let mut broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let made = make_automation(
+        &mut ws,
+        json!({"interval_seconds": null, "schedule": {"kind": "weekdays", "time": "09:00"}}),
+    )
+    .await;
+    let id = made["automation_id"].clone();
+    broker.stop();
+    let thirteen_hours_ago = now_ms() - 13 * 3_600_000;
+    edit_automations(&broker, |automation| {
+        automation["next_run_at_ms"] = json!(thirteen_hours_ago)
+    });
+    broker.start().await;
+    let mut ws = pair(&broker).await;
+    let moved = wait_until(20, "the next time is set", async || {
+        let item = listed(&mut ws, &id).await;
+        (item["next_run_at_ms"].as_i64().unwrap() > now_ms()).then_some(item)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(moved["recent"], json!([]), "it did not run: {moved}");
+    assert_eq!(listed(&mut ws, &id).await["recent"], json!([]));
+}
+
+#[tokio::test]
+async fn an_automation_with_an_agent_that_is_not_installed_fails_in_plain_words() {
+    let home = Home::new(&[]);
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let made = make_automation(&mut ws, json!({"harness_id": "no-such-agent"})).await;
+    let id = made["automation_id"].clone();
+    let reply = rpc(&mut ws, "automation.run_now", json!({"automation_id": id})).await;
+    assert_eq!(reply["type"], "automation.run_now.error", "{reply}");
+    let item = listed(&mut ws, &id).await;
+    assert_eq!(item["run_state"], "failed", "{item}");
+    assert!(
+        item["last_error"]
+            .as_str()
+            .unwrap()
+            .contains("no-such-agent"),
+        "{item}"
+    );
+    assert_eq!(item["last_result"], "failed", "{item}");
+    let thread = &item["recent"][0]["thread_id"];
+    let detail = ok(&mut ws, "thread.get", json!({"thread_id": thread})).await;
+    let note = detail["messages"][0]["content"].as_str().unwrap();
+    assert!(
+        note.starts_with("This automation could not start."),
+        "{note}"
+    );
+}
+
+#[tokio::test]
+async fn an_automation_without_words_or_a_command_is_refused_and_a_bad_time_says_how_to_write_it() {
+    let home = Home::new(&[]);
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    for (payload, words) in [
+        (json!({"name": "Empty"}), "Write what the agent should do."),
+        (
+            json!({"name": "", "prompt": "x"}),
+            "Write a name for this automation.",
+        ),
+        (
+            json!({"name": "A", "prompt": "x", "schedule": {"kind": "daily", "time": "9am"}}),
+            "Write the time like 09:00.",
+        ),
+        (
+            json!({"name": "A", "prompt": "x", "schedule": {"kind": "days", "days": [], "time": "09:00"}}),
+            "Choose at least one day.",
+        ),
+        (
+            json!({"name": "A", "prompt": "x", "schedule": {"kind": "every_hours", "hours": 0}}),
+            "Hours must be from 1 to 168.",
+        ),
+        (
+            json!({"name": "A", "prompt": "x", "cwd": "/no/such/folder/anywhere"}),
+            "That folder does not exist",
+        ),
+        (
+            json!({"name": "A", "prompt": "x", "schedule": {"kind": "once", "at_ms": now_ms() - 60_000}}),
+            "That time has already passed. Choose a time that is still to come.",
+        ),
+    ] {
+        let reply = rpc(&mut ws, "automation.create", payload).await;
+        assert_eq!(reply["type"], "automation.create.error", "{reply}");
+        assert!(reply["error"].as_str().unwrap().contains(words), "{reply}");
+    }
+    let all = ok(&mut ws, "automation.list", json!({})).await;
+    assert_eq!(all["automations"], json!([]), "nothing was saved");
+}
+
+#[tokio::test]
+async fn changing_the_time_moves_the_next_run_and_turning_it_on_again_sets_a_new_one() {
+    let home = Home::new(&[]);
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let made = make_automation(
+        &mut ws,
+        json!({"interval_seconds": null, "schedule": {"kind": "daily", "time": "09:00"}}),
+    )
+    .await;
+    let id = made["automation_id"].clone();
+    let before = made["next_run_at_ms"].as_i64().unwrap();
+    let changed = ok(
+        &mut ws,
+        "automation.update",
+        json!({"automation_id": id, "patch": {"schedule": {"kind": "every_hours", "hours": 2}}}),
+    )
+    .await;
+    let after = changed["automation"]["next_run_at_ms"].as_i64().unwrap();
+    assert_ne!(after, before);
+    assert!(
+        after - now_ms() > 119 * 60_000 && after - now_ms() <= 120 * 60_000,
+        "{changed}"
+    );
+    assert_eq!(
+        changed["automation"]["schedule"],
+        json!({"kind": "every_hours", "hours": 2})
+    );
+    assert_eq!(changed["automation"]["interval_seconds"], Value::Null);
+    let bad = rpc(
+        &mut ws,
+        "automation.update",
+        json!({"automation_id": id, "patch": {"prompt": "  "}}),
+    )
+    .await;
+    assert_eq!(bad["type"], "automation.update.error", "{bad}");
+    assert_eq!(bad["error"], "Write what the agent should do.");
+}
+
+#[tokio::test]
+async fn a_one_time_run_turns_itself_off_after_it_ran() {
+    let home = Home::new(&[
+        says("Once."),
+        json!({"type": "turn.completed", "usage": {}}),
+    ]);
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let soon = now_ms() + 2000;
+    let made = make_automation(
+        &mut ws,
+        json!({"interval_seconds": null, "schedule": {"kind": "once", "at_ms": soon}}),
+    )
+    .await;
+    let id = made["automation_id"].clone();
+    assert_eq!(made["next_run_at_ms"], json!(soon));
+    let done = wait_until(20, "the one time run ends", async || {
+        let item = listed(&mut ws, &id).await;
+        (item["last_result"] == "done").then_some(item)
+    })
+    .await;
+    assert_eq!(done["enabled"], false, "{done}");
+    assert_eq!(done["next_run_at_ms"], Value::Null, "{done}");
+}

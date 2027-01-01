@@ -149,17 +149,43 @@ export interface Project {
   created_at_ms?: number;
 }
 
+/** Day numbers count from Monday (0) to Sunday (6), the same as the broker. */
+export type AutomationSchedule =
+  | { kind: "daily" | "weekdays"; time: string }
+  | { kind: "days"; days: number[]; time: string }
+  | { kind: "every_hours"; hours: number }
+  | { kind: "once"; at_ms: number };
+
+export type AutomationResult = "waiting for approval" | "working" | "done" | "stopped" | "failed" | "gone";
+
+export interface AutomationRecent {
+  thread_id: string | null;
+  run_id: string | null;
+  at_ms: number;
+  result: AutomationResult;
+}
+
 export interface Automation {
   automation_id: string;
   name: string;
   prompt: string;
   argv: string[] | null;
   cwd: string;
-  interval_seconds: number;
+  harness_id?: string | null;
+  model_id?: string | null;
+  effort_id?: string | null;
+  can_change_files?: boolean;
+  schedule?: AutomationSchedule | null;
+  /** Only older automations that repeat after a number of seconds have this. */
+  interval_seconds: number | null;
   enabled: boolean;
   created_at_ms: number;
   last_run_at_ms: number | null;
-  next_run_at_ms: number;
+  next_run_at_ms: number | null;
+  run_state?: string;
+  last_error?: string | null;
+  last_result?: AutomationResult | null;
+  recent?: AutomationRecent[];
 }
 
 export interface SkillInventory {

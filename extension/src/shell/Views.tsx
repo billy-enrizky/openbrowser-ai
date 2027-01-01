@@ -25,7 +25,7 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { Badge, Button, Card, CardHeader, EmptyState, Field, InlineMeta, Input, Select, ShowMore, Skeleton } from "../components/ui";
+import { Badge, Button, Card, CardHeader, EmptyState, Field, Input, Select, ShowMore, Skeleton } from "../components/ui";
 import { ExternalLink } from "../components/ExternalLink";
 import { RichText } from "../components/RichText";
 import { isRichText } from "../lib/rich-text";
@@ -34,7 +34,7 @@ import { activeProfileForHarness, defaultSelectionForHarness, GIT_NETWORK_TIMEOU
 import { useWorkspaceStore } from "../state/store";
 import { captureMentionPageSnapshot } from "../lib/chrome";
 import { isActiveSubagent, mergeSubagent, mergeSubagentList, subagentStatusLabel } from "../lib/subagents";
-import { eventLabel, type AgentRun, type Automation, type Project, type RunSubagent, type Worktree, type RunTool, type Thread, type ThreadMessage, type ThreadQueueState } from "../lib/workspace-types";
+import { eventLabel, type AgentRun, type Project, type RunSubagent, type Worktree, type RunTool, type Thread, type ThreadMessage, type ThreadQueueState } from "../lib/workspace-types";
 import { WorktreeCard } from "./WorktreeCard";
 import { TabMentionPicker } from "./TabMentionPicker";
 import { TabActivityPanel } from "./TabActivityPanel";
@@ -2158,150 +2158,6 @@ export function ProjectsView({
           </Button>
         </div>
       </Card>
-    </div>
-  );
-}
-
-export function AutomationsView({ broker }: { broker: BrokerClient }) {
-  const [automations, setAutomations] = useState<Automation[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<{ scope: "list" | "action"; message: string } | null>(null);
-  const [creating, setCreating] = useState(false);
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [name, setName] = useState("");
-  const [prompt, setPrompt] = useState("");
-  const [argv, setArgv] = useState("");
-  const [cwd, setCwd] = useState("");
-  const [interval, setInterval] = useState("3600");
-  const loadSequence = useRef(0);
-  const load = useCallback(async () => {
-    const sequence = ++loadSequence.current;
-    setLoading(true);
-    try {
-      const result = await broker.request("automation.list");
-      if (sequence !== loadSequence.current) return;
-      setAutomations(Array.isArray(result?.automations) ? result.automations : []);
-      setError((current) => (current?.scope === "list" ? null : current));
-    } catch (caught) {
-      if (sequence !== loadSequence.current) return;
-      setError({ scope: "list", message: userErrorMessage(caught, "Could not load automations.") });
-    } finally {
-      if (sequence === loadSequence.current) setLoading(false);
-    }
-  }, [broker]);
-  useEffect(() => {
-    if (broker.status !== "connected") {
-      setLoading(false);
-      return;
-    }
-    void load();
-    return () => {
-      loadSequence.current += 1;
-    };
-  }, [broker.status, load]);
-  const create = async () => {
-    setCreating(true);
-    try {
-      await broker.request("automation.create", {
-        name,
-        prompt,
-        argv: argv.trim() ? argv.trim().split(" ") : null,
-        cwd,
-        interval_seconds: Number(interval),
-        enabled: true,
-      });
-      setName("");
-      setPrompt("");
-      setArgv("");
-      setError(null);
-      await load();
-      toast.success("Automation scheduled. Each run creates a thread and an approval request.");
-    } catch (caught) {
-      const message = userErrorMessage(caught, "Could not create the automation.");
-      setError({ scope: "action", message });
-      toast.error(message);
-    } finally {
-      setCreating(false);
-    }
-  };
-  const toggle = async (automation: Automation) => {
-    setBusyId(automation.automation_id);
-    try {
-      await broker.request("automation.update", {
-        automation_id: automation.automation_id,
-        patch: { enabled: !automation.enabled },
-      });
-      setError(null);
-      await load();
-    } catch (caught) {
-      const message = userErrorMessage(caught, automation.enabled ? "Could not pause the automation." : "Could not resume the automation.");
-      setError({ scope: "action", message });
-      toast.error(message);
-    } finally {
-      setBusyId(null);
-    }
-  };
-  const remove = async (automation: Automation) => {
-    setBusyId(automation.automation_id);
-    try {
-      await broker.request("automation.delete", { automation_id: automation.automation_id });
-      setError(null);
-      await load();
-      toast.success("Automation deleted");
-    } catch (caught) {
-      const message = userErrorMessage(caught, "Could not delete the automation.");
-      setError({ scope: "action", message });
-      toast.error(message);
-    } finally {
-      setBusyId(null);
-    }
-  };
-  return (
-    <div className="view-stack">
-      <header className="view-header">
-        <h1>Scheduled work and bots</h1>
-        <Button variant="secondary" data-testid="automations-refresh" loading={loading} disabled={loading} onClick={() => void load()}>Refresh</Button>
-      </header>
-      {error ? (
-        <div className="resource-state resource-state-error" role="alert" data-testid="automations-error">
-          <span>{error.message}</span>
-          {error.scope === "list" ? (
-            <Button variant="secondary" size="sm" data-testid="automations-retry" loading={loading} onClick={() => void load()}>Retry</Button>
-          ) : (
-            <Button variant="secondary" size="sm" data-testid="automations-error-dismiss" onClick={() => setError(null)}>Dismiss</Button>
-          )}
-        </div>
-      ) : null}
-      <Card>
-        <CardHeader title="Create automation" />
-        <div className="form-grid">
-          <Field label="Name" htmlFor="automation-name"><Input id="automation-name" value={name} onChange={(event) => setName(event.target.value)} /></Field>
-          <Field label="Interval seconds" htmlFor="automation-interval"><Input id="automation-interval" type="number" min={5} value={interval} onChange={(event) => setInterval(event.target.value)} /></Field>
-          <Field label="Working directory" htmlFor="automation-cwd"><Input id="automation-cwd" value={cwd} onChange={(event) => setCwd(event.target.value)} /></Field>
-          <Field label="Command" htmlFor="automation-argv" help="Space-separated arguments for a simple command. Complex commands should use the terminal composer."><Input id="automation-argv" value={argv} onChange={(event) => setArgv(event.target.value)} /></Field>
-        </div>
-        <Field label="Prompt" htmlFor="automation-prompt"><textarea id="automation-prompt" rows={3} value={prompt} onChange={(event) => setPrompt(event.target.value)} /></Field>
-        <div className="button-row"><Button variant="primary" onClick={() => void create()} disabled={!name.trim() || creating} loading={creating}>Create automation</Button></div>
-      </Card>
-      {loading && automations.length === 0 ? <Skeleton rows={4} label="Loading automations" /> : null}
-      {!loading && !error && automations.length === 0 ? <EmptyState title={broker.status === "connected" ? "No automations" : "Connect the runtime to load automations"} /> : null}
-      <div className="card-grid">
-        {automations.map((automation) => (
-          <Card key={automation.automation_id}>
-            <CardHeader title={automation.name} />
-            <InlineMeta className="muted">
-              <span className="status-text">{automation.enabled ? "Enabled" : "Paused"}</span>
-              <span>Every {automation.interval_seconds} seconds</span>
-            </InlineMeta>
-            {automation.prompt ? <p>{automation.prompt}</p> : null}
-            {automation.argv ? <code>{automation.argv.join(" ")}</code> : null}
-            <div className="button-row">
-              <Button size="sm" variant="secondary" onClick={() => void toggle(automation)} loading={busyId === automation.automation_id}>{automation.enabled ? "Pause" : "Resume"}</Button>
-              <Button size="sm" variant="danger" onClick={() => void remove(automation)} loading={busyId === automation.automation_id}>Delete</Button>
-            </div>
-          </Card>
-        ))}
-      </div>
     </div>
   );
 }

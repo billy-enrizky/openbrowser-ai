@@ -34,7 +34,8 @@ import { ViewsMenu } from "./ViewsMenu";
 import { HistoryView } from "./HistoryView";
 import { inspectorSlug, inspectorTabOf, type InspectorTab } from "./inspector-tabs";
 import { RightInspector, type ChangesPart } from "./RightInspector";
-import { AutomationsView, ProjectsView, ThreadsView } from "./Views";
+import { AutomationsView } from "./AutomationsView";
+import { ProjectsView, ThreadsView } from "./Views";
 
 class ViewErrorBoundary extends Component<
   { label: string; children: ReactNode; resetKey?: string },
@@ -1243,7 +1244,7 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
             ) : null}
             {activeView === "threads" && showReminder ? <SetupReminder onResume={() => void setup.resume()} /> : null}
             {activeView === "threads" && !showReminder ? <ThreadsView key={activeThreadId ?? "none"} broker={broker} thread={activeThread} onNeedsSetup={needsSetup} onRefresh={refreshThreads} onRunTerminal={() => openInspector("Terminal")} onOpenWorkers={() => openInspector("Workers")} onOpenBrowser={() => openInspector("Browser")} onRunChange={(run) => setRunState({ status: run.status, runId: run.run_id, usage: usageBreakdown(run.usage) })} /> : null}
-            {activeView === "automations" ? <AutomationsView broker={broker} /> : null}
+            {activeView === "automations" ? <AutomationsView broker={broker} onOpenThread={(threadId) => { openThread(threadId); void refreshThreads(); }} /> : null}
             {activeView === "history" ? <HistoryView key={historyQuery} broker={broker} initialQuery={historyQuery} onOpenThread={(threadId) => { openThread(threadId); void refreshThreads(); }} /> : null}
           </ViewErrorBoundary>
         </main>

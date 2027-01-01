@@ -9,6 +9,7 @@ mod preinstall;
 mod projects;
 mod python_data;
 mod remote_transport;
+mod schedule;
 mod secrets;
 mod server;
 mod setup;
@@ -17,6 +18,7 @@ mod state_stores;
 mod store;
 mod terminal;
 mod tls;
+mod zone;
 
 use clap::Parser;
 use openbrowser_broker_core::protocol::{is_loopback_host, valid_extension_id};
