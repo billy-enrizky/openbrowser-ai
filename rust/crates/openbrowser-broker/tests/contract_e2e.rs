@@ -535,15 +535,6 @@ async fn terminal_replies_have_the_fields_the_terminal_page_reads() {
     assert_eq!(stop["leader_alive"], false, "{stopped}");
 }
 
-fn edit_automations(broker: &SpawnedBroker, change: impl Fn(&mut Value)) {
-    let path = broker.data_dir().join("automations.json");
-    let mut saved: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-    for automation in saved["data"].as_object_mut().unwrap().values_mut() {
-        change(automation);
-    }
-    fs::write(&path, saved.to_string()).unwrap();
-}
-
 async fn events_named(ws: &mut Ws, name: &str) -> Vec<Value> {
     let reply = rpc(ws, "events.since", json!({"since": 0})).await;
     assert_eq!(reply["payload"]["has_more"], false);
@@ -711,7 +702,12 @@ async fn automation_run_intent_is_marked_in_doubt_after_restart() {
     let home = TempDir::new().unwrap();
     let mut broker = start_broker(home.path()).await;
     let mut ws = pair(&broker).await;
-    rpc(&mut ws, "automation.create", json!({"name": "Daily"})).await;
+    rpc(
+        &mut ws,
+        "automation.create",
+        json!({"name": "Daily", "prompt": "Say hello"}),
+    )
+    .await;
     broker.stop();
     edit_automations(&broker, |automation| {
         automation["run_state"] = json!("running")

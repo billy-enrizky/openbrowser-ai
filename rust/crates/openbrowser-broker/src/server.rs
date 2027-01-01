@@ -3475,6 +3475,62 @@ fn prompt_with_earlier_messages(
     )
 }
 
+/// What a due automation asks for. No page is connected when it starts.
+pub struct AutomationRun {
+    pub thread_id: String,
+    pub prompt: String,
+    pub harness_id: Option<String>,
+    pub model_id: Option<String>,
+    pub effort_id: Option<String>,
+    pub permission_mode: String,
+    pub cwd: Option<String>,
+    pub automation_id: String,
+}
+
+/// Starts the agent of an automation in its new thread. The agent is the one that the automation
+/// names, or else the first agent that is installed.
+pub async fn start_automation_run(
+    state: Arc<Mutex<BrokerState>>,
+    terminals: Arc<Mutex<TerminalManager>>,
+    run: AutomationRun,
+) -> Result<Value, (String, String)> {
+    let harness_id = match run.harness_id {
+        Some(id) => id,
+        None => {
+            let s = state.lock().await;
+            let first = s.registry.capabilities().into_iter().find(|h| h.available);
+            first.map(|h| h.id).ok_or_else(|| {
+                map_err("No agent is installed. Install an agent, then run this again.".into())
+            })?
+        }
+    };
+    spawn_thread_run(
+        state,
+        terminals,
+        RunStartSpec {
+            thread_id: run.thread_id,
+            prompt: run.prompt,
+            harness_id: Some(harness_id),
+            profile_id: None,
+            model_id: run.model_id,
+            effort_id: run.effort_id,
+            permission_mode: Some(run.permission_mode),
+            cwd: run.cwd,
+            timeout_seconds: crate::automations::AGENT_RUN_TIMEOUT_SECONDS,
+            client_id: None,
+            queued_queue_id: None,
+            orchestrator_id: None,
+            worker_id: None,
+            surface: None,
+            provenance: Some(json!({"kind": "automation", "automation_id": run.automation_id})),
+            retry_of_run_id: None,
+            several_agents: None,
+            mention_context: None,
+        },
+    )
+    .await
+}
+
 fn spawn_thread_run(
     state: Arc<Mutex<BrokerState>>,
     terminals: Arc<Mutex<TerminalManager>>,
@@ -8408,70 +8464,48 @@ async fn dispatch_rpc(
         }
         "automation.list" => {
             let s = state.lock().await;
-            let mut automations: Vec<Value> = s.domain.automations.values().cloned().collect();
+            let mut automations: Vec<Value> = s
+                .domain
+                .automations
+                .values()
+                .map(|automation| crate::automations::with_results(automation, &s.domain.runs))
+                .collect();
+            // The next run comes first. An automation with no next run goes last.
             automations.sort_by_key(|item| {
                 item.get("next_run_at_ms")
                     .and_then(Value::as_i64)
-                    .unwrap_or(0)
+                    .unwrap_or(i64::MAX)
             });
             Ok(json!({"automations": automations}))
         }
         "automation.create" => {
             let mut s = state.lock().await;
-            let name = payload
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .chars()
-                .take(120)
-                .collect::<String>();
-            if name.is_empty() {
-                return Err(map_err("automation name is required".into()));
-            }
-            let interval = payload
-                .get("interval_seconds")
-                .and_then(Value::as_i64)
-                .unwrap_or(3600);
-            if !(5..=31_536_000).contains(&interval) {
-                return Err(map_err(
-                    "interval_seconds must be between 5 and 31536000".into(),
-                ));
-            }
-            let argv = payload.get("argv").cloned().unwrap_or(Value::Null);
-            if !argv.is_null() {
-                let valid = argv
-                    .as_array()
-                    .map(|items| {
-                        items
-                            .iter()
-                            .all(|item| item.as_str().map(|s| !s.is_empty()).unwrap_or(false))
-                    })
-                    .unwrap_or(false);
-                if !valid {
-                    return Err(map_err("argv must be a string array".into()));
-                }
-            }
+            let input = payload.as_object().cloned().unwrap_or_default();
+            let fields = crate::automations::read_fields(&input, None).map_err(map_err)?;
             let id = new_id();
             let now = now_ms();
-            let rec = json!({
+            let mut rec = json!({
                 "automation_id": id,
-                "name": name,
-                "prompt": payload
-                    .get("prompt")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .chars()
-                    .take(10_000)
-                    .collect::<String>(),
-                "argv": argv,
-                "cwd": payload.get("cwd").and_then(Value::as_str).unwrap_or(""),
-                "interval_seconds": interval,
-                "enabled": payload.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+                "name": "",
+                "prompt": "",
+                "argv": Value::Null,
+                "cwd": "",
+                "harness_id": Value::Null,
+                "model_id": Value::Null,
+                "effort_id": Value::Null,
+                "can_change_files": false,
+                "schedule": Value::Null,
+                "interval_seconds": Value::Null,
+                "enabled": true,
                 "created_at_ms": now,
                 "last_run_at_ms": Value::Null,
-                "next_run_at_ms": now + interval * 1000,
+                "next_run_at_ms": Value::Null,
+                "history": [],
             });
+            for (key, value) in fields {
+                rec[key] = value;
+            }
+            crate::automations::reschedule(&mut rec, now);
             s.domain.automations.insert(id.clone(), rec.clone());
             s.domain.save_automations().map_err(map_err)?;
             let _ = s.emit_event("automation.created", json!({"automation": rec}));
@@ -8489,41 +8523,46 @@ async fn dispatch_rpc(
                 .and_then(Value::as_object)
                 .cloned()
                 .unwrap_or_default();
-            let Some(rec) = s.domain.automations.get(id).cloned() else {
+            let Some(saved) = s.domain.automations.get(id).cloned() else {
                 return Err(map_err("unknown automation".into()));
             };
-            let Some(obj) = rec.as_object() else {
-                return Err(map_err("unknown automation".into()));
-            };
-            let mut next = obj.clone();
-            if let Some(enabled) = patch.get("enabled") {
-                let Some(flag) = enabled.as_bool() else {
-                    return Err(map_err("enabled must be a boolean".into()));
-                };
-                next.insert("enabled".into(), Value::Bool(flag));
+            let fields = crate::automations::read_fields(&patch, Some(&saved)).map_err(map_err)?;
+            let changes_time =
+                fields.contains_key("schedule") || fields.contains_key("interval_seconds");
+            let turns_on = fields.get("enabled") == Some(&json!(true)) && saved["enabled"] != true;
+            let mut updated = saved;
+            for (key, value) in fields {
+                updated[key] = value;
             }
-            if let Some(interval) = patch.get("interval_seconds") {
-                let Some(secs) = interval.as_i64() else {
-                    return Err(map_err("invalid interval_seconds".into()));
-                };
-                if !(5..=31_536_000).contains(&secs) {
-                    return Err(map_err("invalid interval_seconds".into()));
-                }
-                next.insert("interval_seconds".into(), json!(secs));
-                next.insert("next_run_at_ms".into(), json!(now_ms() + secs * 1000));
+            if changes_time || turns_on {
+                crate::automations::reschedule(&mut updated, now_ms());
             }
-            if let Some(name) = patch.get("name").and_then(Value::as_str) {
-                let clean: String = name.trim().chars().take(120).collect();
-                if clean.is_empty() {
-                    return Err(map_err("automation name is required".into()));
-                }
-                next.insert("name".into(), json!(clean));
-            }
-            let updated = Value::Object(next);
             s.domain.automations.insert(id.to_string(), updated.clone());
             s.domain.save_automations().map_err(map_err)?;
             let _ = s.emit_event("automation.updated", json!({"automation": updated}));
             Ok(json!({"automation": updated}))
+        }
+        "automation.run_now" => {
+            let id = payload
+                .get("automation_id")
+                .or_else(|| payload.get("id"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if !state.lock().await.domain.automations.contains_key(&id) {
+                return Err(map_err("unknown automation".into()));
+            }
+            crate::automations::run(&state, &terminals, &id, true)
+                .await
+                .map_err(map_err)?;
+            let s = state.lock().await;
+            let automation = s
+                .domain
+                .automations
+                .get(&id)
+                .cloned()
+                .unwrap_or(Value::Null);
+            Ok(json!({"automation": crate::automations::with_results(&automation, &s.domain.runs)}))
         }
         "automation.delete" => {
             let mut s = state.lock().await;

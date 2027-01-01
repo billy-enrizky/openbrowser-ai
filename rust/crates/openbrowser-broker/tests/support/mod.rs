@@ -418,3 +418,21 @@ where
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
+
+/// Changes every saved automation while the broker is stopped.
+pub fn edit_automations(broker: &SpawnedBroker, change: impl Fn(&mut Value)) {
+    let path = broker.data_dir().join("automations.json");
+    let mut saved: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    for automation in saved["data"].as_object_mut().unwrap().values_mut() {
+        change(automation);
+    }
+    fs::write(&path, saved.to_string()).unwrap();
+}
+
+/// The clock of the test, in milliseconds since 1970.
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
