@@ -4426,6 +4426,86 @@ body {
   white-space: nowrap;
 }
 
+.thread-title-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 280px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: text;
+}
+
+.thread-title-button strong {
+  max-width: none;
+  transition: background-color 120ms var(--ease-out);
+}
+
+.thread-title-button svg {
+  flex: none;
+  color: var(--muted);
+  opacity: 0;
+  transition: opacity 120ms var(--ease-out);
+}
+
+.thread-title-button:hover strong {
+  background: var(--border);
+}
+
+.thread-title-button:hover svg,
+.thread-title-button:focus-visible svg {
+  opacity: 1;
+}
+
+.thread-title-button:active {
+  transform: scale(0.98);
+}
+
+.thread-title-edit {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 320px;
+  color: var(--muted);
+}
+
+.thread-title-input {
+  width: min(320px, 100%);
+  min-width: 140px;
+  padding: 4px 10px;
+  border: 1px solid var(--focus);
+  border-radius: 8px;
+  background: var(--raised);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.thread-title-edit[data-phase="saving"] .thread-title-input {
+  opacity: 0.7;
+}
+
+@media (hover: none) {
+  .thread-title-button svg {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .thread-title-button strong,
+  .thread-title-button svg {
+    transition: none;
+  }
+}
+
 .thread-branch {
   max-width: 150px;
   padding: 0;
