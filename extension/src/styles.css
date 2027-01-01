@@ -8316,7 +8316,11 @@ time.history-meta {
 
 .choice-item[data-highlighted] {
   background: var(--raised);
-  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
+.choice-item:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 
 .choice-item__icon {
@@ -8357,7 +8361,7 @@ time.history-meta {
   .choice-chip {
     min-height: 36px;
   }
-  .choice-chip[data-testid="thread-model-select"] .choice-chip__value {
+  .choice-chip--model .choice-chip__value {
     max-width: 12ch;
   }
   .choice-popup {
