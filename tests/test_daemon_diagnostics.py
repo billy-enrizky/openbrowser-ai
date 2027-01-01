@@ -1,6 +1,7 @@
 """Tests for daemon socket and orphan-process diagnostics."""
 
 import socket
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -33,13 +34,67 @@ def test_daemon_scan_runs_psutil_when_linux_prefilter_finds_candidates(tmp_path,
 	daemon.username.return_value = 'me'
 	daemon.create_time.return_value = 100.0
 	daemon.environ.return_value = {'OPENBROWSER_SOCKET': str(tmp_path / 'daemon.sock')}
+	constructed: list[int | None] = []
+
+	def process(pid=None):
+		constructed.append(pid)
+		return current if pid is None else daemon
+
 	with (
-		patch.object(diagnostics.psutil, 'Process', return_value=current),
-		patch.object(diagnostics.psutil, 'process_iter', return_value=[daemon]) as iterate,
+		patch.object(diagnostics.psutil, 'Process', side_effect=process),
+		patch.object(diagnostics.psutil, 'process_iter', side_effect=AssertionError('must not scan all processes')),
 	):
 		rows = diagnostics.daemon_processes()
 	assert [row['pid'] for row in rows] == [123]
-	iterate.assert_called_once_with(['pid'])
+	assert constructed == [None, 123]
+
+
+def test_daemon_processes_uses_given_candidates_without_prefilters(tmp_path, monkeypatch):
+	def fail(*args, **kwargs):
+		raise AssertionError('prefilter must not run for explicit candidates')
+
+	monkeypatch.setattr(diagnostics, '_linux_daemon_candidates', fail)
+	monkeypatch.setattr(diagnostics, '_macos_daemon_candidates', fail)
+	current = MagicMock(username=MagicMock(return_value='me'))
+	daemon = MagicMock(pid=55)
+	daemon.cmdline.return_value = ['python', '-m', diagnostics.DAEMON_MODULE]
+	daemon.username.return_value = 'me'
+	daemon.create_time.return_value = 100.0
+	daemon.environ.return_value = {'OPENBROWSER_SOCKET': str(tmp_path / 'daemon.sock')}
+	with (
+		patch.object(diagnostics.psutil, 'Process', side_effect=lambda pid=None: current if pid is None else daemon),
+		patch.object(diagnostics.psutil, 'process_iter', side_effect=AssertionError('must not scan all processes')),
+	):
+		rows = diagnostics.daemon_processes([55])
+	assert [row['pid'] for row in rows] == [55]
+
+
+def test_daemon_processes_skips_a_vanished_candidate(tmp_path):
+	current = MagicMock(username=MagicMock(return_value='me'))
+	daemon = MagicMock(pid=56)
+	daemon.cmdline.return_value = ['python', '-m', diagnostics.DAEMON_MODULE]
+	daemon.username.return_value = 'me'
+	daemon.create_time.return_value = 100.0
+	daemon.environ.return_value = {'OPENBROWSER_SOCKET': str(tmp_path / 'daemon.sock')}
+
+	def process(pid=None):
+		if pid is None:
+			return current
+		if pid == 55:
+			raise psutil.NoSuchProcess(pid)
+		return daemon
+
+	with (
+		patch.object(diagnostics.psutil, 'Process', side_effect=process),
+		patch.object(diagnostics.psutil, 'process_iter', side_effect=AssertionError('must not scan all processes')),
+	):
+		rows = diagnostics.daemon_processes([55, 56])
+	assert [row['pid'] for row in rows] == [56]
+
+
+def test_daemon_processes_empty_candidates_returns_before_psutil_import(monkeypatch):
+	monkeypatch.setitem(sys.modules, 'psutil', None)
+	assert diagnostics.daemon_processes([]) == []
 
 
 def test_daemon_scan_defers_metadata_until_candidate_matches(tmp_path):

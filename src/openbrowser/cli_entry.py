@@ -1005,20 +1005,23 @@ def _daemon_list_fast_path(argv: list[str]) -> bool:
         else:
             os.environ["OPENBROWSER_SOCKET"] = original_socket
     processes = None
+    linux_candidates = None
     if sys.platform.startswith("linux"):
         from openbrowser.daemon_scan import linux_daemon_candidates
 
-        if linux_daemon_candidates() == []:
+        linux_candidates = linux_daemon_candidates()
+        if linux_candidates == []:
             processes = []
     elif sys.platform == "darwin":
-        from openbrowser.daemon_scan import macos_daemon_candidates
+        from openbrowser.daemon_scan import macos_daemon_process_rows
 
-        if macos_daemon_candidates() == []:
-            processes = []
+        processes = macos_daemon_process_rows()
     if processes is None:
         from openbrowser.daemon.diagnostics import daemon_processes
 
-        processes = daemon_processes()
+        processes = (
+            daemon_processes(linux_candidates) if linux_candidates is not None else daemon_processes()
+        )
     print(_daemon_json_dumps({"sockets": results, "processes": processes}))
     return True
 

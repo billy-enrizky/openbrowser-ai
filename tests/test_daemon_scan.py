@@ -156,12 +156,63 @@ def test_linux_nonempty_scan_falls_back_to_daemon_processes(monkeypatch, tmp_pat
     monkeypatch.setenv("OPENBROWSER_SOCKET", str(tmp_path / "missing.sock"))
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(daemon_scan, "linux_daemon_candidates", lambda *args, **kwargs: [4321])
-    monkeypatch.setattr(diagnostics, "daemon_processes", lambda: [{"pid": 4321}])
+    seen: list[list[int] | None] = []
+
+    def fake_daemon_processes(candidates=None):
+        seen.append(candidates)
+        return [{"pid": 4321}]
+
+    monkeypatch.setattr(diagnostics, "daemon_processes", fake_daemon_processes)
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         handled = cli_entry._daemon_list_fast_path(["openbrowser-ai", "daemon", "list"])
     assert handled is True
     assert json.loads(out.getvalue())["processes"] == [{"pid": 4321}]
+    assert seen == [[4321]]
+
+
+def test_darwin_rows_scan_prints_processes_without_psutil_fallback(monkeypatch, tmp_path):
+    import openbrowser.daemon.diagnostics as diagnostics
+    from openbrowser import cli_entry
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("OPENBROWSER_SOCKET", str(tmp_path / "missing.sock"))
+    monkeypatch.setattr(sys, "platform", "darwin")
+    rows = [{"pid": 77, "socket": None, "socket_known": False, "socket_exists": False, "socket_live": True}]
+    monkeypatch.setattr(daemon_scan, "macos_daemon_process_rows", lambda: rows)
+
+    def fail_daemon_processes(*args, **kwargs):
+        raise AssertionError("psutil fallback must not run when macOS rows resolve")
+
+    monkeypatch.setattr(diagnostics, "daemon_processes", fail_daemon_processes)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        handled = cli_entry._daemon_list_fast_path(["openbrowser-ai", "daemon", "list"])
+    assert handled is True
+    assert json.loads(out.getvalue())["processes"] == rows
+
+
+def test_darwin_rows_scan_falls_back_when_kernel_reads_decline(monkeypatch, tmp_path):
+    import openbrowser.daemon.diagnostics as diagnostics
+    from openbrowser import cli_entry
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("OPENBROWSER_SOCKET", str(tmp_path / "missing.sock"))
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(daemon_scan, "macos_daemon_process_rows", lambda: None)
+    seen: list[list[int] | None] = []
+
+    def fake_daemon_processes(candidates=None):
+        seen.append(candidates)
+        return [{"pid": 88}]
+
+    monkeypatch.setattr(diagnostics, "daemon_processes", fake_daemon_processes)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        handled = cli_entry._daemon_list_fast_path(["openbrowser-ai", "daemon", "list"])
+    assert handled is True
+    assert json.loads(out.getvalue())["processes"] == [{"pid": 88}]
+    assert seen == [None]
 
 
 def test_diagnostics_scan_skips_socket_and_psutil_when_no_candidates():
