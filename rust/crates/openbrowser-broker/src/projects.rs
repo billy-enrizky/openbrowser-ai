@@ -3532,7 +3532,7 @@ mod tests {
         let d = root.join("d");
         fs::create_dir_all(&d).unwrap();
         fs::write(d.join("keep.txt"), "x\n").unwrap();
-        rollback_created_dirs(&[d.clone()]);
+        rollback_created_dirs(std::slice::from_ref(&d));
         assert!(d.exists(), "non-empty folder kept");
         fs::remove_dir_all(&root).unwrap();
     }
