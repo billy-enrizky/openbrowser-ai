@@ -78,11 +78,16 @@ def _windows_daemon_is_listening(pid: int) -> bool:
     return False
 
 
-def daemon_processes() -> list[dict[str, Any]]:
-    """Return this user's OpenBrowser daemon processes and their socket context."""
-    candidates = _linux_daemon_candidates()
+def daemon_processes(candidates: list[int] | None = None) -> list[dict[str, Any]]:
+    """Return this user's OpenBrowser daemon processes and their socket context.
+
+    When ``candidates`` is given, only those PIDs are inspected instead of
+    running a full ``psutil.process_iter`` scan.
+    """
     if candidates is None:
-        candidates = _macos_daemon_candidates()
+        candidates = _linux_daemon_candidates()
+        if candidates is None:
+            candidates = _macos_daemon_candidates()
     if candidates is not None and not candidates:
         return []
     import psutil
@@ -93,7 +98,16 @@ def daemon_processes() -> list[dict[str, Any]]:
         return []
 
     rows: list[dict[str, Any]] = []
-    for process in psutil.process_iter(['pid']):
+
+    def _candidate_processes(pids: list[int]):
+        for pid in pids:
+            try:
+                yield psutil.Process(pid)
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
+                continue
+
+    processes = psutil.process_iter(['pid']) if candidates is None else _candidate_processes(candidates)
+    for process in processes:
         try:
             # Optional process reads belong inside this candidate's error boundary.
             cmdline = process.cmdline() or []

@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import ctypes
+import os
+import socket
 import struct
 import sys
+import time
+from pathlib import Path
 
 import pytest
 
@@ -623,3 +627,275 @@ print("FLAGS", "ctypes" in sys.modules, "types" in sys.modules, "struct" in sys.
     lines = dict(line.split(" ", 1) for line in proc.stdout.strip().splitlines())
     assert lines["FLAGS"] == "False False False True"
     assert lines["SELF"] in lines["PIDS"]
+
+
+def _bsdinfo(ruid: int, sec: int, usec: int, size: int = daemon_scan.DARWIN_PROC_BSDINFO_SIZE) -> bytes:
+    raw = bytearray(size)
+    struct.pack_into("<I", raw, daemon_scan.DARWIN_PROC_BSDINFO_RUID_OFFSET, ruid)
+    struct.pack_into("<Q", raw, daemon_scan.DARWIN_PROC_BSDINFO_START_SEC_OFFSET, sec)
+    struct.pack_into("<Q", raw, daemon_scan.DARWIN_PROC_BSDINFO_START_USEC_OFFSET, usec)
+    return bytes(raw)
+
+
+def test_parse_procargs2_parts_returns_env_block_after_argv():
+    trailing = b"OPENBROWSER_SOCKET=/tmp/one.sock\0HOME=/tmp\0"
+    block = _procargs2_block(["python3", "-m", "openbrowser.daemon.server"], trailing=trailing)
+    parsed = daemon_scan._parse_procargs2_parts(block)
+    assert parsed is not None
+    arguments, env_block = parsed
+    assert arguments == ["python3", "-m", "openbrowser.daemon.server"]
+    assert env_block == trailing
+
+
+def test_parse_procargs2_parts_rejects_malformed_blocks():
+    assert daemon_scan._parse_procargs2_parts(b"") is None
+    assert daemon_scan._parse_procargs2_parts((2).to_bytes(4, "little") + b"python3\0-m\0") is None
+    assert daemon_scan._parse_procargs2_parts((0).to_bytes(4, "little") + b"python3\0") == ([], b"")
+
+
+def test_parse_environ_block_matches_psutil_rules():
+    parse = daemon_scan._parse_environ_block
+    assert parse("") == {}
+    assert parse("\0A=1\0") == {}
+    assert parse("A=1\0\0B=2\0") == {"A": "1"}
+    assert parse("A=1\0B=2\0") == {"A": "1", "B": "2"}
+    assert parse("NO_EQUALS\0A=1\0") == {"A": "1"}
+    assert parse("=leading\0A=1\0") == {"A": "1"}
+    assert parse("A=1=2\0") == {"A": "1=2"}
+    assert parse("A=1\0trailing") == {"A": "1"}
+    assert parse("A=\0") == {"A": ""}
+
+
+def test_parse_proc_bsdinfo_reads_uid_and_start_time():
+    raw = _bsdinfo(501, 1700000000, 250000)
+    assert daemon_scan._parse_proc_bsdinfo(raw) == (501, 1700000000, 250000)
+    assert daemon_scan._parse_proc_bsdinfo(raw[:-1]) is None
+    assert daemon_scan._parse_proc_bsdinfo(_bsdinfo(501, 0, 0)) is None
+    assert daemon_scan._parse_proc_bsdinfo(_bsdinfo(501, 1700000000, 1_000_000)) is None
+    assert daemon_scan._parse_proc_bsdinfo(_bsdinfo(501, 1700000000, 999_999)) == (501, 1700000000, 999_999)
+
+
+def test_plain_expanded_path_accepts_only_strings_pathlib_would_keep(monkeypatch):
+    monkeypatch.setenv("HOME", "/Users/example")
+    accept = daemon_scan._plain_expanded_path
+    assert accept("/tmp/daemon.sock") == "/tmp/daemon.sock"
+    assert accept("/") == "/"
+    assert accept("relative.sock") == "relative.sock"
+    assert accept("~/daemon.sock") == "/Users/example/daemon.sock"
+    assert accept("~nonexistent-openbrowser-user/x") is None
+    assert accept("/tmp/daemon.sock/") is None
+    assert accept("/tmp//daemon.sock") is None
+    assert accept("/tmp/./daemon.sock") is None
+    assert accept("/tmp/.") is None
+
+
+def test_socket_context_fields_empty_environment_is_unknown():
+    assert daemon_scan._socket_context_fields({}) == (False, None, False, True)
+
+
+def test_socket_context_fields_reads_openbrowser_socket(tmp_path, monkeypatch):
+    missing = tmp_path / "missing.sock"
+    assert daemon_scan._socket_context_fields({"OPENBROWSER_SOCKET": str(missing)}) == (
+        True,
+        str(missing),
+        False,
+        False,
+    )
+    existing = tmp_path / "live.sock"
+    existing.write_text("")
+    monkeypatch.setattr(daemon_scan, "_unix_socket_is_live", lambda path: path == str(existing))
+    assert daemon_scan._socket_context_fields({"OPENBROWSER_SOCKET": str(existing)}) == (
+        True,
+        str(existing),
+        True,
+        True,
+    )
+
+
+def test_socket_context_fields_derives_socket_from_home(tmp_path):
+    assert daemon_scan._socket_context_fields({"HOME": str(tmp_path)}) == (
+        True,
+        str(tmp_path / ".openbrowser" / "daemon.sock"),
+        False,
+        False,
+    )
+    assert daemon_scan._socket_context_fields({"HOME": "/"}) == (True, "/.openbrowser/daemon.sock", False, False)
+    assert daemon_scan._socket_context_fields({"HOME": "relative"}) == (False, None, False, True)
+    assert daemon_scan._socket_context_fields({"OPENBROWSER_SOCKET": "relative.sock"}) == (False, None, False, True)
+    assert daemon_scan._socket_context_fields({"HOME": ""}) == (False, None, False, True)
+
+
+def test_socket_context_fields_declines_paths_pathlib_would_rewrite():
+    assert daemon_scan._socket_context_fields({"OPENBROWSER_SOCKET": "/tmp//daemon.sock"}) is None
+    assert daemon_scan._socket_context_fields({"OPENBROWSER_SOCKET": "/tmp/daemon.sock/"}) is None
+    assert daemon_scan._socket_context_fields({"HOME": "/tmp/home/"}) is None
+    assert daemon_scan._socket_context_fields({"HOME": "~nonexistent-openbrowser-user"}) is None
+
+
+def test_unix_socket_is_live_probes_absent_live_and_dead_sockets():
+    import uuid
+
+    base = Path("/tmp") / f"obscan-{uuid.uuid4().hex[:8]}"
+    base.mkdir()
+    try:
+        assert daemon_scan._unix_socket_is_live(str(base / "missing.sock")) is False
+        live_path = base / "live.sock"
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(str(live_path))
+        listener.listen(1)
+        try:
+            assert daemon_scan._unix_socket_is_live(str(live_path)) is True
+        finally:
+            listener.close()
+        assert live_path.exists()
+        assert daemon_scan._unix_socket_is_live(str(live_path)) is False
+        live_path.unlink()
+    finally:
+        base.rmdir()
+
+
+def test_macos_daemon_process_rows_matches_psutil_row_shape(monkeypatch):
+    pwd = pytest.importorskip("pwd")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    uid = os.getuid()
+    assert pwd.getpwuid(uid).pw_name
+    now = int(time.time())
+    argv = ["python3", "-m", "openbrowser.daemon.server"]
+    blocks = {
+        10: _procargs2_block(argv, trailing=b"OPENBROWSER_SOCKET=/tmp/one.sock\0HOME=/tmp\0"),
+        11: _procargs2_block(["python3", "worker.py"]),
+        12: _procargs2_block(argv, trailing=b"HOME=/tmp\0"),
+        13: None,
+        14: _procargs2_block(argv, trailing=b"OPENBROWSER_SOCKET=/tmp/two.sock\0"),
+    }
+    infos = {
+        10: (uid, now - 100, 500000),
+        12: (uid, now - 50, 0),
+        14: (uid, now - 25, 125000),
+    }
+    monkeypatch.setattr(daemon_scan, "_macos_python_pids", lambda: [14, 13, 12, 11, 10])
+    monkeypatch.setattr(daemon_scan, "_darwin_libproc", lambda: object())
+    monkeypatch.setattr(daemon_scan, "_macos_procargs2_raw", lambda pid: blocks.get(pid))
+    monkeypatch.setattr(daemon_scan, "_macos_proc_bsdinfo", lambda pid: infos.get(pid))
+    monkeypatch.setattr(daemon_scan, "_unix_socket_is_live", lambda path: False)
+    rows = daemon_scan.macos_daemon_process_rows()
+    assert [row["pid"] for row in rows] == [10, 12, 14]
+    assert set(rows[0]) == {
+        "pid",
+        "create_time",
+        "age_seconds",
+        "socket",
+        "socket_known",
+        "socket_exists",
+        "socket_live",
+        "cmdline",
+    }
+    assert rows[0]["create_time"] == now - 100 + 0.5
+    assert rows[0]["age_seconds"] >= 99.5
+    assert rows[0]["socket"] == "/tmp/one.sock"
+    assert rows[0]["socket_known"] is True
+    assert rows[0]["socket_exists"] is False
+    assert rows[0]["socket_live"] is False
+    assert rows[0]["cmdline"] == "python3 -m openbrowser.daemon.server"
+    assert rows[1]["socket"] == "/tmp/.openbrowser/daemon.sock"
+    assert rows[2]["create_time"] == now - 25 + 0.125
+
+
+def test_macos_daemon_process_rows_declines_when_kernel_reads_are_unknown(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert daemon_scan.macos_daemon_process_rows() is None
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(daemon_scan, "_macos_python_pids", lambda: None)
+    assert daemon_scan.macos_daemon_process_rows() is None
+    monkeypatch.setattr(daemon_scan, "_macos_python_pids", lambda: [10])
+    monkeypatch.setattr(daemon_scan, "_darwin_libproc", lambda: None)
+    assert daemon_scan.macos_daemon_process_rows() is None
+
+
+def test_macos_daemon_process_rows_declines_on_unknown_identity(monkeypatch):
+    pwd = pytest.importorskip("pwd")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    uid = os.getuid()
+    argv = ["python3", "-m", "openbrowser.daemon.server"]
+    block = _procargs2_block(argv, trailing=b"OPENBROWSER_SOCKET=/tmp/x.sock\0")
+    monkeypatch.setattr(daemon_scan, "_macos_python_pids", lambda: [10])
+    monkeypatch.setattr(daemon_scan, "_darwin_libproc", lambda: object())
+    monkeypatch.setattr(daemon_scan, "_macos_procargs2_raw", lambda pid: block)
+    monkeypatch.setattr(daemon_scan, "_macos_proc_bsdinfo", lambda pid: None)
+    assert daemon_scan.macos_daemon_process_rows() is None
+
+    monkeypatch.setattr(daemon_scan, "_macos_proc_bsdinfo", lambda pid: (1234567, 1700000000, 0))
+    original_getpwuid = pwd.getpwuid
+
+    def getpwuid(requested):
+        if requested == 1234567:
+            raise KeyError(requested)
+        return original_getpwuid(requested)
+
+    monkeypatch.setattr(pwd, "getpwuid", getpwuid)
+    assert daemon_scan.macos_daemon_process_rows() is None
+    monkeypatch.setattr(pwd, "getpwuid", original_getpwuid)
+
+    other = 1 if uid != 1 else 2
+    monkeypatch.setattr(daemon_scan, "_macos_proc_bsdinfo", lambda pid: (other, 1700000000, 0))
+    assert daemon_scan.macos_daemon_process_rows() == []
+
+
+def test_macos_daemon_process_rows_declines_on_non_normalized_socket_environment(monkeypatch):
+    pwd = pytest.importorskip("pwd")
+    assert pwd.getpwuid(os.getuid()).pw_name
+    monkeypatch.setattr(sys, "platform", "darwin")
+    argv = ["python3", "-m", "openbrowser.daemon.server"]
+    block = _procargs2_block(argv, trailing=b"OPENBROWSER_SOCKET=/tmp//daemon.sock\0")
+    monkeypatch.setattr(daemon_scan, "_macos_python_pids", lambda: [10])
+    monkeypatch.setattr(daemon_scan, "_darwin_libproc", lambda: object())
+    monkeypatch.setattr(daemon_scan, "_macos_procargs2_raw", lambda pid: block)
+    monkeypatch.setattr(daemon_scan, "_macos_proc_bsdinfo", lambda pid: (os.getuid(), 1700000000, 0))
+    assert daemon_scan.macos_daemon_process_rows() is None
+
+
+def test_macos_proc_bsdinfo_calls_proc_pidinfo(monkeypatch):
+    raw = _bsdinfo(501, 1700000000, 5000)
+    calls: list[tuple[int, int, int, int]] = []
+
+    def proc_pidinfo(pid, flavor, argument, buffer, size):
+        calls.append((pid, flavor, argument, size))
+        ctypes.memmove(buffer, raw, len(raw))
+        return daemon_scan.DARWIN_PROC_BSDINFO_SIZE
+
+    monkeypatch.setattr(daemon_scan, "_darwin_libproc", lambda: proc_pidinfo)
+    assert daemon_scan._macos_proc_bsdinfo(77) == (501, 1700000000, 5000)
+    assert calls == [(77, daemon_scan.DARWIN_PROC_PIDTBSDINFO, 0, daemon_scan.DARWIN_PROC_BSDINFO_SIZE)]
+
+    def short_pidinfo(*args):
+        return daemon_scan.DARWIN_PROC_BSDINFO_SIZE - 1
+
+    monkeypatch.setattr(daemon_scan, "_darwin_libproc", lambda: short_pidinfo)
+    assert daemon_scan._macos_proc_bsdinfo(77) is None
+
+
+def test_darwin_libproc_handle_is_cached_and_not_cached_on_failure(monkeypatch):
+    calls: list[str] = []
+    _install_fake_ctypes_module(
+        monkeypatch,
+        dlopen=lambda path, mode: calls.append(path) or object(),
+        dlsym=lambda handle, name: 11,
+        call=lambda address, args: 0,
+    )
+    monkeypatch.setattr(daemon_scan, "_DARWIN_LIBPROC", None)
+    first = daemon_scan._darwin_libproc()
+    assert first is not None
+    assert daemon_scan._darwin_libproc() is first
+    assert calls == [daemon_scan.DARWIN_LIBPROC_PATH]
+
+    def failing_dlopen(path, mode):
+        calls.append(path)
+        raise OSError("libproc missing")
+
+    _install_fake_ctypes_module(
+        monkeypatch, dlopen=failing_dlopen, dlsym=lambda handle, name: 11, call=lambda address, args: 0
+    )
+    monkeypatch.setattr(daemon_scan, "_DARWIN_LIBPROC", None)
+    assert daemon_scan._darwin_libproc() is None
+    assert daemon_scan._darwin_libproc() is None
+    assert calls == [daemon_scan.DARWIN_LIBPROC_PATH] * 3

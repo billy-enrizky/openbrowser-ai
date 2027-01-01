@@ -376,17 +376,31 @@ def test_daemon_list_fast_path_skips_asyncio_and_dotenv(tmp_path, socket_path):
 
 
 LIGHT_PROBE = (
-    "import json, sys\n"
+    "import contextlib, io, json, sys\n"
     "args = json.loads(sys.argv[1])\n"
     "tracked = json.loads(sys.argv[2])\n"
     "sys.argv = ['openbrowser-ai', *args]\n"
     "from openbrowser.cli_entry import cli\n"
     "rc = 0\n"
+    "out = io.StringIO()\n"
     "try:\n"
-    "    cli()\n"
+    "    with contextlib.redirect_stdout(out):\n"
+    "        cli()\n"
     "except SystemExit as error:\n"
     "    rc = int(error.code or 0)\n"
-    "print('@@' + json.dumps({'rc': rc, 'loaded': sorted(name for name in tracked if name in sys.modules)}))\n"
+    "processes = None\n"
+    "try:\n"
+    "    payload = json.loads(out.getvalue())\n"
+    "except ValueError:\n"
+    "    payload = None\n"
+    "if isinstance(payload, dict) and isinstance(payload.get('processes'), list):\n"
+    "    processes = len(payload['processes'])\n"
+    "report = {\n"
+    "    'rc': rc,\n"
+    "    'loaded': sorted(name for name in tracked if name in sys.modules),\n"
+    "    'processes': processes,\n"
+    "}\n"
+    "print('@@' + json.dumps(report))\n"
 )
 
 
@@ -414,10 +428,12 @@ def test_daemon_list_skips_dotenv_and_socket_when_env_file_is_irrelevant(tmp_pat
     assert "dotenv" not in payload["loaded"]
     # A daemon subprocess started by another test in a parallel worker sends
     # daemon list through psutil, and psutil imports socket. Without one, the
-    # fast path must not import either socket module.
+    # fast path must not import the socket package. The builtin _socket is
+    # only allowed once the macOS row path resolves a daemon to probe.
     if "psutil" not in payload["loaded"]:
         assert "socket" not in payload["loaded"]
-        assert "_socket" not in payload["loaded"]
+        if not payload["processes"]:
+            assert "_socket" not in payload["loaded"]
 
 
 def test_daemon_list_loads_dotenv_when_it_names_a_relevant_key(tmp_path, socket_path):
