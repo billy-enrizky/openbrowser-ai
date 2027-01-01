@@ -27,13 +27,15 @@ import {
 import { Badge, Button, Card, CardHeader, EmptyState, Field, Input, Select, ShowMore, Skeleton } from "../components/ui";
 import { ComposerChoice } from "../components/ComposerChoice";
 import { AgentIcon, PermissionIcon } from "../components/agent-icons";
+import { shellArgv } from "../lib/shell-command";
+import { commandNote, isTypingCommand, terminalBusy, typedCommand } from "../lib/typed-command";
 import { agentHint, CHOICE_HELP, CHOICE_LABEL, effortHint, permissionHint, permissionLabel, profileKeyHint } from "../lib/composer-copy";
 import { ExternalLink } from "../components/ExternalLink";
 import { RichText } from "../components/RichText";
 import { isRichText } from "../lib/rich-text";
 import { projectDisplayLabel } from "../lib/project-label";
 import { activeProfileForHarness, defaultSelectionForHarness, GIT_NETWORK_TIMEOUT_MS, MAX_ATTACHMENT_CONTENT_CHARS, modelsForProfile, PICK_FOLDER_TIMEOUT_MS, profilesForHarness, selectionForProfile, usageBreakdown, userErrorMessage, type BrokerClient, type Capabilities, type Selection } from "../lib/protocol";
-import { useWorkspaceStore } from "../state/store";
+import { useWorkspaceStore, type TerminalRequest } from "../state/store";
 import { captureMentionPageSnapshot } from "../lib/chrome";
 import { isActiveSubagent, mergeSubagent, mergeSubagentList, subagentStatusLabel } from "../lib/subagents";
 import { eventLabel, type AgentRun, type Project, type RunSubagent, type Worktree, type RunTool, type Thread, type ThreadMessage, type ThreadQueueState } from "../lib/workspace-types";
@@ -475,6 +477,9 @@ export function ThreadsView({
   const subagentSurface = store.preferences.subagent_surface === "inline" ? "inline" : "side-panel";
   const [messages, setMessages] = useState<ThreadMessage[]>([]);
   const [draft, setDraft] = useState("");
+  const commandTyped = typedCommand(draft) !== null;
+  const terminalState = terminalBusy(store);
+  const commandBlocked = commandTyped && terminalState !== "free";
   const [timeline, setTimeline] = useState<any[]>([]);
   const [loading, setLoading] = useState(Boolean(thread));
   const [sending, setSending] = useState(false);
@@ -1108,7 +1113,45 @@ export function ThreadsView({
     }
   };
 
+  /** Asks to run a "!" command. The Terminal tab shows the approval, and nothing runs before it. */
+  const requestTypedCommand = async (command: string) => {
+    if (!thread) return;
+    const request = (await broker.request("terminal.request", {
+      argv: shellArgv(useWorkspaceStore.getState().host?.platform, command),
+      env_keys: [],
+      thread_id: thread.thread_id,
+      permission_mode: "supervised",
+      provenance: { kind: "user", surface: "thread-composer" },
+    })) as TerminalRequest;
+    const state = useWorkspaceStore.getState();
+    state.setStop(null);
+    state.setTerminal(null);
+    state.clearBrowserActions();
+    state.setTerminalRequest(request);
+    state.appendLog(`Approval requested for ${request.argv.join(" ")}`);
+    onRunTerminal();
+  };
+
+  const submitCommand = async (command: string) => {
+    if (onNeedsSetup?.()) return;
+    if (!thread || sending || terminalBusy(useWorkspaceStore.getState()) !== "free") return;
+    closeMentionPicker();
+    const typed = takeDraft();
+    setSending(true);
+    try {
+      await requestTypedCommand(command);
+    } catch (error) {
+      returnDraft(typed);
+      toast.error(userErrorMessage(error, "Could not ask to run the command"));
+    } finally {
+      setSending(false);
+    }
+  };
+
   const submit = async () => {
+    const command = typedCommand(draft);
+    if (command) return submitCommand(command);
+    if (isTypingCommand(draft)) return;
     if (onNeedsSetup?.()) return;
     if (!thread || !draft.trim() || sending || activeRun || queuePausedWithPending) return;
     closeMentionPicker();
@@ -1593,14 +1636,14 @@ export function ThreadsView({
             }
             if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();
-              if (activeRun) {
+              if (activeRun && !isTypingCommand(draft)) {
                 void followUp();
               } else {
                 void submit();
               }
             }
           }}
-          placeholder="Ask anything, @ to mention a tab, / for commands"
+          placeholder="Ask anything, @ to mention a tab, ! to run a command"
           rows={3}
           disabled={sending}
         />
@@ -1769,7 +1812,7 @@ export function ThreadsView({
                 {draftStatus === "saving" ? "Saving" : draftStatus === "saved" ? "Draft saved" : "Draft save failed"}
               </span>
             ) : null}
-            {activeRun && (draft.trim() || queueing) ? (
+            {activeRun && !isTypingCommand(draft) && (draft.trim() || queueing) ? (
               <Button
                 data-testid="queue-followup"
                 data-followup-mode="queue"
@@ -1784,15 +1827,15 @@ export function ThreadsView({
               </Button>
             ) : null}
             {activeRun ? <Button data-testid="stop-run-composer" size="sm" variant="danger" onClick={() => void stopRun()} loading={stopping}><Square size={13} /> Stop</Button> : null}
-            {activeRun ? null : (
+            {activeRun && !isTypingCommand(draft) ? null : (
               <Button
                 data-testid="send-message"
                 size="icon"
                 variant="primary"
-                aria-label={canRun ? "Send message" : "Save note"}
-                title={canRun ? "Send message" : "Save note"}
+                aria-label={commandTyped ? "Ask to run" : canRun ? "Send message" : "Save note"}
+                title={commandTyped ? "Ask to run this command" : canRun ? "Send message" : "Save note"}
                 loading={sending}
-                disabled={!draft.trim() || queuePausedWithPending}
+                disabled={!draft.trim() || (isTypingCommand(draft) && !commandTyped) || commandBlocked || (queuePausedWithPending && !commandTyped)}
                 onClick={() => void submit()}
               >
                 <ArrowUp size={17} />
@@ -1800,11 +1843,12 @@ export function ThreadsView({
             )}
           </div>
         </div>
-        {!canRun ? <p className="composer-note">Notes only. Choose a local harness to run an agent.</p> : null}
-        {canRun && activeRun ? <p className="composer-note">Esc stops the run. No automatic timeout.</p> : null}
-        {canRun && queuePausedWithPending ? <p className="composer-note" data-testid="queue-paused-note">Queued messages are paused after stop. Resume or cancel them before sending a new message.</p> : null}
-        {canRun && selectedHarness?.experimental ? <p className="composer-note">This agent is new in OpenBrowser. We have not tested a signed-in run with it yet.</p> : null}
-        {canRun && !activeRun && !selectedHarness?.experimental && !queuePausedWithPending ? <p className="composer-note">Tabs you mention with @ are added to your message when Agents can use my tabs is on.</p> : null}
+        {commandTyped ? <p className="composer-note" data-testid="command-note">{commandNote(terminalState)}</p> : null}
+        {!commandTyped && !canRun ? <p className="composer-note">{capabilities?.harnesses.length ? "Notes only. Choose an agent to get answers." : "Notes only. Install an agent to get answers. Type ! to run a command."}</p> : null}
+        {!commandTyped && canRun && activeRun ? <p className="composer-note">Esc stops the run. No automatic timeout.</p> : null}
+        {!commandTyped && canRun && queuePausedWithPending ? <p className="composer-note" data-testid="queue-paused-note">Queued messages are paused after stop. Resume or cancel them before sending a new message.</p> : null}
+        {!commandTyped && canRun && selectedHarness?.experimental ? <p className="composer-note">This agent is new in OpenBrowser. We have not tested a signed-in run with it yet.</p> : null}
+        {!commandTyped && canRun && !activeRun && !selectedHarness?.experimental && !queuePausedWithPending ? <p className="composer-note">Tabs you mention with @ are added to your message when Agents can use my tabs is on.</p> : null}
       </div>
       <div className="composer-context" aria-label="Workspace context">
         {store.host?.name ? (
