@@ -277,10 +277,11 @@ async fn claude_code_gets_the_tab_tools_in_its_options_and_the_token_in_its_envi
         .expect("no --allowedTools");
     assert_eq!(arguments[allowed + 1], "mcp__openbrowser_workspace");
     // On Windows the prompt goes through standard input, so no "--" is left in the arguments.
-    if let Some(separator) = arguments.iter().position(|item| item == "--") {
+    let separator = arguments.iter().position(|item| item == "--");
+    #[cfg(not(windows))]
+    assert!(separator.is_some(), "no -- in the arguments: {arguments:?}");
+    if let Some(separator) = separator {
         assert!(at + 1 < separator, "the prompt must stay after the options");
-    } else {
-        assert!(cfg!(windows), "no -- in the arguments: {arguments:?}");
     }
     let token = token_of(&home);
     assert!(token.len() >= 32, "token: {token:?}");
