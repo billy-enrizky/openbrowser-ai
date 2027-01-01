@@ -25,8 +25,11 @@
   gap: 16px;
 }
 
-/* The Back link makes the row taller on later steps; a fixed height keeps the dots where they were. */
+/* The Back link makes the row taller on later steps; a fixed height keeps the dots where they were.
+   The row is as wide as the step above it, so Back ends where the text and the card end. */
 .setup-foot {
+  width: min(520px, 100%);
+  justify-self: start;
   min-height: 44px;
 }
 
@@ -549,6 +552,22 @@
   min-height: 36px !important;
 }
 
+/* Without the video the page is one centred column, the same as on a narrow window. */
+.setup-frame[data-video="off"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.setup-frame[data-video="off"] .setup-step {
+  width: min(560px, 100%);
+  justify-self: center;
+}
+
+.setup-frame[data-video="off"] .setup-top,
+.setup-frame[data-video="off"] .setup-foot {
+  width: min(560px, 100%);
+  justify-self: center;
+}
+
 @media (max-width: 900px) {
   .setup-frame {
     grid-template-columns: minmax(0, 1fr);
@@ -562,11 +581,26 @@
     width: min(560px, 100%);
     justify-self: center;
   }
+
+  .setup-top,
+  .setup-foot {
+    width: min(560px, 100%);
+    justify-self: center;
+  }
 }
 
 @media (max-width: 720px) {
   .setup-step h1 {
     font-size: 28px;
+  }
+
+  .setup-line {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 12px;
+  }
+
+  .setup-line .setup-button {
+    width: 100%;
   }
 
   .setup {
