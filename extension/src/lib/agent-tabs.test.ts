@@ -194,6 +194,18 @@ describe("tabs_read", () => {
     expect(await ok(port, policy(), "tabs_read", { tab_id: 1 })).toEqual({ tab_id: 1, blocked: true });
   });
 
+  it("does not hand over text of a page that moved to the OpenBrowser tab while it was read", async () => {
+    // Bug path from the AgentTabPolicy model: read a site, the tab moves to the OpenBrowser page with a query, the text goes back.
+    for (const moved of [WORKSPACE, `${WORKSPACE}?view=settings`, `${WORKSPACE}#chat`]) {
+      const { port, tabs } = fakePort([tab(1, "https://example.com/")]);
+      port.readText = async (id) => {
+        tabs.get(id)!.url = moved;
+        return { text: "your private chat", total: 17 };
+      };
+      expect(await ok(port, policy(), "tabs_read", { tab_id: 1 })).toEqual({ tab_id: 1, blocked: true });
+    }
+  });
+
   it("refuses the OpenBrowser tab and a tab that is not on the web", async () => {
     const { port } = fakePort([tab(1, WORKSPACE), tab(2, "chrome://settings/")]);
     await expect(ok(port, policy(), "tabs_read", { tab_id: 1 })).rejects.toThrow("This is the OpenBrowser tab. Agents do not use it.");
@@ -222,6 +234,19 @@ describe("tabs_screenshot", () => {
       return "data:image/png;base64,AAAA";
     };
     expect(await ok(port, policy(), "tabs_screenshot", { tab_id: 1 })).toEqual({ tab_id: 1, blocked: true });
+  });
+});
+
+describe("tabs_screenshot after a move", () => {
+  it("drops a picture of a page that moved to the OpenBrowser tab while it was taken", async () => {
+    for (const moved of [WORKSPACE, `${WORKSPACE}?view=settings`]) {
+      const { port, tabs } = fakePort([tab(1, "https://example.com/")]);
+      port.screenshot = async (id) => {
+        tabs.get(id)!.url = moved;
+        return "data:image/png;base64,AAAA";
+      };
+      expect(await ok(port, policy(), "tabs_screenshot", { tab_id: 1 })).toEqual({ tab_id: 1, blocked: true });
+    }
   });
 });
 
