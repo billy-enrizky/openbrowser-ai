@@ -299,9 +299,9 @@ describe("WorkspaceShell setup flow", () => {
     broker.handlers.set("approval.list", () => ({ approvals: [] }));
     broker.handlers.set("run.list", () => ({ runs: [] }));
     const notesOnly: HarnessCapability = {
-      id: "openbrowser-code",
-      name: "OpenBrowser Code",
-      kind: "control-plane-adapter",
+      id: "notes-only",
+      name: "Notes only",
+      kind: "notes",
       available: true,
       models: [{ id: "gemini-2.5-flash", name: "Gemini 2.5 Flash", provider: "google", efforts: [{ id: "provider-default", name: "Provider default" }], image_support: false }],
       permission_modes: [{ id: "supervised", name: "Supervised", terminal: "approval-required" }],
@@ -323,7 +323,7 @@ describe("WorkspaceShell setup flow", () => {
 
     await mountShell(broker);
     expect(setupPage()?.getAttribute("data-step")).toBe("example");
-    expect(useWorkspaceStore.getState().selection?.harness_id).toBe("openbrowser-code");
+    expect(useWorkspaceStore.getState().selection?.harness_id).toBe("notes-only");
 
     harnesses = [codex, notesOnly];
     await act(async () => {
