@@ -18,6 +18,7 @@ mod state_stores;
 mod store;
 mod terminal;
 mod tls;
+mod zone;
 
 use clap::Parser;
 use openbrowser_broker_core::protocol::{is_loopback_host, valid_extension_id};
