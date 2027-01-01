@@ -31,7 +31,7 @@ print("@@" + json.dumps({
 """
 
 
-def _env(config_dir: Path) -> dict[str, str]:
+def _env(config_dir: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
     env = os.environ.copy()
     env["PYTHONPATH"] = str(PROJECT_ROOT / "src")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -40,14 +40,27 @@ def _env(config_dir: Path) -> dict[str, str]:
     env["OPENBROWSER_CONFIG_DIR"] = str(config_dir)
     env["OPENBROWSER_SETUP_LOGGING"] = "false"
     env.pop("OPENBROWSER_CONFIG_PATH", None)
+    env.pop("PYTHON_DOTENV_DISABLED", None)
+    for name in (
+        "ANONYMIZED_TELEMETRY",
+        "MCP_TELEMETRY",
+        "SKIP_LLM_API_KEY_VERIFICATION",
+        "IN_DOCKER",
+        "OPENBROWSER_ALLOW_NO_SANDBOX",
+        "IS_IN_EVALS",
+        "OPENBROWSER_HEADLESS",
+    ):
+        env.pop(name, None)
+    if extra:
+        env.update(extra)
     return env
 
 
-def _probe(args: list[str], config_dir: Path):
+def _probe(args: list[str], config_dir: Path, *, extra_env: dict[str, str] | None = None, cwd: Path | None = None):
     result = subprocess.run(
         [sys.executable, "-c", PROBE, json.dumps(args)],
-        cwd=PROJECT_ROOT,
-        env=_env(config_dir),
+        cwd=cwd or PROJECT_ROOT,
+        env=_env(config_dir, extra_env),
         capture_output=True,
         text=True,
         timeout=60,
@@ -58,11 +71,13 @@ def _probe(args: list[str], config_dir: Path):
     return result, payload, result.stdout[:marker]
 
 
-def _module(args: list[str], config_dir: Path) -> subprocess.CompletedProcess:
+def _module(
+    args: list[str], config_dir: Path, *, extra_env: dict[str, str] | None = None, cwd: Path | None = None
+) -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, "-m", "openbrowser.cli", *args],
-        cwd=PROJECT_ROOT,
-        env=_env(config_dir),
+        cwd=cwd or PROJECT_ROOT,
+        env=_env(config_dir, extra_env),
         capture_output=True,
         text=True,
         timeout=60,
@@ -77,9 +92,31 @@ def test_config_status_skips_the_click_tree(tmp_path):
     assert payload["rc"] == 0, result.stderr
     assert payload["cli_tree"] is False
     assert payload["click"] is False
-    assert payload["config"] is True
+    assert payload["config"] is False
+    assert payload["pydantic"] is False
     assert json.loads(stdout)["phase"] == "invalid"
     assert (config_dir / "config.json").read_text() == "NOT JSON {{{"
+
+
+def test_config_status_falls_back_to_full_loader_for_ambiguous_coercion(tmp_path):
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "config.json").write_text(
+        json.dumps(
+            {
+                "browser_profile": {"p": {"id": "p", "default": "yes", "created_at": "2026-01-01T00:00:00"}},
+                "llm": {},
+                "agent": {},
+            }
+        )
+    )
+    result, payload, stdout = _probe(["config", "status"], config_dir)
+    assert payload["rc"] == 0, result.stderr
+    assert payload["cli_tree"] is False
+    assert payload["click"] is False
+    assert payload["config"] is True
+    assert payload["pydantic"] is True
+    assert json.loads(stdout)["phase"] == "ready"
 
 
 def test_bare_config_prints_the_same_status_as_the_module_path(tmp_path):

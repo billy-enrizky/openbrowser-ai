@@ -261,15 +261,30 @@ def _config_status_fast_path(argv: list[str]) -> bool:
         raise SystemExit(2)
     import json
 
+    fallback = False
     try:
-        from dotenv import load_dotenv
+        from openbrowser.config_status import (
+            ConfigStatusNeedsFallback,
+            load_status_environment,
+            load_status_result,
+            resolve_status_config_path,
+        )
 
-        load_dotenv()
-    except ImportError:
-        pass
-    from openbrowser.config import CONFIG
+        cwd_env_exists = load_status_environment()
+        config_path = resolve_status_config_path(cwd_env_exists)
+        result = load_status_result(config_path)
+    except ConfigStatusNeedsFallback:
+        fallback = True
+    if fallback:
+        try:
+            from dotenv import load_dotenv
 
-    result = CONFIG.load_result()
+            load_dotenv()
+        except ImportError:
+            pass
+        from openbrowser.config import CONFIG
+
+        result = CONFIG.load_result()
     print(json.dumps(result.snapshot.to_dict(), indent=2))
     return True
 
