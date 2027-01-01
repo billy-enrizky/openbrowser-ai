@@ -1,6 +1,7 @@
 .setup-frame {
   flex: 1;
   min-height: 0;
+  container-type: size;
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr);
   gap: 0;
@@ -108,17 +109,19 @@
   width: 100%;
 }
 
-/* The example: a rounded panel with a looping video, the way a sign-in page shows its product. */
+/* The example: a rounded panel with a looping video, the way a sign-in page shows its product.
+   The clip is square, so the panel is square: as wide as its column allows, never taller than the page. */
 .setup-stage {
   position: relative;
-  margin: 24px 24px 24px 0;
-  min-height: 0;
+  justify-self: center;
+  align-self: center;
+  width: min(calc(100% - 24px), calc(100cqh - 48px));
+  aspect-ratio: 1;
+  margin-right: 24px;
   overflow: hidden;
   border-radius: 24px;
-  background: var(--surface);
+  background: var(--canvas);
   border: 1px solid var(--border);
-  display: grid;
-  place-items: center;
 }
 
 .setup-stage-media {
