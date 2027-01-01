@@ -19,9 +19,11 @@ function toggle() {
   return container.querySelector("[data-testid=setup-video-toggle]") as HTMLButtonElement;
 }
 
+let wide = true;
+
 function mockMotion(reduce: boolean) {
   window.matchMedia = ((query: string) => ({
-    matches: query.includes("prefers-reduced-motion") ? reduce : false,
+    matches: query.includes("prefers-reduced-motion") ? reduce : query.includes("min-width") ? wide : false,
     media: query,
     addEventListener: () => undefined,
     removeEventListener: () => undefined,
@@ -35,6 +37,7 @@ function mockMotion(reduce: boolean) {
 beforeEach(() => {
   (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   document.documentElement.dataset.theme = "light";
+  wide = true;
   mockMotion(false);
   play = vi.fn(async () => undefined);
   pause = vi.fn();
@@ -106,6 +109,11 @@ describe("InstallVideo", () => {
       toggle().click();
     });
     expect(pause).toHaveBeenCalledTimes(1);
+    // The button names what the video does, so it waits for the video to say it paused.
+    expect(toggle().getAttribute("aria-label")).toBe("Pause the video");
+    await act(async () => {
+      element.dispatchEvent(new Event("pause"));
+    });
     expect(toggle().getAttribute("aria-label")).toBe("Play the video");
     expect(toggle().hasAttribute("aria-pressed")).toBe(false);
     Object.defineProperty(element, "paused", { configurable: true, writable: true, value: true });
@@ -113,6 +121,9 @@ describe("InstallVideo", () => {
       toggle().click();
     });
     expect(play).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      element.dispatchEvent(new Event("play"));
+    });
     expect(toggle().getAttribute("aria-label")).toBe("Pause the video");
   });
 
@@ -172,7 +183,55 @@ describe("InstallVideo", () => {
   });
 });
 
+describe("InstallVideo follows the real video", () => {
+  it("does not load a video at all when the window is too narrow to show the panel", async () => {
+    wide = false;
+    mockMotion(false);
+    await act(async () => {
+      root.render(<InstallVideo />);
+    });
+    expect(video()).toBeNull();
+    expect(container.querySelector(".setup-stage-loading")).toBeNull();
+  });
+
+  it("says Play when the computer blocked the automatic start", async () => {
+    await act(async () => {
+      root.render(<InstallVideo />);
+    });
+    expect(toggle().getAttribute("aria-label")).toBe("Pause the video");
+    await act(async () => {
+      video()!.dispatchEvent(new Event("pause"));
+    });
+    expect(toggle().getAttribute("aria-label")).toBe("Play the video");
+    await act(async () => {
+      video()!.dispatchEvent(new Event("play"));
+    });
+    expect(toggle().getAttribute("aria-label")).toBe("Pause the video");
+  });
+});
+
 describe("SetupPage frame", () => {
+  it("shows the video only for the two steps it explains, and only on a Mac", async () => {
+    for (const [step, platform, shown] of [
+      ["start", "mac", true],
+      ["install", "mac", true],
+      ["install", "windows", false],
+      ["install", "linux", false],
+      ["start", "windows", false],
+      ["agents", "mac", false],
+      ["sign_in", "mac", false],
+      ["project", "mac", false],
+      ["example", "mac", false],
+    ] as const) {
+      await act(async () => {
+        root.render(<SetupPage setup={makeSetup({ step })} platform={platform} />);
+      });
+      const frame = container.querySelector("[data-testid=setup-page]") as HTMLElement;
+      expect(container.querySelector("[data-testid=setup-video-panel]") !== null, `${step} on ${platform}`).toBe(shown);
+      expect(frame.dataset.video, `${step} on ${platform}`).toBe(shown ? "on" : "off");
+    }
+  });
+
   it("has the logo and the name at the top left and the video on the right", async () => {
     await act(async () => {
       root.render(<SetupPage setup={makeSetup({ step: "start" })} platform="mac" />);

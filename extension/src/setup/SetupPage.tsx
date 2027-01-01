@@ -99,9 +99,11 @@ export function SetupPage({ setup, onStartChat, platform }: SetupPageProps) {
 
   const stepNumber = STEP_NUMBER[shown];
   const back = BACK[shown];
+  // The video shows the Mac install. It helps on the two steps it explains and nowhere else.
+  const showVideo = resolvedPlatform === "mac" && (shown === "start" || shown === "install");
 
   return (
-    <div className="setup-frame" data-testid="setup-page" data-step={shown}>
+    <div className="setup-frame" data-testid="setup-page" data-step={shown} data-video={showVideo ? "on" : "off"}>
       <main className="setup">
         <div className="setup-top">
           <span className="setup-brand">
@@ -145,7 +147,7 @@ export function SetupPage({ setup, onStartChat, platform }: SetupPageProps) {
           </div>
         </div>
       </main>
-      <InstallVideo />
+      {showVideo ? <InstallVideo /> : null}
     </div>
   );
 }

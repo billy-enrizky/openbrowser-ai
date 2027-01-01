@@ -18,6 +18,13 @@ function currentTheme(): "light" | "dark" {
   return typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
+/** The panel is hidden below this width, so nothing is downloaded there. Keep it equal to the rule in setup.css. */
+const PANEL_QUERY = "(min-width: 901px)";
+
+function panelVisible(): boolean {
+  return typeof window === "undefined" || !window.matchMedia || window.matchMedia(PANEL_QUERY).matches;
+}
+
 /** The person's own setting for less movement: the video then starts paused on its first picture. */
 function prefersReducedMotion(): boolean {
   return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
@@ -29,6 +36,7 @@ function prefersReducedMotion(): boolean {
  */
 export function InstallVideo() {
   const [theme, setTheme] = useState(currentTheme);
+  const [visible, setVisible] = useState(panelVisible);
   const [playing, setPlaying] = useState(() => !prefersReducedMotion());
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -48,17 +56,25 @@ export function InstallVideo() {
     return () => watcher.disconnect();
   }, []);
 
+  // A narrow window hides the panel. The video is then never mounted, so a phone downloads nothing.
+  useEffect(() => {
+    if (!window.matchMedia) return;
+    const query = window.matchMedia(PANEL_QUERY);
+    const update = () => setVisible(query.matches);
+    update();
+    query.addEventListener?.("change", update);
+    return () => query.removeEventListener?.("change", update);
+  }, []);
+
+  // The button says what the video really does: the browser may refuse the automatic start.
   const toggle = useCallback(() => {
     const video = ref.current;
     if (!video) return;
-    if (video.paused) {
-      void video.play().catch(() => setPlaying(false));
-      setPlaying(true);
-    } else {
-      video.pause();
-      setPlaying(false);
-    }
+    if (video.paused) void video.play().catch(() => undefined);
+    else video.pause();
   }, []);
+
+  if (!visible) return null;
 
   const source = VIDEO[theme];
   return (
@@ -79,6 +95,8 @@ export function InstallVideo() {
           playsInline
           preload="auto"
           aria-hidden="true"
+          onPlay={() => setPlaying(true)}
+          onPause={() => setPlaying(false)}
           onLoadedData={() => setLoading(false)}
           onCanPlay={() => setLoading(false)}
           onError={() => setFailed(true)}
