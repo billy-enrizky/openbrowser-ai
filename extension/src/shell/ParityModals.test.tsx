@@ -5,6 +5,7 @@ import type { BrokerClient } from "../lib/protocol";
 import { ProjectSourceSheet } from "./ProjectSourceSheet";
 import { DiffPanel, PullRequestPanel } from "./RightInspector";
 import { makeSetup } from "../setup/test-support";
+import { pickChoice } from "../test-choice";
 import { SettingsModal } from "./SettingsModal";
 import { ThreadList } from "./ThreadList";
 import { ThreadsView } from "./Views";
@@ -1950,14 +1951,8 @@ describe("Parity modals and workbench surfaces", () => {
     await settle();
     expect(selectionSetCalls).toBe(0);
 
-    const modelSelect = container.querySelector("[data-testid=thread-model-select]") as HTMLSelectElement;
-    const effortSelect = container.querySelector("[data-testid=thread-effort-select]") as HTMLSelectElement;
-    await act(async () => {
-      setNativeValue(modelSelect, "gpt-5-mini");
-    });
-    await act(async () => {
-      setNativeValue(effortSelect, "max");
-    });
+    await pickChoice("thread-model-select", "gpt-5-mini");
+    await pickChoice("thread-effort-select", "max");
     await act(async () => {
       resolveFirstSelectionSet?.({});
     });

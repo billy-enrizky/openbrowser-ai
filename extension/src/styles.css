@@ -2777,7 +2777,7 @@ kbd {
 
 .composer-footer {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: space-between;
   gap: 6px;
   flex-wrap: wrap;
@@ -2786,33 +2786,12 @@ kbd {
 .composer-policy {
   display: flex;
   align-items: center;
-  gap: 0;
+  gap: 2px;
   flex-wrap: wrap;
+  /* A zero basis lets the chips wrap inside the space left of the send button, so the
+     button stays on the last row of chips and never drops onto a row of its own. */
+  flex: 1 1 0;
   min-width: 0;
-}
-
-.composer-policy .select {
-  width: auto;
-  max-width: 150px;
-  min-height: 28px;
-  padding: 2px 2px;
-  border-color: transparent;
-  background-color: transparent;
-  color: var(--muted);
-  font-size: 12px;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .composer-policy .select:hover {
-    background-color: var(--raised);
-    color: var(--text);
-  }
-}
-
-.composer-policy .select:focus-visible {
-  border-color: var(--focus);
-  background-color: var(--raised);
-  color: var(--text);
 }
 
 .composer-attach {
@@ -2831,14 +2810,6 @@ kbd {
 .composer-note {
   margin: 0;
   padding: 0 2px;
-  color: var(--muted);
-  font-size: 11px;
-}
-
-.usage-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
   color: var(--muted);
   font-size: 11px;
 }
@@ -2880,9 +2851,6 @@ kbd {
   }
   .composer-policy {
     max-width: 100%;
-  }
-  .composer-policy .select {
-    max-width: 132px;
   }
   .composer-note {
     font-size: 10px;
@@ -4752,30 +4720,6 @@ body {
   flex-wrap: wrap;
 }
 
-.composer-policy {
-  gap: 1px;
-}
-
-.composer-policy .select {
-  width: auto;
-  max-width: 112px;
-  min-height: 28px;
-  padding: 3px 4px;
-  border-radius: 6px;
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.composer-policy .select option {
-  background: var(--surface);
-  color: var(--text);
-}
-
-.composer-policy .select:hover {
-  background: var(--raised);
-  color: var(--text);
-}
-
 .composer-attach {
   width: 28px;
   min-height: 28px;
@@ -4809,12 +4753,6 @@ body {
   border-color: color-mix(in srgb, var(--danger) 55%, var(--border-strong));
   color: var(--danger);
   font-size: 12px;
-}
-
-.usage-chip {
-  color: var(--muted);
-  font-size: 11px;
-  white-space: nowrap;
 }
 
 .composer-note {
@@ -5127,9 +5065,6 @@ body {
   }
   .composer-context {
     width: calc(100% - 24px);
-  }
-  .composer-policy .select {
-    max-width: 104px;
   }
   .composer-note {
     font-size: 10px;
@@ -5696,11 +5631,6 @@ body {
 
 .run-footnote {
   flex-wrap: wrap;
-}
-
-.usage-chip {
-  white-space: normal;
-  overflow-wrap: anywhere;
 }
 
 .composer-submit {
@@ -8242,4 +8172,198 @@ time.history-meta {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 18%, transparent);
   color: var(--text);
+}
+
+/* Labelled choices under the message box: Agent, Profile, Model, Effort, Access.
+   Each chip reads "Label  Value" so nobody has to guess which one is which. */
+.choice-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  max-width: 100%;
+  padding: 3px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out), transform 160ms var(--ease-out);
+}
+
+.choice-chip__icon,
+.choice-item__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--text);
+}
+
+.choice-chip__label {
+  color: var(--muted);
+}
+
+.choice-chip__value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+  font-weight: 550;
+}
+
+.choice-chip__caret {
+  display: inline-flex;
+  flex: none;
+  color: var(--muted);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .choice-chip:hover {
+    background: var(--raised);
+  }
+}
+
+.choice-chip[data-popup-open] {
+  background: var(--raised);
+}
+
+.choice-chip:active {
+  transform: scale(0.97);
+}
+
+.choice-chip:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.choice-positioner {
+  z-index: 70;
+}
+
+.choice-popup {
+  box-sizing: border-box;
+  width: max-content;
+  min-width: 240px;
+  max-width: min(340px, calc(100vw - 24px));
+  padding: 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-popover);
+  font-size: 12px;
+  outline: none;
+  transform-origin: var(--transform-origin);
+  transition: opacity 140ms var(--ease-out), transform 140ms var(--ease-out), visibility 140ms;
+}
+
+.choice-popup[data-starting-style],
+.choice-popup[data-ending-style],
+.choice-popup[data-closed] {
+  opacity: 0;
+  transform: scale(0.97);
+  visibility: hidden;
+}
+
+/* Escape, an outside click and a pick close the list at once. The duration stays a real
+   value (not "none") because the list only unmounts after its closing transition ends, and
+   a transition that never runs never ends. */
+.choice-popup[data-instant] {
+  transition-duration: 1ms;
+}
+
+.choice-popup__help {
+  margin: 0;
+  padding: 6px 8px 8px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.choice-popup__list {
+  display: grid;
+  gap: 1px;
+  margin-top: 4px;
+  max-height: min(320px, var(--available-height, 320px));
+  overflow-y: auto;
+}
+
+.choice-item {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) 16px;
+  align-items: start;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  outline: none;
+  user-select: none;
+}
+
+.choice-item[data-highlighted] {
+  background: var(--raised);
+}
+
+.choice-item__icon {
+  padding-top: 1px;
+}
+
+.agent-icon--warning {
+  color: var(--warning);
+}
+
+.choice-item__text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.choice-item__label {
+  color: var(--text);
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+
+.choice-item__hint {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.choice-item__check {
+  display: inline-flex;
+  padding-top: 1px;
+  color: var(--accent);
+}
+
+@media (max-width: 640px) {
+  .composer-policy {
+    row-gap: 2px;
+  }
+  .choice-chip {
+    min-height: 32px;
+    max-width: 100%;
+  }
+  .choice-popup {
+    min-width: min(240px, calc(100vw - 24px));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .choice-popup {
+    transition: opacity 140ms var(--ease-out), visibility 140ms;
+  }
+  .choice-popup[data-starting-style],
+  .choice-popup[data-ending-style] {
+    transform: none;
+  }
+  .choice-chip:active {
+    transform: none;
+  }
 }
