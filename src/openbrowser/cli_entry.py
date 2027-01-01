@@ -269,6 +269,50 @@ def _config_status_fast_path(argv: list[str]) -> bool:
     return True
 
 
+_INIT_LIST_SHAPES = frozenset({("init", "--list"), ("init", "-l")})
+
+_INIT_LIST_LAYOUT_ENV = frozenset(
+    {"COLUMNS", "FORCE_COLOR", "TTY_COMPATIBLE", "TTY_INTERACTIVE", "JUPYTER_COLUMNS"}
+)
+
+
+def _init_list_fast_path(argv: list[str]) -> bool:
+    """Print the bundled `init --list` text without importing Rich or Click.
+
+    Rich wraps and colors the list when the output is a terminal or when the
+    layout environment forces those modes. Any other shape falls through to
+    Click, which keeps its own parsing and error text.
+    """
+    if tuple(argv[1:]) not in _INIT_LIST_SHAPES:
+        return False
+    if sys.stdout.isatty():
+        return False
+    import os
+
+    if any(name in os.environ for name in _INIT_LIST_LAYOUT_ENV):
+        return False
+    import json
+    from pathlib import Path
+
+    bundle_path = Path(__file__).with_name("cli_templates") / "bundled_templates.json"
+    try:
+        templates = json.loads(bundle_path.read_text(encoding="utf-8"))["templates"]
+        if not isinstance(templates, dict):
+            return False
+        lines = ["\nAvailable templates:\n\n"]
+        for name, info in templates.items():
+            description = info.get("description") if isinstance(info, dict) else None
+            if not isinstance(description, str):
+                return False
+            lines.append(f"  {name:12} - {description}\n")
+        lines.append("\n")
+    except (OSError, KeyError, TypeError, ValueError):
+        return False
+    sys.stdout.write("".join(lines))
+    sys.stdout.flush()
+    return True
+
+
 def _static_help_fast_path(argv: list[str]) -> bool:
     """Print static Click help without importing Click or openbrowser.cli."""
     help_text = installed_static_help_text(argv[1:])
@@ -1859,6 +1903,8 @@ def cli() -> None:
     if _config_help_fast_path(sys.argv):
         return
     if _config_status_fast_path(sys.argv):
+        return
+    if _init_list_fast_path(sys.argv):
         return
     if _static_help_fast_path(sys.argv):
         return
