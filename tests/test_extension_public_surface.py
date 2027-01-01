@@ -145,7 +145,7 @@ def test_experimental_adapters_are_disclosed_in_store_listing_and_workspace() ->
         assert adapter in listing
     views = (EXT / "src/shell/Views.tsx").read_text(encoding="utf-8")
     assert "selectedHarness?.experimental" in views
-    assert "authenticated end-to-end run is not yet verified" in views
+    assert "We have not tested a signed-in run with it yet" in views
 
 
 def test_new_public_docs_have_no_em_dash() -> None:

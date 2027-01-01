@@ -1775,7 +1775,7 @@ export function ThreadsView({
         {!canRun ? <p className="composer-note">Notes only. Choose a local harness to run an agent.</p> : null}
         {canRun && activeRun ? <p className="composer-note">Esc stops the run. No automatic timeout.</p> : null}
         {canRun && queuePausedWithPending ? <p className="composer-note" data-testid="queue-paused-note">Queued messages are paused after stop. Resume or cancel them before sending a new message.</p> : null}
-        {canRun && selectedHarness?.experimental ? <p className="composer-note">Experimental adapter: CLI help and parser are verified; an authenticated end-to-end run is not yet verified.</p> : null}
+        {canRun && selectedHarness?.experimental ? <p className="composer-note">This agent is new in OpenBrowser. We have not tested a signed-in run with it yet.</p> : null}
         {canRun && !activeRun && !selectedHarness?.experimental && !queuePausedWithPending ? <p className="composer-note">Tabs you mention with @ are added to your message when Agents can use my tabs is on.</p> : null}
       </div>
       <div className="composer-context" aria-label="Workspace context">

@@ -9,6 +9,8 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: true,
     sourcemap: false,
+    // Video and pictures stay files in the package. A data address would sit inside the script.
+    assetsInlineLimit: 0,
     rollupOptions: {
       input: {
         workspace: resolve(import.meta.dirname, "workspace.html"),

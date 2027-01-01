@@ -43,7 +43,7 @@ const INSTALL_STEPS: Record<SetupPlatform, string[]> = {
   mac: [
     "Click Copy.",
     "Open Terminal: press Command and Space, type Terminal and press Return.",
-    "Paste the line and press Return.",
+    "Paste with Command and V, then press Return.",
   ],
   linux: ["Click Copy.", "Open Terminal.", "Paste the line and press Return."],
   windows: [
