@@ -389,6 +389,61 @@ describe("AutomationsView", () => {
     expect(patch.enabled).toBe(true);
   });
 
+  it("turns off Change, Pause, Delete and Cancel while a save runs", async () => {
+    // Model path: save one automation, press Change on another while the save runs, the save ends and clears the new form.
+    let finishSave: () => void = () => undefined;
+    const items = [record(), record({ automation_id: "auto-2", name: "Evening notes" })];
+    await show(async (method) => {
+      if (method === "project.list") return { projects: PROJECTS };
+      if (method === "automation.update") return new Promise((resolve) => { finishSave = () => resolve({}); });
+      return { automations: items };
+    });
+    await act(async () => {
+      button(container, "Change").click();
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid=automation-save]") as HTMLButtonElement).click();
+    });
+    const others = [...container.querySelectorAll("button")].filter((item) => ["Change", "Pause", "Delete", "Cancel"].includes(item.textContent?.trim() ?? ""));
+    expect(others.length).toBeGreaterThan(0);
+    // While the save runs nothing else may open, close or change the form or the list.
+    expect(others.every((item) => item.disabled)).toBe(true);
+    await act(async () => finishSave());
+    await settle();
+    expect(container.querySelector("#automation-name")).toBeNull();
+    expect(button(container, "Change").disabled).toBe(false);
+  });
+
+  it("does not save while a pause or delete runs on a row", async () => {
+    // Model path: open a form, start a row action, press Save while it runs.
+    let finishPause: () => void = () => undefined;
+    const calls: string[] = [];
+    await show(async (method) => {
+      calls.push(method);
+      if (method === "project.list") return { projects: PROJECTS };
+      if (method === "automation.update") return new Promise((resolve) => { finishPause = () => resolve({}); });
+      return { automations: [record()] };
+    });
+    await openForm(container);
+    await act(async () => {
+      (container.querySelector("#automation-name") as HTMLInputElement).focus();
+    });
+    await act(async () => {
+      setNativeValue(container.querySelector("#automation-name") as HTMLInputElement, "Weekly notes");
+      setNativeValue(container.querySelector("#automation-prompt") as HTMLTextAreaElement, "Write the notes.");
+    });
+    await act(async () => {
+      button(container, "Pause").click();
+    });
+    const save = container.querySelector("[data-testid=automation-save]") as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    await act(async () => save.click());
+    expect(calls.filter((method) => method === "automation.create")).toHaveLength(0);
+    await act(async () => finishPause());
+    await settle();
+    expect((container.querySelector("[data-testid=automation-save]") as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it("pauses, turns on and deletes", async () => {
     const calls: Array<[string, Record<string, unknown> | undefined]> = [];
     let enabled = true;

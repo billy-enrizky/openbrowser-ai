@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_BLOCKED_SITES, isBlockedAddress, normalizeBlockedSite, sitesAfterAdding } from "./blocked-sites";
+import { DEFAULT_BLOCKED_SITES, isBlockedAddress, normalizeBlockedSite, savedBlockedSites, sitesAfterAdding } from "./blocked-sites";
 
 describe("isBlockedAddress", () => {
   const list = ["paypal.com", "accounts.google.com"];
@@ -87,5 +87,33 @@ describe("DEFAULT_BLOCKED_SITES", () => {
     for (const address of ["https://mail.google.com/", "https://outlook.live.com/", "https://app.slack.com/", "https://web.whatsapp.com/"]) {
       expect(isBlockedAddress(address, DEFAULT_BLOCKED_SITES)).toBe(false);
     }
+  });
+});
+
+describe("savedBlockedSites", () => {
+  it("gives the defaults when nothing was saved", () => {
+    for (const saved of [undefined, null, "paypal.com", 7, { 0: "paypal.com" }]) {
+      expect(savedBlockedSites(saved)).toEqual([...DEFAULT_BLOCKED_SITES]);
+    }
+  });
+
+  it("keeps an empty list empty, because the person removed every site on purpose", () => {
+    expect(savedBlockedSites([])).toEqual([]);
+  });
+
+  it("gives the defaults when a saved list holds nothing that is a site, so damage never opens every site", () => {
+    // Bug path from the BlockedSitesList model: storage holds only entries that are not sites.
+    for (const saved of [["not a site"], [123, null], [""], ["ftp://paypal.com"], [{}]]) {
+      expect(savedBlockedSites(saved)).toEqual([...DEFAULT_BLOCKED_SITES]);
+    }
+  });
+
+  it("keeps the valid sites of a list and drops the entries that are not sites, once each", () => {
+    expect(savedBlockedSites(["nope nope", "https://www.PayPal.com/login", "paypal.com", 5, "example.org"])).toEqual(["paypal.com", "example.org"]);
+  });
+
+  it("holds at most 500 sites", () => {
+    const many = Array.from({ length: 600 }, (_, index) => `site${index}.example`);
+    expect(savedBlockedSites(many)).toHaveLength(500);
   });
 });

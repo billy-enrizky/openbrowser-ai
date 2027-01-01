@@ -116,6 +116,11 @@ function tabIdsOf(input: Record<string, unknown>): number[] {
   return Array.from(new Set(value as number[]));
 }
 
+/** True for the OpenBrowser tab, with or without a query or fragment after the address. */
+function isWorkspaceAddress(port: AgentTabsPort, url: string): boolean {
+  return url === port.workspaceUrl || url.startsWith(port.workspaceUrl);
+}
+
 async function existing(port: AgentTabsPort, id: number): Promise<PortTab> {
   try {
     return await port.get(id);
@@ -151,7 +156,7 @@ function cleanName(value: unknown): string {
 }
 
 async function describe(port: AgentTabsPort, policy: AgentTabsPolicy, item: PortTab): Promise<Result> {
-  if (item.url === port.workspaceUrl || item.url.startsWith(port.workspaceUrl)) {
+  if (isWorkspaceAddress(port, item.url)) {
     return { tab_id: item.id, is_openbrowser: true, window: item.windowId, index: item.index };
   }
   if (isBlockedAddress(item.url, policy.blocked())) return { tab_id: item.id, blocked: true };
@@ -174,7 +179,7 @@ async function describe(port: AgentTabsPort, policy: AgentTabsPolicy, item: Port
 /** The tab to act on: it exists, is not the OpenBrowser tab, and is not on a blocked site. */
 async function target(port: AgentTabsPort, policy: AgentTabsPolicy, id: number, web: boolean): Promise<{ tab: PortTab } | { blocked: Result }> {
   const tab = await existing(port, id);
-  if (tab.url === port.workspaceUrl || tab.url.startsWith(port.workspaceUrl)) return fail("This is the OpenBrowser tab. Agents do not use it.");
+  if (isWorkspaceAddress(port, tab.url)) return fail("This is the OpenBrowser tab. Agents do not use it.");
   if (isBlockedAddress(tab.url, policy.blocked())) return { blocked: { tab_id: id, blocked: true } };
   if (web && !isWeb(tab.url)) return fail("Only web pages can be read.");
   return { tab };
@@ -183,7 +188,7 @@ async function target(port: AgentTabsPort, policy: AgentTabsPolicy, id: number, 
 async function stillAllowed(port: AgentTabsPort, policy: AgentTabsPolicy, id: number): Promise<boolean> {
   try {
     const now = await port.get(id);
-    return !isBlockedAddress(now.url, policy.blocked()) && now.url !== port.workspaceUrl;
+    return !isBlockedAddress(now.url, policy.blocked()) && !isWorkspaceAddress(port, now.url);
   } catch {
     return false;
   }
@@ -317,7 +322,7 @@ export const AGENT_TAB_TOOLS: Record<string, Tool> = {
         refused.push(id);
         continue;
       }
-      if (tab.url === port.workspaceUrl || tab.url.startsWith(port.workspaceUrl)) refused.push(id);
+      if (isWorkspaceAddress(port, tab.url)) refused.push(id);
       else if (isBlockedAddress(tab.url, policy.blocked())) blocked.push(id);
       else closing.push(tab);
     }

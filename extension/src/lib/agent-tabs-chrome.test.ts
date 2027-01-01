@@ -93,6 +93,46 @@ describe("closed tabs and Undo", () => {
     expect(created.map((item) => item.url)).toEqual(["https://ok.example/"]);
   });
 
+  it("opens each tab once when Undo is pressed twice before the first press ends", async () => {
+    // Bug path from the ClosedTabUndo model: press, press again while the first press still opens tabs.
+    const { created } = installChrome();
+    const group = rememberClosedTabs("Codex", [closed("https://a.example/"), closed("https://b.example/")], 1);
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const original = chrome.tabs.create as unknown as (props: unknown) => Promise<unknown>;
+    (chrome.tabs as unknown as { create: (props: unknown) => Promise<unknown> }).create = async (props) => {
+      await gate;
+      return original(props);
+    };
+    const first = reopenClosedTabs(group.id);
+    const second = reopenClosedTabs(group.id);
+    release();
+    const results = await Promise.all([first, second]);
+    expect(created.map((item) => item.url)).toEqual(["https://a.example/", "https://b.example/"]);
+    expect(results.map((item) => item.opened).sort()).toEqual([0, 2]);
+  });
+
+  it("puts the tabs that did not open back in the list when one fails, so Undo can try again", async () => {
+    // Bug path from the ClosedTabUndo model: a press fails partway; the tabs that came back must not open a second time.
+    const { created } = installChrome();
+    const group = rememberClosedTabs("Codex", [closed("https://a.example/"), closed("https://b.example/"), closed("https://c.example/")], 1);
+    const original = chrome.tabs.create as unknown as (props: { url: string }) => Promise<unknown>;
+    let calls = 0;
+    (chrome.tabs as unknown as { create: (props: { url: string }) => Promise<unknown> }).create = async (props) => {
+      calls += 1;
+      if (calls === 2) throw new Error("Tabs cannot be edited right now.");
+      return original(props);
+    };
+    await expect(reopenClosedTabs(group.id)).rejects.toThrow("Tabs cannot be edited right now.");
+    expect(created.map((item) => item.url)).toEqual(["https://a.example/"]);
+    const left = pendingClosedGroups().find((item: ClosedGroup) => item.id === group.id);
+    expect(left?.tabs.map((item) => item.url)).toEqual(["https://b.example/", "https://c.example/"]);
+    await reopenClosedTabs(group.id);
+    expect(created.map((item) => item.url)).toEqual(["https://a.example/", "https://b.example/", "https://c.example/"]);
+  });
+
   it("does nothing for a group that is gone", async () => {
     installChrome();
     expect(await reopenClosedTabs("nope")).toEqual({ opened: 0, skipped: 0 });

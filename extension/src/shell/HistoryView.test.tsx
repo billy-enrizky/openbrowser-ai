@@ -153,6 +153,37 @@ describe("History", () => {
     expect(container.textContent).not.toContain("Question 1");
   });
 
+  it("does not add the next page of an old search to a new search", async () => {
+    // Model path: page one of a search offers Show more, the person changes the search, and presses Show more before the new list arrives.
+    const waiting: Array<() => void> = [];
+    let hold = false;
+    const broker = makeBroker({
+      "imports.sessions": (params) => {
+        if (params.source === "claude-code") {
+          return hold
+            ? new Promise((resolve) => waiting.push(() => resolve({ sessions: [session(20, { source: "claude-code" })], next_offset: 1, has_more: false })))
+            : { sessions: [session(20, { source: "claude-code" })], has_more: false };
+        }
+        return params.offset ? { sessions: [session(3)], has_more: false } : { sessions: [session(1), session(2)], next_offset: 2, has_more: true };
+      },
+    });
+    await show(broker);
+    hold = true;
+    const agents = container.querySelector<HTMLSelectElement>("[data-testid=history-agent]")!;
+    await act(async () => { agents.value = "claude-code"; agents.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(container.textContent).toContain("Question 1");
+    // The old list is still on screen and still offers Show more.
+    const more = [...container.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Show more");
+    if (more) await act(async () => more.click());
+    await act(async () => waiting.forEach((finish) => finish()));
+    await until(() => expect(container.textContent).toContain("Question 20"));
+    const titles = [...container.querySelectorAll(".history-title")].map((item) => item.textContent);
+    expect(titles).toEqual(["Question 20"]);
+    for (const params of asked(broker, "imports.sessions")) {
+      if (params.source === "claude-code") expect(params.offset).toBe(0);
+    }
+  });
+
   it("loads the next page without repeating a conversation", async () => {
     const broker = makeBroker({
       "imports.sessions": (params) => (params.offset ? { sessions: [session(2), session(3)], has_more: false } : { sessions: [session(1), session(2)], next_offset: 2, has_more: true }),

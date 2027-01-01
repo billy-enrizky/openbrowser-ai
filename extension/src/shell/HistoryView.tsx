@@ -71,7 +71,10 @@ export function HistoryView({ broker, onOpenThread, initialQuery = "" }: { broke
     if (connected) void loadAgents();
   }, [connected, loadAgents]);
   useEffect(() => {
-    if (connected) void loadPage(0);
+    if (!connected) return;
+    // A new search has its own first page. Until it arrives, the old "Show more" must not ask for the old offset again.
+    setNextOffset(null);
+    void loadPage(0);
   }, [connected, loadPage]);
 
   /** One action at a time, with its spinner and its error on the page. */

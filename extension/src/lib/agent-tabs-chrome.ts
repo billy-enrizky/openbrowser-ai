@@ -174,26 +174,37 @@ export function forgetClosedGroup(id: string): void {
   changed();
 }
 
-/** Opens the tabs of one close again in the same window and place. */
+/**
+ * Opens the tabs of one close again in the same window and place.
+ * The group leaves the list as the press starts, so a second press on the same message finds nothing and
+ * no tab opens twice. When opening a tab fails, the tabs that did not open go back to the list and the
+ * press reports the error, so the person can press Undo again.
+ */
 export async function reopenClosedTabs(id: string): Promise<{ opened: number; skipped: number }> {
   const group = closedGroups.find((item) => item.id === id);
   if (!group) return { opened: 0, skipped: 0 };
+  forgetClosedGroup(id);
   let opened = 0;
   let skipped = 0;
-  for (const tab of group.tabs) {
+  for (const [position, tab] of group.tabs.entries()) {
     if (!/^https?:\/\//i.test(tab.url) || isWorkspaceTabUrl(tab.url)) {
       skipped += 1;
       continue;
     }
-    let windowId: number | undefined = tab.window_id;
     try {
-      await chrome.windows.get(tab.window_id);
-    } catch {
-      windowId = undefined;
+      let windowId: number | undefined = tab.window_id;
+      try {
+        await chrome.windows.get(tab.window_id);
+      } catch {
+        windowId = undefined;
+      }
+      await chrome.tabs.create({ url: tab.url, windowId, index: windowId === undefined ? undefined : tab.index, pinned: tab.pinned, active: false });
+      opened += 1;
+    } catch (error) {
+      closedGroups = [{ ...group, tabs: group.tabs.slice(position) }, ...closedGroups].slice(0, AGENT_CLOSED_GROUP_LIMIT);
+      changed();
+      throw error;
     }
-    await chrome.tabs.create({ url: tab.url, windowId, index: windowId === undefined ? undefined : tab.index, pinned: tab.pinned, active: false });
-    opened += 1;
   }
-  forgetClosedGroup(id);
   return { opened, skipped };
 }

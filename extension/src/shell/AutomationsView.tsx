@@ -118,6 +118,7 @@ export function AutomationsView({ broker, onOpenThread }: { broker: BrokerClient
   const setWhen = (patch: Partial<WhenForm>) => setForm((current) => ({ ...current, when: { ...current.when, ...patch } }));
 
   const save = async () => {
+    if (saving || busy) return;
     const when = whenToSchedule(form.when);
     if ("problem" in when) {
       setError({ scope: "action", message: when.problem });
@@ -218,7 +219,7 @@ export function AutomationsView({ broker, onOpenThread }: { broker: BrokerClient
   };
 
   const sorted = automations;
-  const canSave = form.name.trim() !== "" && form.prompt.trim() !== "" && !saving;
+  const canSave = form.name.trim() !== "" && form.prompt.trim() !== "" && !saving && busy === null;
 
   return (
     <div className="view-stack">
@@ -290,9 +291,9 @@ export function AutomationsView({ broker, onOpenThread }: { broker: BrokerClient
               ) : null}
               <div className="button-row">
                 <Button size="sm" variant="primary" data-testid="automation-run-now" onClick={() => void runNow(automation)} loading={mine === "run"} disabled={working || busy !== null}>Run now</Button>
-                <Button size="sm" variant="secondary" onClick={() => startEditing(automation)} disabled={busy !== null}>Change</Button>
-                <Button size="sm" variant="secondary" onClick={() => void toggle(automation)} loading={mine === "pause"} disabled={busy !== null}>{automation.enabled ? "Pause" : "Turn on"}</Button>
-                <Button size="sm" variant="danger" onClick={() => void remove(automation)} loading={mine === "delete"} disabled={busy !== null}>Delete</Button>
+                <Button size="sm" variant="secondary" onClick={() => startEditing(automation)} disabled={busy !== null || saving}>Change</Button>
+                <Button size="sm" variant="secondary" onClick={() => void toggle(automation)} loading={mine === "pause"} disabled={busy !== null || saving}>{automation.enabled ? "Pause" : "Turn on"}</Button>
+                <Button size="sm" variant="danger" onClick={() => void remove(automation)} loading={mine === "delete"} disabled={busy !== null || saving}>Delete</Button>
               </div>
             </Card>
           );
@@ -385,7 +386,7 @@ export function AutomationsView({ broker, onOpenThread }: { broker: BrokerClient
           <Button variant="primary" data-testid="automation-save" onClick={() => void save()} disabled={!canSave} loading={saving}>
             {editing ? "Save changes" : "Add automation"}
           </Button>
-          <Button variant="ghost" data-testid="automation-cancel" onClick={stopEditing}>Cancel</Button>
+          <Button variant="ghost" data-testid="automation-cancel" onClick={stopEditing} disabled={saving}>Cancel</Button>
         </div>
       </Card>
       ) : null}
