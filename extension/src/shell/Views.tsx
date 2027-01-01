@@ -1686,6 +1686,7 @@ export function ThreadsView({
                   label={CHOICE_LABEL.model}
                   help={CHOICE_HELP.model}
                   testId="thread-model-select"
+                  className="choice-chip--model"
                   value={selection?.model_id ?? ""}
                   options={profileModels.map((model) => ({ value: model.id, label: model.name }))}
                   onChange={(next) => void selectModel(next)}

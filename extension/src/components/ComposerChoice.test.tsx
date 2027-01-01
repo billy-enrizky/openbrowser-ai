@@ -100,6 +100,14 @@ describe("ComposerChoice", () => {
     expect(chip().hasAttribute("data-risk")).toBe(false);
   });
 
+  it("adds the caller's class to the chip so the layout needs no test id", () => {
+    act(() => {
+      root.render(<ComposerChoice label="Model" help="Help." testId="effort-choice" value="low" options={OPTIONS} onChange={vi.fn()} className="choice-chip--model" />);
+    });
+    expect(chip().classList.contains("choice-chip")).toBe(true);
+    expect(chip().classList.contains("choice-chip--model")).toBe(true);
+  });
+
   it("leaves out the icon column when no option has an icon", async () => {
     render();
     await open();

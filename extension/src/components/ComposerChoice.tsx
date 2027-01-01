@@ -24,6 +24,8 @@ interface ComposerChoiceProps {
   title?: string;
   /** Marks the chosen value as risky so it reads in the warning colour. */
   risky?: boolean;
+  /** Extra class for the chip, for example to cap a long value on phones. */
+  className?: string;
   disabled?: boolean;
 }
 
@@ -32,7 +34,7 @@ interface ComposerChoiceProps {
  * opens a list. The label stays visible so nobody has to guess which chip is
  * which, and the list repeats it with a one-line explanation.
  */
-export function ComposerChoice({ label, help, value, options, onChange, testId, icon, title, risky, disabled }: ComposerChoiceProps) {
+export function ComposerChoice({ label, help, value, options, onChange, testId, icon, title, risky, className, disabled }: ComposerChoiceProps) {
   const helpId = useId();
   const current = options.find((option) => option.value === value);
   // Nothing to pick (for example a model with no effort levels): a chip that opens an empty
@@ -49,7 +51,7 @@ export function ComposerChoice({ label, help, value, options, onChange, testId, 
       disabled={disabled}
     >
       <Select.Trigger
-        className="choice-chip"
+        className={className ? `choice-chip ${className}` : "choice-chip"}
         data-testid={testId}
         data-value={value}
         data-risk={risky ? "true" : undefined}
