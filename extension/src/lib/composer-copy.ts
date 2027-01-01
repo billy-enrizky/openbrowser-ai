@@ -28,8 +28,6 @@ const AGENT_HINTS: Record<string, string> = {
   "claude-code": "Needs a paid Claude plan or an API key",
   cursor: "Works with your Cursor account",
   opencode: "Works with a key or a company account",
-  "openbrowser-code": "Uses the models built into OpenBrowser",
-  "local-terminal": "Runs commands you type, with no model",
 };
 
 export function agentHint(harnessId: string): string | undefined {

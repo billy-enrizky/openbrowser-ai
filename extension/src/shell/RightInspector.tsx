@@ -1065,12 +1065,6 @@ export function TerminalPanel({ broker, thread, focusRequestId }: { broker: Brok
   }, [store.terminal?.terminal_id, activePane]);
 
   const requestTerminal = async () => {
-    if (!store.selection) {
-      const message = "Choose a harness and model first";
-      setError({ scope: "action", message });
-      toast.error(message);
-      return;
-    }
     const trimmed = command.trim();
     if (!trimmed) {
       const message = "Enter a command";
@@ -1086,7 +1080,7 @@ export function TerminalPanel({ broker, thread, focusRequestId }: { broker: Brok
         env_keys: [],
         provenance: { kind: "user", surface: "terminal-inspector" },
         timeout_seconds: timeoutSeconds,
-        ...store.selection,
+        permission_mode: store.selection?.permission_mode ?? "supervised",
         thread_id: thread?.thread_id,
       });
       useWorkspaceStore.getState().setStop(null);
@@ -1424,7 +1418,7 @@ export function TerminalPanel({ broker, thread, focusRequestId }: { broker: Brok
             <div><dt>Working directory</dt><dd>{effectiveCwd || "Connect to resolve"}</dd></div>
             <div><dt>Environment</dt><dd>PATH, the account's basic OS variables (HOME on macOS and Linux; USERPROFILE and APPDATA on Windows), TERM=xterm-256color, NO_COLOR=1. No provider secrets.</dd></div>
             <div><dt>Provenance</dt><dd>User request</dd></div>
-            <div><dt>Mode</dt><dd>{store.selection?.permission_mode ?? "not selected"}</dd></div>
+            <div><dt>Mode</dt><dd>{store.selection?.permission_mode ?? "supervised"}</dd></div>
           </dl>
         </div>
         {!store.terminal && !store.terminalRequest ? (
@@ -1433,7 +1427,7 @@ export function TerminalPanel({ broker, thread, focusRequestId }: { broker: Brok
             variant="primary"
             onClick={() => void requestTerminal()}
             loading={busy === "request"}
-            disabled={broker.status !== "connected" || !store.selection}
+            disabled={broker.status !== "connected"}
           >
             Request approval
           </Button>

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { agentHint, CHOICE_HELP, CHOICE_LABEL, effortHint, permissionHint, permissionLabel, profileKeyHint } from "./composer-copy";
 
-const AGENTS = ["codex", "claude-code", "cursor", "opencode", "openbrowser-code", "local-terminal"];
+const AGENTS = ["codex", "claude-code", "cursor", "opencode"];
 // Permission ids the broker sends for each agent (rust/crates/openbrowser-broker/src/harnesses.rs permission_modes).
 const MODES: Record<string, string[]> = {
   codex: ["supervised", "auto-accept-edits", "auto", "full-access"],
@@ -42,7 +42,7 @@ describe("composer copy", () => {
     expect(permissionLabel("codex", "supervised", "Read-only")).toBe("Read only");
     expect(permissionLabel("codex", "auto-accept-edits", "Workspace write")).toBe("Edit files");
     expect(permissionLabel("cursor", "full-access", "Full access")).toBe("Full access");
-    expect(permissionLabel("local-terminal", "odd-mode", "Odd name")).toBe("Odd name");
+    expect(permissionLabel("opencode", "odd-mode", "Odd name")).toBe("Odd name");
   });
 
   it("says where a missing key goes and stays silent for a profile with no key", () => {

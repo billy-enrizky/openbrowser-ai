@@ -113,6 +113,8 @@ async fn start_tls_broker(home: &Path) -> SpawnedBroker {
 #[tokio::test]
 async fn rust_broker_end_to_end_security_and_parity_rpcs() {
     let fake_home = TempDir::new().unwrap();
+    install_agent(fake_home.path(), "codex");
+    install_agent(fake_home.path(), "claude");
     // Seed a local Codex session with a secret and a symlink escape to verify EX23 importer
     let codex_sessions = fake_home.path().join(".codex/sessions");
     fs::create_dir_all(&codex_sessions).unwrap();
@@ -196,21 +198,24 @@ async fn rust_broker_end_to_end_security_and_parity_rpcs() {
     let sel1 = rpc(
         &mut ws,
         "selection.set",
-        json!({"harness_id": "openbrowser-code", "model_id": "gpt-5-mini", "effort_id": "high", "permission_mode": "supervised"}),
+        json!({"harness_id": "codex", "model_id": "gpt-5.6-sol", "effort_id": "high", "permission_mode": "supervised"}),
     )
     .await;
     assert_eq!(sel1["type"], "selection.set.ok");
-    assert_eq!(sel1["payload"]["selection"]["model_id"], "gpt-5-mini");
+    assert_eq!(sel1["payload"]["selection"]["model_id"], "gpt-5.6-sol");
 
     let sel2 = rpc(
         &mut ws,
         "selection.set",
-        json!({"harness_id": "local-terminal"}),
+        json!({"harness_id": "claude-code"}),
     )
     .await;
     assert_eq!(sel2["type"], "selection.set.ok");
-    assert_eq!(sel2["payload"]["selection"]["model_id"], "none");
-    assert_eq!(sel2["payload"]["selection"]["effort_id"], "fixed");
+    assert_eq!(sel2["payload"]["selection"]["harness_id"], "claude-code");
+    assert_ne!(
+        sel2["payload"]["selection"]["model_id"], "gpt-5.6-sol",
+        "a model the other agent does not offer is dropped"
+    );
 
     // 4. Terminal approval, start, output, stop & process-tree-gone proof (EX09/EX10/EX18)
     let treq = rpc(

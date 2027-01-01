@@ -52,6 +52,27 @@ describe("TerminalPanel command approval workbench", () => {
     container.remove();
   });
 
+  it("asks for a command when no agent is installed", async () => {
+    useWorkspaceStore.setState({ selection: null });
+    const broker = makeMockBroker(async (method) =>
+      method === "terminal.list"
+        ? { terminals: [] }
+        : method === "terminal.request"
+          ? { request_id: "req-9", command_hash: "hash-9", argv: [], cwd: "/tmp/project", env_keys: [], permission_mode: "supervised", provenance: {}, timeout_seconds: 60, requires_approval: true }
+          : {},
+    );
+    await act(async () => {
+      root.render(<TerminalPanel broker={broker} thread={null} />);
+    });
+    await settle();
+    const button = container.querySelector("[data-testid=request-terminal]") as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    await act(async () => button.click());
+    await settle();
+    expect(broker.request).toHaveBeenCalledWith("terminal.request", expect.objectContaining({ permission_mode: "supervised", cwd: "/tmp/project" }));
+    expect(useWorkspaceStore.getState().terminalRequest?.request_id).toBe("req-9");
+  });
+
   it("uses PowerShell for a typed command on Windows", async () => {
     const host = useWorkspaceStore.getState().host!;
     useWorkspaceStore.setState({ host: { ...host, platform: "windows" } });
@@ -175,9 +196,6 @@ describe("TerminalPanel command approval workbench", () => {
         cwd: "/tmp/project",
         provenance: { kind: "user", surface: "terminal-inspector" },
         timeout_seconds: 60,
-        harness_id: "codex",
-        model_id: "gpt-5",
-        effort_id: "high",
         permission_mode: "supervised",
       }),
     );

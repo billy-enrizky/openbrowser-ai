@@ -635,6 +635,59 @@ async fn a_run_works_in_the_chosen_folder_then_the_worktree_then_the_project() {
     }
 }
 
+/// A command typed in a thread (the `!` in the message box) runs in the folder where an agent of
+/// that thread would run, asks for approval there, and never starts by itself.
+#[tokio::test]
+async fn a_command_typed_in_a_thread_runs_in_the_folder_of_that_thread() {
+    let home = TempDir::new().unwrap();
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let project = home.path().join("project");
+    let worktree = home.path().join("worktree");
+    let explicit = home.path().join("explicit");
+    for folder in [&project, &worktree, &explicit] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let missing = home.path().join("missing");
+    let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+    for (tree, root, cwd, expected) in [
+        (Some(&worktree), &project, None, Some(&worktree)),
+        (None, &project, None, Some(&project)),
+        (Some(&worktree), &project, Some(&explicit), Some(&explicit)),
+        (Some(&missing), &project, None, None),
+    ] {
+        let thread = json!({"title": "Typed", "worktree": tree, "project": root});
+        let thread = ok(&mut ws, "thread.create", thread).await["thread_id"].clone();
+        let mut payload = json!({
+            "argv": [shell], "env_keys": [], "thread_id": thread,
+            "permission_mode": "supervised",
+            "provenance": {"kind": "user", "surface": "thread-composer"},
+        });
+        if let Some(cwd) = cwd {
+            payload["cwd"] = json!(cwd);
+        }
+        let Some(expected) = expected else {
+            let refused = rpc(&mut ws, "terminal.request", payload).await;
+            assert_eq!(refused["code"], "folder_missing", "{refused}");
+            continue;
+        };
+        let asked = ok(&mut ws, "terminal.request", payload).await["request"].clone();
+        assert_eq!(asked["cwd"], json!(expected), "{asked}");
+        assert_eq!(asked["requires_approval"], true, "{asked}");
+        assert_eq!(asked["status"], "pending", "{asked}");
+        let started = rpc(
+            &mut ws,
+            "terminal.start",
+            json!({"request_id": asked["request_id"], "command_hash": asked["command_hash"]}),
+        )
+        .await;
+        assert_ne!(
+            started["type"], "terminal.start.ok",
+            "no start without approval: {started}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_run_ends_as_failed_when_the_journal_is_lost() {
     let home = Home::new(&[json!("@touch started"), json!("@wait go"), says("Done.")]);

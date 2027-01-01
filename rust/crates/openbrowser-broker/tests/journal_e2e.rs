@@ -130,6 +130,7 @@ async fn browser(ws: &mut Ws, method: &str, payload: Value, answer: Value) -> Va
 #[tokio::test]
 async fn nothing_happens_when_it_cannot_be_recorded() {
     let home = TempDir::new().unwrap();
+    install_agent(home.path(), "codex");
     let broker = start_broker(home.path()).await;
     let mut ws = pair(&broker).await;
     let start = approved_command(&mut ws, &broker).await;
@@ -152,7 +153,7 @@ async fn nothing_happens_when_it_cannot_be_recorded() {
 
     let journal = BrokenJournal::new(&broker);
     let selection = json!({
-        "harness_id": "local-terminal", "model_id": "none", "effort_id": "fixed", "permission_mode": "supervised",
+        "harness_id": "codex", "permission_mode": "supervised",
     });
     let command = json!({"argv": [stand_in_agent()], "cwd": broker.data_dir(), "env_keys": []});
     for (method, payload) in [
@@ -207,6 +208,7 @@ async fn nothing_happens_when_it_cannot_be_recorded() {
 #[tokio::test]
 async fn a_full_journal_does_not_stop_the_broker_from_starting() {
     let home = TempDir::new().unwrap();
+    install_agent(home.path(), "codex");
     let mut broker = start_broker(home.path()).await;
     let mut ws = pair(&broker).await;
     let request = json!({"argv": [stand_in_agent()], "cwd": broker.data_dir(), "env_keys": [], "permission_mode": "supervised"});
@@ -231,7 +233,7 @@ async fn a_full_journal_does_not_stop_the_broker_from_starting() {
     assert_eq!(receipt["journal_bytes"], size);
     ok(&mut ws, "approval.list", json!({})).await;
     let selection = json!({
-        "harness_id": "local-terminal", "model_id": "none", "effort_id": "fixed", "permission_mode": "supervised",
+        "harness_id": "codex", "permission_mode": "supervised",
     });
     let error = refused(&mut ws, "selection.set", selection).await;
     assert!(error.contains("journal"), "{error}");
@@ -240,6 +242,7 @@ async fn a_full_journal_does_not_stop_the_broker_from_starting() {
 #[tokio::test]
 async fn a_broker_at_its_journal_limit_still_starts_work() {
     let home = TempDir::new().unwrap();
+    install_agent(home.path(), "codex");
     let mut broker = start_broker(home.path()).await;
     {
         let mut ws = pair(&broker).await;
@@ -253,7 +256,7 @@ async fn a_broker_at_its_journal_limit_still_starts_work() {
     let receipt = ok(&mut ws, "receipt.get", json!({})).await;
     assert_eq!(receipt["journal_quota_bytes"], 1);
     let selection = json!({
-        "harness_id": "local-terminal", "model_id": "none", "effort_id": "fixed", "permission_mode": "supervised",
+        "harness_id": "codex", "permission_mode": "supervised",
     });
     ok(&mut ws, "selection.set", selection).await;
     let made = ok(&mut ws, "thread.create", json!({"title": "after"})).await;
