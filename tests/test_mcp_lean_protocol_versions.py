@@ -168,7 +168,7 @@ async def test_legacy_connection_rejects_modern_only_scrape_web():
 
 @pytest.mark.asyncio
 async def test_legacy_search_web_alias_stays_available(monkeypatch):
-    from openbrowser.mcp import lean as lean_module
+    from openbrowser.mcp import lean_server as lean_module
 
     async def fake_stateless(name, arguments):
         return ("ok", False)

@@ -208,16 +208,11 @@ def _mcp_fast_path(argv: list[str]) -> bool:
     transport = os.environ.get("OPENBROWSER_MCP_TRANSPORT", "lean").strip().lower()
     if transport != "lean":
         return False
-    import asyncio
-    import logging
-
     os.environ["OPENBROWSER_LOGGING_LEVEL"] = "critical"
     os.environ["OPENBROWSER_SETUP_LOGGING"] = "false"
+    from openbrowser.mcp.lean_prelude import run_lean_stdio
 
-    from openbrowser.mcp.lean import main as lean_mcp_main
-
-    logging.disable(logging.CRITICAL)
-    asyncio.run(lean_mcp_main())
+    run_lean_stdio()
     return True
 
 
