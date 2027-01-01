@@ -231,6 +231,44 @@ def _config_help_fast_path(argv: list[str]) -> bool:
     return True
 
 
+_CONFIG_USAGE = "Usage: openbrowser-ai config status\n"
+
+
+def _config_status_fast_path(argv: list[str]) -> bool:
+    """Answer `config [status]` without importing the Click tree.
+
+    `config` and `config status` print the same resolved configuration JSON as
+    the module path. Any other first argument prints the same usage error on
+    stderr and exits 2 before dotenv or the config models load.
+    """
+    args = argv[1:]
+    if select_cli_mode(args) is not CliMode.CONFIG:
+        return False
+    if config_help_text(args) is not None:
+        return False
+    import os
+
+    os.environ["OPENBROWSER_SETUP_LOGGING"] = "false"
+    sub = args[1] if len(args) > 1 else "status"
+    if sub != "status":
+        sys.stderr.write(_CONFIG_USAGE)
+        sys.stderr.flush()
+        raise SystemExit(2)
+    import json
+
+    try:
+        from dotenv import load_dotenv
+
+        load_dotenv()
+    except ImportError:
+        pass
+    from openbrowser.config import CONFIG
+
+    result = CONFIG.load_result()
+    print(json.dumps(result.snapshot.to_dict(), indent=2))
+    return True
+
+
 def _static_help_fast_path(argv: list[str]) -> bool:
     """Print static Click help without importing Click or openbrowser.cli."""
     help_text = installed_static_help_text(argv[1:])
@@ -1819,6 +1857,8 @@ def cli() -> None:
         sys.stderr.write(mcp_hint)
         raise SystemExit(2)
     if _config_help_fast_path(sys.argv):
+        return
+    if _config_status_fast_path(sys.argv):
         return
     if _static_help_fast_path(sys.argv):
         return
