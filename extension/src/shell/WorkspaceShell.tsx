@@ -4,6 +4,7 @@ import { Toaster, toast } from "sonner";
 import { CommandPalette, type CommandAction } from "../components/CommandPalette";
 import { StarPrompt } from "../components/StarPrompt";
 import { Button, LoadingState } from "../components/ui";
+import { endedByItself } from "../lib/typed-command";
 import { BrokerClient, MAX_ATTACHMENT_CONTENT_CHARS, startSelection, usageBreakdown, userErrorMessage, type Capabilities, type UsageBreakdown } from "../lib/protocol";
 import { captureTab, focusTab, listTabsAndWindows, readTab, type BrowserTab } from "../lib/chrome";
 import { createAuditedTab } from "../lib/tab-actions";
@@ -739,6 +740,13 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
         }
       } else if (event.event === "terminal.stopped" || event.event === "terminal.exited") {
         setRunState((current) => current.status.startsWith("terminal") ? { status: "idle" } : current);
+        // A command that ends by itself leaves the Terminal tab free for the next one.
+        // A stop by the person keeps its receipt on screen until the next request.
+        const ended = useWorkspaceStore.getState();
+        if (event.event === "terminal.exited" && endedByItself(ended, String(event.payload.terminal_id ?? ""))) {
+          ended.setTerminal(null);
+          ended.setTerminalRequest(null);
+        }
       }
       if (event.event !== "terminal.output") {
         useWorkspaceStore.getState().appendLog(eventLabel(event.event));
