@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { AutomationSchedule } from "./workspace-types";
 import { DEFAULT_WHEN, describeSchedule, formatMoment, nextRunWords, scheduleToWhen, toLocalInput, whenToSchedule } from "./automation-schedule";
 
 // Local noon on 2026-05-04, a Monday. Built from parts so the test runs in any time zone.
@@ -73,13 +74,13 @@ describe("whenToSchedule", () => {
 
 describe("scheduleToWhen", () => {
   it("fills the form from a saved schedule and comes back to the same schedule", () => {
-    const saved = [
+    const saved: AutomationSchedule[] = [
       { kind: "weekdays", time: "07:45" },
       { kind: "daily", time: "18:30" },
       { kind: "days", days: [0, 2, 4], time: "10:15" },
       { kind: "every_hours", hours: 12 },
       { kind: "once", at_ms: new Date(2026, 4, 4, 9, 0).getTime() },
-    ] as const;
+    ];
     for (const schedule of saved) {
       expect(whenToSchedule(scheduleToWhen(schedule))).toEqual({ schedule });
     }
