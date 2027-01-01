@@ -3,5 +3,5 @@
   "categories": {
     "correctness": "error"
   },
-  "ignorePatterns": ["dist/**", "build/**", "legacy/**", "node_modules/**"]
+  "ignorePatterns": ["dist/**", "build/**", "node_modules/**"]
 }
