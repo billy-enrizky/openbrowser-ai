@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
 import stat
 import sys
-import tempfile
-from datetime import UTC, datetime
-from pathlib import Path
-from uuid import uuid4
 
 from openbrowser.config_lifecycle import ConfigFilePhase, ConfigFileSnapshot
+
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 class ConfigStatusNeedsFallback(Exception):
@@ -204,25 +205,63 @@ def load_status_environment() -> bool:
     return cwd_env_exists
 
 
-def resolve_status_config_path(cwd_env_exists: bool) -> Path:
-    """Resolve the config path using the same precedence as `Config._get_config_path`."""
-    if cwd_env_exists:
-        raw_path = os.environ.get("OPENBROWSER_CONFIG_PATH")
-        if raw_path:
-            return Path(raw_path).expanduser()
-        raw_dir = os.environ.get("OPENBROWSER_CONFIG_DIR")
-        if raw_dir:
-            return Path(raw_dir).expanduser() / "config.json"
-        xdg_config = os.environ.get("XDG_CONFIG_HOME", "~/.config")
-        return Path(xdg_config).expanduser() / "openbrowser" / "config.json"
+def _expand_user(text: str) -> str:
+    """Expand `~` like `Path.expanduser`, including its undeterminable-home error."""
+    if not text.startswith("~"):
+        return text
+    expanded = os.path.expanduser(text)
+    if expanded.startswith("~"):
+        raise RuntimeError("Could not determine home directory.")
+    return expanded
+
+
+def _canonical_path(text: str) -> str:
+    """Collapse duplicate separators and `.` segments like `Path(text)`.
+
+    `Path` keeps `..` segments and a leading `//`, and returns `.` for an empty
+    path; this matches `str(PurePosixPath(text))` for every POSIX shape. On
+    Windows the pathlib parser normalizes drives and separators, so that case
+    still defers to `Path`.
+    """
+    if os.name == "nt":
+        from pathlib import Path
+
+        return str(Path(text))
+    lead = "//" if text.startswith("//") and not text.startswith("///") else ("/" if text.startswith("/") else "")
+    parts = [part for part in text.split("/") if part and part != "."]
+    if not parts:
+        return lead or "."
+    return lead + "/".join(parts)
+
+
+def _status_path_join(base: str, *names: str) -> str:
+    return _canonical_path(os.path.join(_expand_user(base), *names))
+
+
+def resolve_status_config_path_str(cwd_env_exists: bool) -> str:
+    """Resolve the config path as text using the `Config._get_config_path` precedence.
+
+    The CLI fast path calls this without importing `pathlib`; the `Path`
+    wrapper below keeps the shared helper and its tests unchanged.
+    """
     raw_path = os.environ.get("OPENBROWSER_CONFIG_PATH")
     if raw_path:
-        return Path(raw_path).expanduser()
+        return _canonical_path(_expand_user(raw_path))
     raw_dir = os.environ.get("OPENBROWSER_CONFIG_DIR")
     if raw_dir:
-        return Path(raw_dir).expanduser() / "config.json"
-    xdg_config = os.environ.get("XDG_CONFIG_HOME") or "~/.config"
-    return Path(xdg_config).expanduser() / "openbrowser" / "config.json"
+        return _status_path_join(raw_dir, "config.json")
+    if cwd_env_exists:
+        xdg_config = os.environ.get("XDG_CONFIG_HOME", "~/.config")
+    else:
+        xdg_config = os.environ.get("XDG_CONFIG_HOME") or "~/.config"
+    return _status_path_join(xdg_config, "openbrowser", "config.json")
+
+
+def resolve_status_config_path(cwd_env_exists: bool) -> Path:
+    """Resolve the config path using the same precedence as `Config._get_config_path`."""
+    from pathlib import Path
+
+    return Path(resolve_status_config_path_str(cwd_env_exists))
 
 
 def _content_version(raw: bytes | None) -> str | None:
@@ -231,7 +270,7 @@ def _content_version(raw: bytes | None) -> str | None:
     return hashlib.sha256(raw).hexdigest()[:16]
 
 
-def _config_hint(path: Path, phase: ConfigFilePhase) -> str | None:
+def _config_hint(path: str, phase: ConfigFilePhase) -> str | None:
     display_path = str(path)
     if phase is ConfigFilePhase.READ_FAILED:
         return (
@@ -252,8 +291,8 @@ def _config_hint(path: Path, phase: ConfigFilePhase) -> str | None:
 
 
 def _snapshot(
-    path: Path,
-    resolved_path: Path,
+    path: str,
+    resolved_path: str,
     phase: ConfigFilePhase,
     *,
     file_version: str | None = None,
@@ -270,12 +309,12 @@ def _snapshot(
     )
 
 
-def _blocked(path: Path, resolved_path: Path, phase: ConfigFilePhase, error_code: str) -> ConfigFileSnapshot:
+def _blocked(path: str, resolved_path: str, phase: ConfigFilePhase, error_code: str) -> ConfigFileSnapshot:
     return _snapshot(path, resolved_path, phase, error_code=error_code)
 
 
-def _file_identity(path: Path) -> tuple[int, int, int, int, int]:
-    stat_result = path.stat()
+def _file_identity(path: str) -> tuple[int, int, int, int, int]:
+    stat_result = os.stat(path)
     return (
         stat_result.st_dev,
         stat_result.st_ino,
@@ -285,7 +324,7 @@ def _file_identity(path: Path) -> tuple[int, int, int, int, int]:
     )
 
 
-def _fsync_directory(path: Path) -> None:
+def _fsync_directory(path: str) -> None:
     if os.name == "nt":
         return
     descriptor = os.open(path, os.O_RDONLY)
@@ -296,6 +335,9 @@ def _fsync_directory(path: Path) -> None:
 
 
 def _default_config_payload() -> bytes:
+    from datetime import UTC, datetime
+    from uuid import uuid4
+
     profile_id = str(uuid4())
     llm_id = str(uuid4())
     agent_id = str(uuid4())
@@ -336,9 +378,19 @@ def _default_config_payload() -> bytes:
     return json.dumps(data, indent=2).encode("utf-8")
 
 
-def _publish_default(path: Path, resolved_path: Path) -> ConfigFileSnapshot:
+def _remove_file(path: str) -> None:
+    from contextlib import suppress
+
+    with suppress(FileNotFoundError):
+        os.unlink(path)
+
+
+def _publish_default(path: str, resolved_path: str) -> ConfigFileSnapshot:
+    import tempfile
+
+    parent = os.path.dirname(resolved_path) or "."
     try:
-        resolved_path.parent.mkdir(parents=True, exist_ok=True)
+        os.makedirs(parent, exist_ok=True)
     except OSError:
         return _blocked(path, resolved_path, ConfigFilePhase.WRITE_FAILED, "config_write_failed")
 
@@ -346,9 +398,9 @@ def _publish_default(path: Path, resolved_path: Path) -> ConfigFileSnapshot:
     temp_name: str | None = None
     try:
         with tempfile.NamedTemporaryFile(
-            prefix=f".{resolved_path.name}.",
+            prefix=f".{os.path.basename(resolved_path)}.",
             suffix=".tmp",
-            dir=resolved_path.parent,
+            dir=parent,
             delete=False,
         ) as handle:
             temp_name = handle.name
@@ -357,7 +409,7 @@ def _publish_default(path: Path, resolved_path: Path) -> ConfigFileSnapshot:
             os.fsync(handle.fileno())
     except OSError:
         if temp_name is not None:
-            Path(temp_name).unlink(missing_ok=True)
+            _remove_file(temp_name)
         return _blocked(path, resolved_path, ConfigFilePhase.WRITE_FAILED, "config_write_failed")
 
     assert temp_name is not None
@@ -369,7 +421,7 @@ def _publish_default(path: Path, resolved_path: Path) -> ConfigFileSnapshot:
         except OSError:
             return _blocked(path, resolved_path, ConfigFilePhase.WRITE_FAILED, "config_write_failed")
         try:
-            _fsync_directory(resolved_path.parent)
+            _fsync_directory(parent)
         except OSError:
             return _blocked(path, resolved_path, ConfigFilePhase.WRITE_FAILED, "config_write_failed")
         return _snapshot(
@@ -379,7 +431,7 @@ def _publish_default(path: Path, resolved_path: Path) -> ConfigFileSnapshot:
             file_version=_content_version(payload),
         )
     finally:
-        Path(temp_name).unlink(missing_ok=True)
+        _remove_file(temp_name)
 
 
 def _str_field(entry: dict, name: str) -> bool:
@@ -492,7 +544,7 @@ def _db_config_state(data: dict) -> str:
     return state
 
 
-def _parse_existing(path: Path, resolved_path: Path, raw: bytes) -> ConfigFileSnapshot:
+def _parse_existing(path: str, resolved_path: str, raw: bytes) -> ConfigFileSnapshot:
     file_version = _content_version(raw)
     try:
         decoded = raw.decode("utf-8")
@@ -561,8 +613,8 @@ def _parse_existing(path: Path, resolved_path: Path, raw: bytes) -> ConfigFileSn
     return _snapshot(path, resolved_path, ConfigFilePhase.READY, file_version=file_version)
 
 
-def _load_existing(path: Path, resolved_path: Path) -> tuple[ConfigFileSnapshot, tuple[int, int, int, int, int] | None]:
-    if not resolved_path.is_file():
+def _load_existing(path: str, resolved_path: str) -> tuple[ConfigFileSnapshot, tuple[int, int, int, int, int] | None]:
+    if not os.path.isfile(resolved_path):
         return _blocked(path, resolved_path, ConfigFilePhase.READ_FAILED, "config_read_failed"), None
     for _ in range(2):
         try:
@@ -572,7 +624,8 @@ def _load_existing(path: Path, resolved_path: Path) -> tuple[ConfigFileSnapshot,
         except (OSError, RuntimeError):
             return _blocked(path, resolved_path, ConfigFilePhase.READ_FAILED, "config_read_failed"), None
         try:
-            raw = resolved_path.read_bytes()
+            with open(resolved_path, "rb") as handle:
+                raw = handle.read()
         except FileNotFoundError:
             continue
         except OSError:
@@ -588,12 +641,19 @@ def _load_existing(path: Path, resolved_path: Path) -> tuple[ConfigFileSnapshot,
     return _blocked(path, resolved_path, ConfigFilePhase.READ_FAILED, "config_read_failed"), None
 
 
-def load_status_snapshot(config_path: Path) -> ConfigFileSnapshot:
-    user_path = config_path.expanduser()
+def load_status_snapshot(config_path: str | os.PathLike[str]) -> ConfigFileSnapshot:
+    user_path = _canonical_path(_expand_user(os.fspath(config_path)))
     try:
-        resolved_path = user_path.resolve(strict=False)
+        resolved_path = os.path.realpath(user_path, strict=False)
     except (OSError, RuntimeError):
         return _blocked(user_path, user_path, ConfigFilePhase.READ_FAILED, "config_read_failed")
+    try:
+        os.stat(resolved_path)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return _blocked(user_path, user_path, ConfigFilePhase.READ_FAILED, "config_read_failed")
     for _ in range(2):
         try:
             _file_identity(resolved_path)
@@ -616,5 +676,5 @@ def load_status_snapshot(config_path: Path) -> ConfigFileSnapshot:
     return _blocked(user_path, resolved_path, ConfigFilePhase.READ_FAILED, "config_read_failed")
 
 
-def load_status_result(config_path: Path) -> ConfigStatusResult:
+def load_status_result(config_path: str | os.PathLike[str]) -> ConfigStatusResult:
     return ConfigStatusResult(load_status_snapshot(config_path))
