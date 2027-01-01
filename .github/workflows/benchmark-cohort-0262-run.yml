@@ -9,6 +9,7 @@ permissions:
   contents: read
 
 env:
+  OPENBROWSER_LIGHTWEIGHT_INTERACTIVE: "1"
   NATIVE_CELLS: openbrowser-fast:wizard,openbrowser-fast:modal,openbrowser-fast:download,openbrowser-fast:tabs,openbrowser-fast:auth,openbrowser-mcp-fast:wizard,openbrowser-mcp-fast:modal,openbrowser-mcp-fast:download,openbrowser-mcp-fast:tabs,openbrowser-mcp-fast:auth
 
 jobs:
