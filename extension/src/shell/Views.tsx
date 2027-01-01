@@ -38,6 +38,8 @@ import { captureMentionPageSnapshot } from "../lib/chrome";
 import { isActiveSubagent, mergeSubagent, mergeSubagentList, subagentStatusLabel } from "../lib/subagents";
 import { eventLabel, type AgentRun, type Project, type RunSubagent, type Worktree, type RunTool, type Thread, type ThreadMessage, type ThreadQueueState } from "../lib/workspace-types";
 import { WorktreeCard } from "./WorktreeCard";
+import { ThreadTitle } from "./ThreadTitle";
+import { isGeneratedThreadTitle, titleFromPrompt } from "../lib/thread-title";
 import { TabMentionPicker } from "./TabMentionPicker";
 import { TabActivityPanel } from "./TabActivityPanel";
 import { listDecoratedTabs } from "../lib/tab-aliases";
@@ -1090,6 +1092,22 @@ export function ThreadsView({
     }
   };
 
+  // A new thread is named after its first message, but only while the name is still the
+  // one OpenBrowser made up. A name the person typed is never replaced.
+  const nameFromFirstMessage = async (prompt: string) => {
+    if (!thread || loading || messages.length > 0 || titleEditingRef.current || !isGeneratedThreadTitle(thread.title, thread.project)) return;
+    const title = titleFromPrompt(prompt);
+    if (!title) return;
+    try {
+      // Read the name again right before writing: a rename that finished while the run started wins.
+      const current = (await broker.request("thread.get", { thread_id: thread.thread_id, side: false })) as { thread?: { title?: string } };
+      if (titleEditingRef.current || !isGeneratedThreadTitle(current.thread?.title ?? thread.title, thread.project)) return;
+      await broker.request("thread.update", { thread_id: thread.thread_id, patch: { title } });
+    } catch {
+      // The run already started. A name that did not save is not worth a message.
+    }
+  };
+
   const submit = async () => {
     if (onNeedsSetup?.()) return;
     if (!thread || !draft.trim() || sending || activeRun || queuePausedWithPending) return;
@@ -1123,6 +1141,7 @@ export function ThreadsView({
         await broker.request("thread.message", { thread_id: thread.thread_id, role: "user", kind: "chat", content: prompt });
         await load();
       }
+      await nameFromFirstMessage(prompt);
       onRefresh();
     } catch (error) {
       returnDraft(prompt);
@@ -1247,6 +1266,15 @@ export function ThreadsView({
     onRefresh();
   };
 
+  const titleEditingRef = useRef(false);
+  const setTitleEditing = useCallback((editing: boolean) => {
+    titleEditingRef.current = editing;
+  }, []);
+
+  const renameThread = async (title: string) => {
+    await update({ title });
+  };
+
   const togglePin = async () => {
     if (!thread || pinning) return;
     setPinning(true);
@@ -1284,7 +1312,7 @@ export function ThreadsView({
         <div className="thread-breadcrumb">
           <span title={thread.project || "No project"}>{projectDisplayLabel(thread.project)}</span>
           <span aria-hidden="true">/</span>
-          <strong title={thread.title}>{thread.title}</strong>
+          <ThreadTitle title={thread.title} onSave={renameThread} onEditing={setTitleEditing} />
           {thread.branch ? <span className="thread-branch"><GitBranch size={12} aria-hidden="true" /> {thread.branch}</span> : null}
           {thread.pr_url ? <ExternalLink broker={broker} className="thread-pr" href={thread.pr_url}>Pull request</ExternalLink> : null}
         </div>
