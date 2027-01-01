@@ -3713,6 +3713,22 @@ async fn rust_broker_editor_contracts() {
         .as_str()
         .unwrap()
         .contains("file_exists"));
+    let create_nested = rpc(
+        &mut ws,
+        "project.create",
+        json!({"project_id": project_a, "path": "notes/deep/plan.md", "content": "nested\n", "approved": true}),
+    )
+    .await;
+    assert_eq!(
+        create_nested["type"], "project.create.ok",
+        "{create_nested}"
+    );
+    assert_eq!(create_nested["payload"]["state"], "created");
+    assert_eq!(create_nested["payload"]["path"], "notes/deep/plan.md");
+    assert_eq!(
+        fs::read_to_string(repo_a.path().join("notes/deep/plan.md")).unwrap(),
+        "nested\n"
+    );
     let delete_unapproved = rpc(
         &mut ws,
         "project.delete",

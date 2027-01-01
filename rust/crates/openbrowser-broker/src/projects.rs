@@ -905,6 +905,103 @@ fn with_git_unavailable<T>(run: impl FnOnce() -> T) -> T {
     }
 }
 
+/// Remove folders created for a file create that did not finish. Each folder
+/// is removed only when it is still empty, in reverse creation order.
+fn rollback_created_dirs(created: &[PathBuf]) {
+    for dir in created.iter().rev() {
+        let _ = fs::remove_dir(dir);
+    }
+}
+
+/// Resolve the parent folder of an approved editor file create, creating the
+/// folders that are missing inside the resolved project root.
+///
+/// Every existing segment is checked after symlink resolution: a link that
+/// leaves the root is refused, a file or broken link where a folder belongs is
+/// a `folder_conflict`, and a traversal segment is refused before any folder
+/// is created. Returns the file name, the resolved parent folder, and the
+/// folders this call created in creation order so a failed create can undo
+/// them.
+fn ensure_editor_create_parent(
+    root_real: &Path,
+    clean_rel: &str,
+) -> Result<(String, PathBuf, Vec<PathBuf>), String> {
+    let mut parts: Vec<&str> = clean_rel.split('/').collect();
+    let file_name = parts.pop().unwrap_or("");
+    if file_name.is_empty() || file_name == "." || file_name == ".." {
+        return Err("file_name_missing: a file path needs a file name".into());
+    }
+    let mut cur = root_real.to_path_buf();
+    let mut created: Vec<PathBuf> = Vec::new();
+    for segment in parts {
+        if segment.is_empty() || segment == "." {
+            continue;
+        }
+        if segment == ".." {
+            return Err("path_traversal_save: parent traversal '..' is forbidden".into());
+        }
+        let next = cur.join(segment);
+        let mut retried = false;
+        loop {
+            match fs::symlink_metadata(&next) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() {
+                        let resolved = next.real_path().map_err(|_| {
+                            format!("folder_conflict: {segment} is a broken link, not a folder")
+                        })?;
+                        if !resolved.is_dir() {
+                            return Err(format!("folder_conflict: {segment} is not a folder"));
+                        }
+                        if !resolved.starts_with(root_real) {
+                            return Err("permission_denied: path escapes project root".into());
+                        }
+                        cur = resolved;
+                    } else if meta.is_dir() {
+                        let resolved = next
+                            .real_path()
+                            .map_err(|error| format!("folder_not_found: {error}"))?;
+                        if !resolved.starts_with(root_real) {
+                            return Err("permission_denied: path escapes project root".into());
+                        }
+                        cur = resolved;
+                    } else {
+                        return Err(format!("folder_conflict: {segment} is not a folder"));
+                    }
+                    break;
+                }
+                Err(error) if error.kind() == ErrorKind::NotFound => match fs::create_dir(&next) {
+                    Ok(()) => {
+                        let resolved = next.real_path().unwrap_or_else(|_| next.clone());
+                        if !resolved.starts_with(root_real) || !resolved.is_dir() {
+                            let _ = fs::remove_dir(&next);
+                            return Err("permission_denied: path escapes project root".into());
+                        }
+                        created.push(next.clone());
+                        cur = resolved;
+                        break;
+                    }
+                    Err(create_error)
+                        if create_error.kind() == ErrorKind::AlreadyExists && !retried =>
+                    {
+                        retried = true;
+                    }
+                    Err(create_error) => {
+                        rollback_created_dirs(&created);
+                        return Err(format!(
+                            "folder_create_failed: could not create folder {segment}: {create_error}"
+                        ));
+                    }
+                },
+                Err(error) => {
+                    rollback_created_dirs(&created);
+                    return Err(format!("folder_not_found: {error}"));
+                }
+            }
+        }
+    }
+    Ok((file_name.to_string(), cur, created))
+}
+
 impl ProjectManager {
     pub fn open(default_root: PathBuf, data_dir: &Path) -> Result<Self, String> {
         ensure_private_dir(data_dir)?;
@@ -2266,30 +2363,35 @@ impl ProjectManager {
             );
         }
         let root = self.resolve_target_cwd(project_id, worktree_id)?;
-        let target = root.join(&clean_rel);
-        let parent = target
-            .parent()
-            .ok_or_else(|| "permission_denied: path has no parent folder".to_string())?;
-        let parent_real = parent
-            .real_path()
-            .map_err(|_| "folder_not_found: parent folder does not exist".to_string())?;
         let root_real = root
             .real_path()
             .map_err(|_| "folder_missing: project folder does not exist".to_string())?;
-        if !parent_real.starts_with(&root_real) {
-            return Err("permission_denied: path escapes project root".into());
-        }
+        let (file_name, parent_real, created_dirs) =
+            ensure_editor_create_parent(&root_real, &clean_rel)?;
+        let target = parent_real.join(&file_name);
         if fs::symlink_metadata(&target).is_ok() {
+            rollback_created_dirs(&created_dirs);
             return Err("file_exists: a file or folder with this path already exists".into());
         }
-        let mut handle = OpenOptions::new()
+        let mut handle = match OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&target)
-            .map_err(|e| format!("could not create file: {e}"))?;
+        {
+            Ok(handle) => handle,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                rollback_created_dirs(&created_dirs);
+                return Err("file_exists: a file or folder with this path already exists".into());
+            }
+            Err(error) => {
+                rollback_created_dirs(&created_dirs);
+                return Err(format!("could not create file: {error}"));
+            }
+        };
         if let Err(error) = handle.write_all(content.as_bytes()) {
             drop(handle);
             let _ = fs::remove_file(&target);
+            rollback_created_dirs(&created_dirs);
             return Err(format!("could not write file: {error}"));
         }
         let next_sha = sha256_hex(content.as_bytes());
@@ -3258,13 +3360,28 @@ mod tests {
             .create_file(Some("default"), None, ".env", "SECRET=1\n", true)
             .unwrap_err();
         assert!(secret.contains("permission_denied"), "{secret}");
-        let missing_parent = manager
-            .create_file(Some("default"), None, "missing/new.md", "bad\n", true)
+        let nested = manager
+            .create_file(Some("default"), None, "notes/plan.md", "nested\n", true)
+            .unwrap();
+        assert_eq!(nested["state"], "created");
+        assert_eq!(nested["path"], "notes/plan.md");
+        assert!(repo.join("notes").is_dir());
+        assert_eq!(
+            fs::read_to_string(repo.join("notes/plan.md")).unwrap(),
+            "nested\n"
+        );
+        let nested_secret = manager
+            .create_file(Some("default"), None, "notes/.env", "SECRET=1\n", true)
             .unwrap_err();
         assert!(
-            missing_parent.contains("folder_not_found"),
-            "{missing_parent}"
+            nested_secret.contains("permission_denied"),
+            "{nested_secret}"
         );
+        assert!(!repo.join("notes/.env").exists());
+        let trailing = manager
+            .create_file(Some("default"), None, "notes/", "bad\n", true)
+            .unwrap_err();
+        assert!(trailing.contains("file_name_missing"), "{trailing}");
 
         let sha = sha256_hex(b"hello\n");
         let unapproved_delete = manager
@@ -3310,6 +3427,80 @@ mod tests {
                 .unwrap_err();
             assert!(link_delete.contains("permission_denied"), "{link_delete}");
             assert!(outside.exists());
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn editor_create_parents_stay_inside_the_root() {
+        let root = std::env::temp_dir().join(format!("ob-editor-create-parents-{}", new_id()));
+        let repo = root.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(repo.join("existing.md"), "exists\n").unwrap();
+        let mut manager = ProjectManager::open(repo.clone(), &root.join("data")).unwrap();
+        add_project(&mut manager, &repo);
+
+        let deep = manager
+            .create_file(Some("default"), None, "a/b/c/deep.md", "deep\n", true)
+            .unwrap();
+        assert_eq!(deep["state"], "created");
+        assert_eq!(
+            fs::read_to_string(repo.join("a/b/c/deep.md")).unwrap(),
+            "deep\n"
+        );
+
+        let conflict = manager
+            .create_file(Some("default"), None, "existing.md/child.md", "bad\n", true)
+            .unwrap_err();
+        assert!(conflict.contains("folder_conflict"), "{conflict}");
+        assert!(!repo.join("existing.md/child.md").exists());
+
+        #[cfg(unix)]
+        {
+            platform::copy_link(&root.join("absent"), &repo.join("broken")).unwrap();
+            let broken = manager
+                .create_file(Some("default"), None, "broken/child.md", "bad\n", true)
+                .unwrap_err();
+            assert!(broken.contains("folder_conflict"), "{broken}");
+
+            let outside_dir = root.join("outside");
+            fs::create_dir_all(&outside_dir).unwrap();
+            platform::copy_link(&outside_dir, &repo.join("outside-link")).unwrap();
+            let escape = manager
+                .create_file(
+                    Some("default"),
+                    None,
+                    "outside-link/new/child.md",
+                    "bad\n",
+                    true,
+                )
+                .unwrap_err();
+            assert!(escape.contains("permission_denied"), "{escape}");
+            assert!(!outside_dir.join("new").exists());
+            assert!(!outside_dir.join("new/child.md").exists());
+
+            fs::create_dir_all(repo.join("inside")).unwrap();
+            platform::copy_link(&repo.join("inside"), &repo.join("inside-link")).unwrap();
+            let contained = manager
+                .create_file(
+                    Some("default"),
+                    None,
+                    "inside-link/child.md",
+                    "inside\n",
+                    true,
+                )
+                .unwrap();
+            assert_eq!(contained["state"], "created");
+            assert_eq!(
+                fs::read_to_string(repo.join("inside/child.md")).unwrap(),
+                "inside\n"
+            );
+
+            platform::copy_link(&repo.join("existing.md"), &repo.join("file-link")).unwrap();
+            let file_link = manager
+                .create_file(Some("default"), None, "file-link/child.md", "bad\n", true)
+                .unwrap_err();
+            assert!(file_link.contains("folder_conflict"), "{file_link}");
         }
         let _ = fs::remove_dir_all(&root);
     }
