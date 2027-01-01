@@ -6226,15 +6226,21 @@ async fn dispatch_rpc(
                         .collect()
                 })
                 .unwrap_or_default();
-            let cwd = payload
-                .get("cwd")
+            let thread_id = payload
+                .get("thread_id")
                 .and_then(Value::as_str)
-                .map(str::to_string)
-                .unwrap_or_else(|| {
-                    std::env::current_dir()
-                        .map(|p| p.to_string_lossy().into_owned())
-                        .unwrap_or_else(|_| ".".into())
-                });
+                .map(str::to_string);
+            // A command typed in a thread runs where an agent of that thread would run.
+            let cwd = match (payload.get("cwd").and_then(Value::as_str), &thread_id) {
+                (Some(cwd), _) => cwd.to_string(),
+                (None, Some(thread_id)) => {
+                    let s = state.lock().await;
+                    run_folder(&s, thread_id, None)?
+                }
+                (None, None) => std::env::current_dir()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_else(|_| ".".into()),
+            };
             let env_keys: Vec<String> = payload
                 .get("env_keys")
                 .and_then(Value::as_array)
@@ -6268,10 +6274,6 @@ async fn dispatch_rpc(
                 .get("timeout_seconds")
                 .and_then(Value::as_f64)
                 .unwrap_or(60.0);
-            let thread_id = payload
-                .get("thread_id")
-                .and_then(Value::as_str)
-                .map(str::to_string);
 
             let req = {
                 let mut tm = terminals.lock().await;
