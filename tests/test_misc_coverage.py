@@ -82,11 +82,12 @@ class TestMCPMainModule:
     """Test openbrowser.mcp.__main__ module."""
 
     def test_mcp_main_imports(self):
-        """Test that the __main__ module can be imported."""
+        """Test that the __main__ module imports without loading asyncio."""
         import openbrowser.mcp.__main__ as mcp_main_module
 
-        assert hasattr(mcp_main_module, "asyncio")
-        assert hasattr(mcp_main_module, "main")
+        assert mcp_main_module.transport in {"lean", "sdk"}
+        assert not hasattr(mcp_main_module, "asyncio")
+        assert not hasattr(mcp_main_module, "main")
 
     def test_mcp_main_function_exists(self):
         """Test that main function is importable."""
@@ -104,10 +105,10 @@ class TestMCPMainModule:
         assert mod is not None
 
     def test_mcp_main_asyncio_imported(self):
-        """Test asyncio is available in the module."""
+        """Test the lean module entry keeps asyncio out of the imported module."""
         import openbrowser.mcp.__main__ as mod
 
-        assert hasattr(mod, "asyncio")
+        assert not hasattr(mod, "asyncio")
 
 
 # ---------------------------------------------------------------------------

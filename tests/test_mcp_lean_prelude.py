@@ -145,9 +145,7 @@ def test_legacy_initialize_then_tool_call_preserves_legacy_era():
 
 def test_pipelined_discover_and_tool_call_in_one_write():
     process = _spawn()
-    payload = _request(1, "server/discover") + _request(
-        2, "tools/call", {"name": "create_context", "arguments": {}}
-    )
+    payload = _request(1, "server/discover") + _request(2, "tools/call", {"name": "create_context", "arguments": {}})
     process.stdin.write(payload)
     process.stdin.flush()
     first = _read(process)
@@ -248,12 +246,7 @@ def test_invalid_utf8_line_is_a_parse_error_after_handoff():
 
 
 def test_cli_entry_mcp_fast_path_answers_handshake_without_asyncio():
-    source = (
-        "import sys\n"
-        "sys.argv = ['openbrowser-ai', '--mcp']\n"
-        "from openbrowser.cli_entry import cli\n"
-        "cli()\n"
-    )
+    source = "import sys\nsys.argv = ['openbrowser-ai', '--mcp']\nfrom openbrowser.cli_entry import cli\ncli()\n"
     process = subprocess.Popen(
         [sys.executable, "-X", "importtime", "-c", source],
         cwd=ROOT,
