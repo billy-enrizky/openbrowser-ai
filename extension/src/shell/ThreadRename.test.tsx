@@ -181,6 +181,28 @@ describe("naming a thread", () => {
     expect(titleUpdates()).toHaveLength(0);
   });
 
+  it("does not name the thread while the person is renaming it", async () => {
+    useWorkspaceStore.setState({ capabilities: null });
+    await mount(makeThread(), []);
+    await act(async () => (container.querySelector("[data-testid=thread-title]") as HTMLButtonElement).click());
+    await send("add a coupon code field");
+    expect(calls.map((c) => c.method)).toContain("thread.message");
+    expect(titleUpdates()).toHaveLength(0);
+  });
+
+  it("does not name the thread when a fresh read shows a chosen name", async () => {
+    useWorkspaceStore.setState({ capabilities: null });
+    const broker = await mount(makeThread(), []);
+    const request = broker.request as unknown as ReturnType<typeof vi.fn>;
+    const before = request.getMockImplementation() as (method: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>>;
+    request.mockImplementation(async (method: string, params?: Record<string, unknown>) => {
+      const reply = await before(method, params);
+      return method === "thread.get" ? { ...reply, thread: { title: "Picked by hand" } } : reply;
+    });
+    await send("add a coupon code field");
+    expect(titleUpdates()).toHaveLength(0);
+  });
+
   it("renames from the header with one update", async () => {
     await mount(makeThread(), []);
     await act(async () => (container.querySelector("[data-testid=thread-title]") as HTMLButtonElement).click());

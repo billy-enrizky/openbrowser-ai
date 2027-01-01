@@ -14,9 +14,12 @@ type Phase = "idle" | "editing" | "saving";
 export function ThreadTitle({
   title,
   onSave,
+  onEditing,
 }: {
   title: string;
   onSave: (title: string) => Promise<void>;
+  /** True from the moment the field opens until the name is saved or given up. */
+  onEditing?: (editing: boolean) => void;
 }) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [text, setText] = useState(title);
@@ -26,6 +29,13 @@ export function ThreadTitle({
   useEffect(() => {
     if (phase === "idle") setText(title);
   }, [title, phase]);
+
+  // A first message that names the thread steps aside while the person is renaming it.
+  useEffect(() => {
+    onEditing?.(phase !== "idle");
+  }, [phase, onEditing]);
+
+  useEffect(() => () => onEditing?.(false), [onEditing]);
 
   useEffect(() => {
     if (phase !== "editing") return;

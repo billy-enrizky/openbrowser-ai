@@ -1095,10 +1095,13 @@ export function ThreadsView({
   // A new thread is named after its first message, but only while the name is still the
   // one OpenBrowser made up. A name the person typed is never replaced.
   const nameFromFirstMessage = async (prompt: string) => {
-    if (!thread || loading || messages.length > 0 || !isGeneratedThreadTitle(thread.title, thread.project)) return;
+    if (!thread || loading || messages.length > 0 || titleEditingRef.current || !isGeneratedThreadTitle(thread.title, thread.project)) return;
     const title = titleFromPrompt(prompt);
     if (!title) return;
     try {
+      // Read the name again right before writing: a rename that finished while the run started wins.
+      const current = (await broker.request("thread.get", { thread_id: thread.thread_id, side: false })) as { thread?: { title?: string } };
+      if (titleEditingRef.current || !isGeneratedThreadTitle(current.thread?.title ?? thread.title, thread.project)) return;
       await broker.request("thread.update", { thread_id: thread.thread_id, patch: { title } });
     } catch {
       // The run already started. A name that did not save is not worth a message.
@@ -1263,6 +1266,11 @@ export function ThreadsView({
     onRefresh();
   };
 
+  const titleEditingRef = useRef(false);
+  const setTitleEditing = useCallback((editing: boolean) => {
+    titleEditingRef.current = editing;
+  }, []);
+
   const renameThread = async (title: string) => {
     await update({ title });
   };
@@ -1304,7 +1312,7 @@ export function ThreadsView({
         <div className="thread-breadcrumb">
           <span title={thread.project || "No project"}>{projectDisplayLabel(thread.project)}</span>
           <span aria-hidden="true">/</span>
-          <ThreadTitle title={thread.title} onSave={renameThread} />
+          <ThreadTitle title={thread.title} onSave={renameThread} onEditing={setTitleEditing} />
           {thread.branch ? <span className="thread-branch"><GitBranch size={12} aria-hidden="true" /> {thread.branch}</span> : null}
           {thread.pr_url ? <ExternalLink broker={broker} className="thread-pr" href={thread.pr_url}>Pull request</ExternalLink> : null}
         </div>
