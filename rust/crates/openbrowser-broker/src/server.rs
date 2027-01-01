@@ -3969,6 +3969,18 @@ fn spawn_thread_run(
             let url = state.lock().await.agent_tools_url();
             extra_env.insert(crate::agent_tools::TOKEN_ENV.into(), token);
             extra_env.insert(crate::agent_tools::URL_ENV.into(), url);
+            // OpenCode takes its MCP servers from one environment variable, where an account may
+            // already have put its provider entries.
+            if sel_harness == "opencode" {
+                let program = state.lock().await.registry.tools_program.clone();
+                if let Some(program) = program {
+                    let merged = crate::agent_tools::opencode_config(
+                        &program,
+                        extra_env.get("OPENCODE_CONFIG_CONTENT").map(String::as_str),
+                    );
+                    extra_env.insert("OPENCODE_CONFIG_CONTENT".into(), merged);
+                }
+            }
         }
 
         let (chunk_tx, mut chunk_rx) = mpsc::unbounded_channel::<String>();

@@ -139,6 +139,42 @@ pub fn codex_config(program: &str) -> Vec<String> {
     vec!["-c".into(), value]
 }
 
+/// Claude Code takes the MCP configuration as one option and the allowed tools as another. The
+/// config names the two variables in `${...}` form, so Claude Code reads the values from the
+/// environment of the run and the token stays out of the command line.
+pub fn claude_options(program: &str) -> Vec<String> {
+    let config = json!({"mcpServers": {SERVER_NAME: {
+        "command": program,
+        "args": ["agent-tools"],
+        "env": {TOKEN_ENV: format!("${{{TOKEN_ENV}}}"), URL_ENV: format!("${{{URL_ENV}}}")},
+    }}});
+    vec![
+        "--mcp-config".into(),
+        config.to_string(),
+        "--allowedTools".into(),
+        format!("mcp__{SERVER_NAME}"),
+    ]
+}
+
+/// The configuration text of OpenCode with this run's tab tools added. OpenCode reads it from
+/// `OPENCODE_CONFIG_CONTENT`, where an account may already have put its own provider entries,
+/// so those stay. The server gets the variables of the run from the environment.
+pub fn opencode_config(program: &str, existing: Option<&str>) -> String {
+    let mut config = existing
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    if !config["mcp"].is_object() {
+        config["mcp"] = json!({});
+    }
+    config["mcp"][SERVER_NAME] = json!({
+        "type": "local",
+        "command": [program, "agent-tools"],
+        "enabled": true,
+    });
+    config.to_string()
+}
+
 fn toml_string(text: &str) -> String {
     let escaped = text.replace('\\', "\\\\").replace('"', "\\\"");
     format!("\"{escaped}\"")
@@ -412,6 +448,55 @@ mod tests {
             !option[1].contains(&format!("{TOKEN_ENV}=")),
             "a token value is in the option"
         );
+    }
+
+    #[test]
+    fn the_claude_option_names_the_server_allows_its_tools_and_leaves_the_token_out() {
+        let option = claude_options("/usr/local/bin/openbrowser-broker");
+        assert_eq!(option[0], "--mcp-config");
+        let config: Value = serde_json::from_str(&option[1]).unwrap();
+        let server = &config["mcpServers"]["openbrowser_workspace"];
+        assert_eq!(server["command"], "/usr/local/bin/openbrowser-broker");
+        assert_eq!(server["args"], json!(["agent-tools"]));
+        assert_eq!(server["env"][TOKEN_ENV], format!("${{{TOKEN_ENV}}}"));
+        assert_eq!(server["env"][URL_ENV], format!("${{{URL_ENV}}}"));
+        assert_eq!(option[2], "--allowedTools");
+        assert_eq!(option[3], "mcp__openbrowser_workspace");
+        assert_eq!(option.len(), 4);
+    }
+
+    #[test]
+    fn the_opencode_config_adds_the_server_and_keeps_an_account_config() {
+        let account = r#"{"provider":{"x":{"options":{"apiKey":"{env:K}"}}},"mcp":{"mine":{"type":"local","command":["a"]}}}"#;
+        let merged: Value = serde_json::from_str(&opencode_config(
+            "/usr/local/bin/openbrowser-broker",
+            Some(account),
+        ))
+        .unwrap();
+        assert_eq!(merged["provider"]["x"]["options"]["apiKey"], "{env:K}");
+        assert_eq!(merged["mcp"]["mine"]["command"], json!(["a"]));
+        let server = &merged["mcp"]["openbrowser_workspace"];
+        assert_eq!(server["type"], "local");
+        assert_eq!(
+            server["command"],
+            json!(["/usr/local/bin/openbrowser-broker", "agent-tools"])
+        );
+        assert_eq!(server["enabled"], true);
+        assert!(
+            !merged.to_string().contains("tok"),
+            "a token is in the config"
+        );
+    }
+
+    #[test]
+    fn the_opencode_config_starts_empty_and_survives_text_that_is_not_json() {
+        for existing in [None, Some(""), Some("not json"), Some("[1,2]")] {
+            let merged: Value = serde_json::from_str(&opencode_config("/b", existing)).unwrap();
+            assert_eq!(
+                merged["mcp"]["openbrowser_workspace"]["command"],
+                json!(["/b", "agent-tools"])
+            );
+        }
     }
 
     #[test]

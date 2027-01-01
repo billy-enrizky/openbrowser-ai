@@ -1352,6 +1352,9 @@ impl HarnessRegistry {
                 if !matches!(effort_id, "default" | "provider-default") {
                     v.extend(["--effort".into(), effort_id.into()]);
                 }
+                if let (Some(program), false) = (self.tools_program.as_deref(), ephemeral) {
+                    v.extend(crate::agent_tools::claude_options(program));
+                }
                 match permission_mode {
                     "supervised" => v.extend([
                         "--permission-mode".into(),

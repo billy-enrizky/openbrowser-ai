@@ -22,6 +22,10 @@ struct Home {
 
 impl Home {
     fn new() -> Self {
+        Self::for_agent("codex")
+    }
+
+    fn for_agent(program: &str) -> Self {
         let home = Self {
             dir: TempDir::new().unwrap(),
         };
@@ -49,13 +53,13 @@ impl Home {
         fs::write(bin.join("script.txt"), lines.join("\n")).unwrap();
         if cfg!(windows) {
             let wrapper = "@\"%~dp0agent.exe\" --echo-stdin \"%~dp0prompt.txt\" --echo-args \"%~dp0args.json\" --echo-env \"%~dp0env.json\" --play \"%~dp0script.txt\" -- %*\r\n";
-            fs::write(bin.join("codex.cmd"), wrapper).unwrap();
+            fs::write(bin.join(format!("{program}.cmd")), wrapper).unwrap();
         } else {
             let wrapper = "#!/bin/sh\nhere=$(dirname \"$0\")\nexec \"$here/agent\" --echo-args \"$here/args.json\" --echo-env \"$here/env.json\" --play \"$here/script.txt\" -- \"$@\"\n";
-            fs::write(bin.join("codex"), wrapper).unwrap();
+            fs::write(bin.join(program), wrapper).unwrap();
             let status = std::process::Command::new("chmod")
                 .arg("+x")
-                .arg(bin.join("codex"))
+                .arg(bin.join(program))
                 .status();
             assert!(status.unwrap().success());
         }
@@ -99,18 +103,22 @@ async fn ok(ws: &mut Ws, method: &str, payload: Value) -> Value {
 }
 
 async fn start_run(ws: &mut Ws) -> Value {
+    start_run_with(ws, "codex").await
+}
+
+async fn start_run_with(ws: &mut Ws, harness_id: &str) -> Value {
     let thread = ok(ws, "thread.create", json!({"title": "tools"})).await["thread_id"].clone();
     let caps = ok(ws, "capabilities.get", json!({})).await;
-    let codex = caps["harnesses"]
+    let agent = caps["harnesses"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|item| item["id"] == "codex")
+        .find(|item| item["id"] == harness_id)
         .unwrap()
         .clone();
-    let model = &codex["models"][0];
+    let model = &agent["models"][0];
     let request = json!({
-        "thread_id": thread, "prompt": "list my tabs", "harness_id": "codex", "model_id": model["id"],
+        "thread_id": thread, "prompt": "list my tabs", "harness_id": harness_id, "model_id": model["id"],
         "effort_id": model["efforts"][0]["id"], "permission_mode": "supervised",
     });
     ok(ws, "run.start", request).await["run_id"].clone()
@@ -220,6 +228,70 @@ async fn a_run_gets_the_tab_tools_and_a_token_in_its_environment_only() {
     assert!(
         !events.to_string().contains(&token),
         "the token is in the event log"
+    );
+    home.release();
+}
+
+#[tokio::test]
+async fn claude_code_gets_the_tab_tools_in_its_options_and_the_token_in_its_environment_only() {
+    let home = Home::for_agent("claude");
+    let broker = start_broker(home.path()).await;
+    let mut page = pair(&broker).await;
+    start_run_with(&mut page, "claude-code").await;
+    home.until_file("started").await;
+
+    let arguments = home.arguments();
+    let at = arguments
+        .iter()
+        .position(|item| item == "--mcp-config")
+        .expect("no --mcp-config");
+    let config: Value = serde_json::from_str(&arguments[at + 1]).unwrap();
+    let server = &config["mcpServers"]["openbrowser_workspace"];
+    assert_eq!(server["args"], json!(["agent-tools"]), "{config}");
+    assert_eq!(
+        server["env"]["OPENBROWSER_AGENT_TOOLS_TOKEN"],
+        "${OPENBROWSER_AGENT_TOOLS_TOKEN}"
+    );
+    let allowed = arguments
+        .iter()
+        .position(|item| item == "--allowedTools")
+        .expect("no --allowedTools");
+    assert_eq!(arguments[allowed + 1], "mcp__openbrowser_workspace");
+    assert!(
+        at + 1 < arguments.iter().position(|item| item == "--").unwrap(),
+        "the prompt must stay after the options"
+    );
+    let token = token_of(&home);
+    assert!(token.len() >= 32, "token: {token:?}");
+    assert!(
+        !arguments.join(" ").contains(&token),
+        "the token is in the arguments"
+    );
+    home.release();
+}
+
+#[tokio::test]
+async fn opencode_gets_the_tab_tools_in_its_config_text_and_the_token_in_its_environment_only() {
+    let home = Home::for_agent("opencode");
+    let broker = start_broker(home.path()).await;
+    let mut page = pair(&broker).await;
+    start_run_with(&mut page, "opencode").await;
+    home.until_file("started").await;
+
+    let environment = home.environment();
+    let text = environment["OPENCODE_CONFIG_CONTENT"]
+        .as_str()
+        .unwrap_or("");
+    let config: Value = serde_json::from_str(text).unwrap_or_else(|_| panic!("config: {text:?}"));
+    let server = &config["mcp"]["openbrowser_workspace"];
+    assert_eq!(server["type"], "local", "{config}");
+    assert_eq!(server["command"][1], "agent-tools", "{config}");
+    let token = token_of(&home);
+    assert!(token.len() >= 32, "token: {token:?}");
+    assert!(!text.contains(&token), "the token is in the config text");
+    assert!(
+        !home.arguments().join(" ").contains(&token),
+        "the token is in the arguments"
     );
     home.release();
 }
