@@ -1801,6 +1801,10 @@ async fn an_automation_without_words_or_a_command_is_refused_and_a_bad_time_says
             json!({"name": "A", "prompt": "x", "cwd": "/no/such/folder/anywhere"}),
             "That folder does not exist",
         ),
+        (
+            json!({"name": "A", "prompt": "x", "schedule": {"kind": "once", "at_ms": now_ms() - 60_000}}),
+            "That time has already passed. Choose a time that is still to come.",
+        ),
     ] {
         let reply = rpc(&mut ws, "automation.create", payload).await;
         assert_eq!(reply["type"], "automation.create.error", "{reply}");

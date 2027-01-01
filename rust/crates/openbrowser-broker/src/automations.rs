@@ -109,6 +109,13 @@ pub fn read_fields(
     }
     if let Some(schedule) = input.get("schedule").filter(|value| !value.is_null()) {
         let schedule = Schedule::from_value(schedule)?;
+        if let Schedule::Once { at_ms } = schedule {
+            if at_ms <= now_ms() {
+                return Err(
+                    "That time has already passed. Choose a time that is still to come.".into(),
+                );
+            }
+        }
         out.insert("schedule".into(), schedule.to_value());
         out.insert("interval_seconds".into(), Value::Null);
     } else if let Some(interval) = input
