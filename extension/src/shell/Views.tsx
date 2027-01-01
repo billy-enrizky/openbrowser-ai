@@ -26,8 +26,8 @@ import {
 } from "lucide-react";
 import { Badge, Button, Card, CardHeader, EmptyState, Field, Input, Select, ShowMore, Skeleton } from "../components/ui";
 import { ComposerChoice } from "../components/ComposerChoice";
-import { AgentIcon, FullAccessIcon, PermissionIcon } from "../components/agent-icons";
-import { agentHint, CHOICE_HELP, CHOICE_LABEL, effortHint, permissionHint } from "../lib/composer-copy";
+import { AgentIcon, PermissionIcon } from "../components/agent-icons";
+import { agentHint, CHOICE_HELP, CHOICE_LABEL, effortHint, permissionHint, permissionLabel, profileKeyHint } from "../lib/composer-copy";
 import { ExternalLink } from "../components/ExternalLink";
 import { RichText } from "../components/RichText";
 import { isRichText } from "../lib/rich-text";
@@ -1677,7 +1677,7 @@ export function ThreadsView({
                     options={availableProfiles.map((profile) => ({
                       value: profile.id,
                       label: profile.name,
-                      hint: profile.env_key ? (profile.env_key_detected ? "Key found on this computer" : "Key not found on this computer") : undefined,
+                      hint: profileKeyHint(profile.env_key, profile.env_key_detected),
                     }))}
                     onChange={(next) => void selectProfile(next)}
                   />
@@ -1703,10 +1703,11 @@ export function ThreadsView({
                   help={CHOICE_HELP.permission}
                   testId="thread-permission-select"
                   value={selection?.permission_mode ?? ""}
-                  icon={selection?.permission_mode === "full-access" ? <FullAccessIcon /> : undefined}
+                  icon={<PermissionIcon modeId={selection?.permission_mode ?? "supervised"} />}
+                  risky={selection?.permission_mode === "full-access"}
                   options={(selectedHarness?.permission_modes ?? []).map((mode) => ({
                     value: mode.id,
-                    label: mode.name,
+                    label: permissionLabel(selectedHarness?.id ?? "", mode.id, mode.name),
                     hint: permissionHint(selectedHarness?.id ?? "", mode.id),
                     icon: <PermissionIcon modeId={mode.id} size={16} />,
                   }))}

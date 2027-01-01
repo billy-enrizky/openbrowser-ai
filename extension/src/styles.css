@@ -8216,6 +8216,10 @@ time.history-meta {
   font-weight: 550;
 }
 
+.choice-chip[data-risk="true"] .choice-chip__value {
+  color: var(--warning);
+}
+
 .choice-chip__caret {
   display: inline-flex;
   flex: none;
@@ -8294,6 +8298,10 @@ time.history-meta {
   overflow-y: auto;
 }
 
+.choice-popup[data-icons="false"] .choice-item {
+  grid-template-columns: minmax(0, 1fr) 16px;
+}
+
 .choice-item {
   display: grid;
   grid-template-columns: 18px minmax(0, 1fr) 16px;
@@ -8308,6 +8316,7 @@ time.history-meta {
 
 .choice-item[data-highlighted] {
   background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
 .choice-item__icon {
@@ -8332,7 +8341,7 @@ time.history-meta {
 
 .choice-item__hint {
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.4;
 }
 
@@ -8343,15 +8352,20 @@ time.history-meta {
 }
 
 @media (max-width: 640px) {
-  .composer-policy {
-    row-gap: 2px;
-  }
+  /* Chips keep their natural width and wrap in order. Only a very long Model name is cut
+     short, so Agent, Effort and Access always show their whole value. */
   .choice-chip {
-    min-height: 32px;
-    max-width: 100%;
+    min-height: 36px;
+  }
+  .choice-chip[data-testid="thread-model-select"] .choice-chip__value {
+    max-width: 12ch;
   }
   .choice-popup {
     min-width: min(240px, calc(100vw - 24px));
+  }
+  .choice-item {
+    min-height: 40px;
+    align-items: center;
   }
 }
 
