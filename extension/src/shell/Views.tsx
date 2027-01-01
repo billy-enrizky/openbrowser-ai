@@ -22,10 +22,12 @@ import {
   Square,
   Terminal,
   Users,
-  Wrench,
   X,
 } from "lucide-react";
 import { Badge, Button, Card, CardHeader, EmptyState, Field, Input, Select, ShowMore, Skeleton } from "../components/ui";
+import { ComposerChoice } from "../components/ComposerChoice";
+import { AgentIcon, PermissionIcon } from "../components/agent-icons";
+import { agentHint, CHOICE_HELP, CHOICE_LABEL, effortHint, permissionHint, permissionLabel, profileKeyHint } from "../lib/composer-copy";
 import { ExternalLink } from "../components/ExternalLink";
 import { RichText } from "../components/RichText";
 import { isRichText } from "../lib/rich-text";
@@ -1647,33 +1649,71 @@ export function ThreadsView({
             <Button className="composer-attach" size="icon" variant="ghost" aria-label="Attach file" title="Attach file" data-testid="composer-attach" loading={attaching} onClick={() => fileInputRef.current?.click()}><Paperclip size={15} /></Button>
             {capabilities ? (
               <>
-                <Select aria-label="Harness" data-testid="thread-harness-select" value={selection?.harness_id ?? ""} onChange={(event) => void selectHarness(event.target.value)}>
-                  {capabilities.harnesses.map((harness) => <option key={harness.id} value={harness.id}>{harness.name}</option>)}
-                </Select>
+                <ComposerChoice
+                  label={CHOICE_LABEL.agent}
+                  help={CHOICE_HELP.agent}
+                  testId="thread-harness-select"
+                  value={selection?.harness_id ?? ""}
+                  icon={<AgentIcon harnessId={selection?.harness_id ?? ""} />}
+                  options={capabilities.harnesses.map((harness) => ({
+                    value: harness.id,
+                    label: harness.name,
+                    hint: agentHint(harness.id),
+                    icon: <AgentIcon harnessId={harness.id} size={16} />,
+                  }))}
+                  onChange={(next) => void selectHarness(next)}
+                />
                 {availableProfiles.length > 0 ? (
-                  <Select
-                    aria-label="Profile"
-                    data-testid="thread-profile-select"
+                  <ComposerChoice
+                    label={CHOICE_LABEL.profile}
+                    help={CHOICE_HELP.profile}
+                    testId="thread-profile-select"
                     title={
                       selectedProfile?.env_key
                         ? `Profile ${selectedProfile.name} (${selectedProfile.env_key}: ${selectedProfile.env_key_detected ? "detected" : "not detected"})`
-                        : selectedProfile?.name ?? "Profile"
+                        : selectedProfile?.name ?? CHOICE_HELP.profile
                     }
                     value={selectedProfile?.id ?? selection?.profile_id ?? "default"}
-                    onChange={(event) => void selectProfile(event.target.value)}
-                  >
-                    {availableProfiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
-                  </Select>
+                    options={availableProfiles.map((profile) => ({
+                      value: profile.id,
+                      label: profile.name,
+                      hint: profileKeyHint(profile.env_key, profile.env_key_detected),
+                    }))}
+                    onChange={(next) => void selectProfile(next)}
+                  />
                 ) : null}
-                <Select aria-label="Model" data-testid="thread-model-select" value={selection?.model_id ?? ""} onChange={(event) => void selectModel(event.target.value)}>
-                  {profileModels.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
-                </Select>
-                <Select aria-label="Effort" data-testid="thread-effort-select" value={selection?.effort_id ?? ""} onChange={(event) => selection && void applySelection({ ...selection, effort_id: event.target.value })}>
-                  {selectedModel?.efforts.map((effort) => <option key={effort.id} value={effort.id}>{effort.name}</option>)}
-                </Select>
-                <Select aria-label="Permission mode" data-testid="thread-permission-select" value={selection?.permission_mode ?? ""} onChange={(event) => selection && void applySelection({ ...selection, permission_mode: event.target.value })}>
-                  {selectedHarness?.permission_modes.map((mode) => <option key={mode.id} value={mode.id}>{mode.name}</option>)}
-                </Select>
+                <ComposerChoice
+                  label={CHOICE_LABEL.model}
+                  help={CHOICE_HELP.model}
+                  testId="thread-model-select"
+                  className="choice-chip--model"
+                  value={selection?.model_id ?? ""}
+                  options={profileModels.map((model) => ({ value: model.id, label: model.name }))}
+                  onChange={(next) => void selectModel(next)}
+                />
+                <ComposerChoice
+                  label={CHOICE_LABEL.effort}
+                  help={CHOICE_HELP.effort}
+                  testId="thread-effort-select"
+                  value={selection?.effort_id ?? ""}
+                  options={(selectedModel?.efforts ?? []).map((effort) => ({ value: effort.id, label: effort.name, hint: effortHint(effort.id) }))}
+                  onChange={(next) => selection && void applySelection({ ...selection, effort_id: next })}
+                />
+                <ComposerChoice
+                  label={CHOICE_LABEL.permission}
+                  help={CHOICE_HELP.permission}
+                  testId="thread-permission-select"
+                  value={selection?.permission_mode ?? ""}
+                  icon={<PermissionIcon modeId={selection?.permission_mode ?? "supervised"} />}
+                  risky={selection?.permission_mode === "full-access"}
+                  options={(selectedHarness?.permission_modes ?? []).map((mode) => ({
+                    value: mode.id,
+                    label: permissionLabel(selectedHarness?.id ?? "", mode.id, mode.name),
+                    hint: permissionHint(selectedHarness?.id ?? "", mode.id),
+                    icon: <PermissionIcon modeId={mode.id} size={16} />,
+                  }))}
+                  onChange={(next) => selection && void applySelection({ ...selection, permission_mode: next })}
+                />
               </>
             ) : null}
             {selectedHarness?.supports?.subagents ? (
@@ -1701,7 +1741,6 @@ export function ThreadsView({
                 {draftStatus === "saving" ? "Saving" : draftStatus === "saved" ? "Draft saved" : "Draft save failed"}
               </span>
             ) : null}
-            {usageLabel(runDraft?.usage ?? {}) ? <span className="usage-chip" data-testid="composer-usage"><Wrench size={13} /> {usageLabel(runDraft?.usage ?? {})}</span> : null}
             {activeRun && (draft.trim() || queueing) ? (
               <Button
                 data-testid="queue-followup"

@@ -318,8 +318,8 @@ async def check(args: argparse.Namespace, work: Path, results: dict) -> None:
             "the harness list is ready",
             20,
             lambda: page.run(
-                "[...document.querySelectorAll('[data-testid=thread-harness-select] option')]"
-                ".some((o) => o.value === 'codex')"
+                "JSON.parse(document.querySelector('[data-testid=thread-harness-select]')?.dataset.options || '[]')"
+                ".includes('codex')"
             ),
         )
 

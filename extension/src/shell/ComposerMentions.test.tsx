@@ -787,11 +787,49 @@ describe("composer @ tab mentions and run defaults", () => {
     expect(textarea.value).toBe("check");
   });
 
-  it("labels a reported total and a measured input/output split without inventing numbers", async () => {
+  it("labels a reported total and a measured input/output split under the reply, and not in the message box", async () => {
+    const assistantMessage = {
+      message_id: "m-usage",
+      thread_id: "t-1",
+      role: "assistant",
+      kind: "chat",
+      content: "Done",
+      metadata: { run_id: "r-usage" },
+      ts: 1,
+    };
+    const mount = async (usage: Record<string, unknown>) => {
+      const broker = makeMockBroker(async (method) => {
+        if (method === "thread.get") return { messages: [assistantMessage], queue: null };
+        if (method === "run.list") return { runs: [makeRun(usage)] };
+        if (method === "run.get") return { run: makeRun(usage) };
+        if (method === "audit.list") return { events: [] };
+        if (method === "thread.queue.list") return { queue: null };
+        return {};
+      });
+      act(() => {
+        root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+      });
+      await settle();
+    };
+
+    await mount({ total_tokens: 318799 });
+    expect(container.querySelector(".run-footnote")?.textContent ?? "").toContain("Total 318,799 tokens (input and output not reported)");
+    expect(container.querySelector("[data-testid=composer-usage]")).toBeNull();
+    expect(container.querySelector(".composer-footer")?.textContent ?? "").not.toContain("tokens");
+
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(container);
+    await mount({ input_tokens: 318799, output_tokens: 1234 });
+    expect(container.querySelector(".run-footnote")?.textContent ?? "").toContain("Input 318,799 tokens / Output 1,234 tokens");
+    expect(container.querySelector("[data-testid=composer-usage]")).toBeNull();
+  });
+
+  it("says which choice is which under the message box", async () => {
     const broker = makeMockBroker(async (method) => {
       if (method === "thread.get") return { messages: [], queue: null };
-      if (method === "run.list") return { runs: [makeRun({ total_tokens: 318799 })] };
-      if (method === "run.get") return { run: makeRun({ total_tokens: 318799 }) };
+      if (method === "run.list") return { runs: [] };
       if (method === "audit.list") return { events: [] };
       if (method === "thread.queue.list") return { queue: null };
       return {};
@@ -800,27 +838,14 @@ describe("composer @ tab mentions and run defaults", () => {
       root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
     });
     await settle();
-    const totalChip = container.querySelector("[data-testid=composer-usage]")?.textContent ?? "";
-    expect(totalChip).toContain("Total 318,799 tokens (input and output not reported)");
-
-    await act(async () => {
-      root.unmount();
-    });
-    root = createRoot(container);
-    const splitBroker = makeMockBroker(async (method) => {
-      if (method === "thread.get") return { messages: [], queue: null };
-      if (method === "run.list") return { runs: [makeRun({ input_tokens: 318799, output_tokens: 1234 })] };
-      if (method === "run.get") return { run: makeRun({ input_tokens: 318799, output_tokens: 1234 }) };
-      if (method === "audit.list") return { events: [] };
-      if (method === "thread.queue.list") return { queue: null };
-      return {};
-    });
-    act(() => {
-      root.render(<ThreadsView broker={splitBroker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
-    });
-    await settle();
-    const splitChip = container.querySelector("[data-testid=composer-usage]")?.textContent ?? "";
-    expect(splitChip).toContain("Input 318,799 tokens / Output 1,234 tokens");
+    const label = (testId: string) => container.querySelector(`[data-testid=${testId}] .choice-chip__label`)?.textContent;
+    expect(label("thread-harness-select")).toBe("Agent");
+    expect(label("thread-model-select")).toBe("Model");
+    expect(label("thread-effort-select")).toBe("Effort");
+    expect(label("thread-permission-select")).toBe("Access");
+    expect(container.querySelector("[data-testid=thread-harness-select]")?.textContent).toContain("Codex CLI");
+    expect(container.querySelector("[data-testid=thread-harness-select] svg.agent-icon")).not.toBeNull();
+    expect(container.querySelectorAll(".composer-policy select")).toHaveLength(0);
   });
 });
 
