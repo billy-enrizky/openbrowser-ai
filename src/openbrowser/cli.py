@@ -373,19 +373,38 @@ if _mode is CliMode.CONFIG:
 		sys.exit(0)
 
 	import json
+	sub = sys.argv[2] if len(sys.argv) > 2 else 'status'
+	if sub == 'status':
+		fallback = False
+		try:
+			from openbrowser.config_status import (
+				ConfigStatusNeedsFallback,
+				load_status_environment,
+				load_status_result,
+				resolve_status_config_path,
+			)
+
+			cwd_env_exists = load_status_environment()
+			config_path = resolve_status_config_path(cwd_env_exists)
+			result = load_status_result(config_path)
+		except ConfigStatusNeedsFallback:
+			fallback = True
+		if fallback:
+			try:
+				from dotenv import load_dotenv
+				load_dotenv()
+			except ImportError:
+				pass
+			from openbrowser.config import CONFIG
+			result = CONFIG.load_result()
+		print(json.dumps(result.snapshot.to_dict(), indent=2))
+		sys.exit(0)
 	try:
 		from dotenv import load_dotenv
 		load_dotenv()
 	except ImportError:
 		pass
-
 	from openbrowser.config import CONFIG
-
-	sub = sys.argv[2] if len(sys.argv) > 2 else 'status'
-	if sub == 'status':
-		result = CONFIG.load_result()
-		print(json.dumps(result.snapshot.to_dict(), indent=2))
-		sys.exit(0)
 	print('Usage: openbrowser-ai config status', file=sys.stderr)
 	sys.exit(2)
 
