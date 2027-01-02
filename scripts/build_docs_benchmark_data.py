@@ -20,15 +20,16 @@ SCRAPING_RESULTS = ROOT / "benchmarks" / "scraping" / "results"
 OUTPUT = ROOT / "docs" / "snippets" / "benchmark-data.jsx"
 MIB = 1024 * 1024
 
-COLD_LATENCY = RESULTS / "results-cold-nine-arm-ob273-native-2027-01-02.jsonl"
-WARM_LATENCY = RESULTS / "results-warm-nine-arm-ob273-native-2027-01-02.jsonl"
-COLD_RESOURCES = RESULTS / "results-cold-resources-nine-arm-ob273-native-n5-2027-01-02.jsonl"
-WARM_RESOURCES = RESULTS / "results-warm-resources-nine-arm-ob273-native-n5-2027-01-02.jsonl"
-SCRAPING_LATENCY = SCRAPING_RESULTS / "results-scraping-latency-nine-arm-ob273-2027-01-02.json"
-SCRAPING_RESOURCES = SCRAPING_RESULTS / "results-scraping-resources-nine-arm-ob273-2027-01-02.json"
-PUBLIC_NUMBERS = ROOT / "benchmarks/public_numbers/openbrowser-0.1.273.json"
+COLD_LATENCY = RESULTS / "results-cold-nine-arm-ob263-native-2026-12-29.jsonl"
+WARM_LATENCY = RESULTS / "results-warm-nine-arm-ob263-native-2026-12-29.jsonl"
+COLD_RESOURCES = RESULTS / "results-cold-resources-nine-arm-ob263-native-n5-2026-12-29.jsonl"
+WARM_RESOURCES = RESULTS / "results-warm-resources-nine-arm-ob263-native-n5-2026-12-29.jsonl"
+SCRAPING_LATENCY = SCRAPING_RESULTS / "results-scraping-latency-nine-arm-ob263-2026-12-30.json"
+SCRAPING_RESOURCES = SCRAPING_RESULTS / "results-scraping-resources-nine-arm-ob263-2026-12-30.json"
+PUBLIC_NUMBERS = ROOT / "benchmarks/public_numbers/openbrowser-0.1.268.json"
 RETAINED_EGO_MANIFEST = ROOT / "benchmarks/public_numbers/openbrowser-0.1.209.json"
 RETAINED_EGO_COLD_RESOURCES = RESULTS / "results-cold-resources-eight-arm-ob209-n5.jsonl"
+UNPUBLISHED_ARMS = frozenset({"blood-browser", "bareweb"})
 EGO_LITE_ARM = "ego-lite"
 
 INTERACTIVE_TASKS = (
@@ -67,6 +68,8 @@ def _scored_latency(path: Path) -> dict[tuple[str, str], tuple[float | None, flo
     for row in _rows(path):
         if row.get("record_type") in {"run", "end", "warmup"}:
             continue
+        if str(row.get("arm")) in UNPUBLISHED_ARMS:
+            continue
         if row.get("ok") is not True:
             continue
         if row.get("adapter_ok") is not True or row.get("oracle_ok") is not True:
@@ -79,6 +82,8 @@ def _scored_resource_median(path: Path, getter) -> dict[tuple[str, str], float |
     grouped: dict[tuple[str, str], list[float]] = {}
     for row in _rows(path):
         if row.get("record_type") not in (None, "sample"):
+            continue
+        if str(row.get("arm")) in UNPUBLISHED_ARMS:
             continue
         if row.get("ok") is not True or row.get("resource_ok") is False:
             continue
@@ -171,10 +176,14 @@ def build_dataset() -> dict:
 
     scraping = json.loads(SCRAPING_LATENCY.read_text(encoding="utf-8"))
     scraping_latency = {
-        (group["task"], group["arm"]): group.get("latency", {}).get("p50_ms") for group in scraping["groups"]
+        (group["task"], group["arm"]): group.get("latency", {}).get("p50_ms")
+        for group in scraping["groups"]
+        if str(group.get("arm")) not in UNPUBLISHED_ARMS
     }
     scraping_p95 = {
-        (group["task"], group["arm"]): group.get("latency", {}).get("p95_ms") for group in scraping["groups"]
+        (group["task"], group["arm"]): group.get("latency", {}).get("p95_ms")
+        for group in scraping["groups"]
+        if str(group.get("arm")) not in UNPUBLISHED_ARMS
     }
     scraping_resources = json.loads(SCRAPING_RESOURCES.read_text(encoding="utf-8"))
     scraping_rss = {
@@ -184,6 +193,7 @@ def build_dataset() -> dict:
             else group.get("primary_rss_mb_p50")
         )
         for group in scraping_resources["groups"]
+        if str(group.get("arm")) not in UNPUBLISHED_ARMS
     }
     scraping_cpu = {
         (group["task"], group["arm"]): (
@@ -192,6 +202,7 @@ def build_dataset() -> dict:
             else group.get("live_tree_cpu_ms_p50")
         )
         for group in scraping_resources["groups"]
+        if str(group.get("arm")) not in UNPUBLISHED_ARMS
     }
     for task, _label in SCRAPING_TASKS:
         cell = ego["scraping"]["latency"]["latency"][task][EGO_LITE_ARM]

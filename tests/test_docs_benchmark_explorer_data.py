@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "build_docs_benchmark_data.py"
 OUTPUT = ROOT / "docs" / "snippets" / "benchmark-data.jsx"
 EGO_MANIFEST = ROOT / "benchmarks" / "public_numbers" / "openbrowser-0.1.209.json"
-OWN_ENGINE_ARMS = {"blood-browser", "bareweb"}
+UNPUBLISHED_ARMS = {"blood-browser", "bareweb"}
 
 
 def module():
@@ -33,12 +33,10 @@ def test_generated_docs_data_matches_its_sources():
     data = generated["build_dataset"]()
     assert generated["render"](data) == OUTPUT.read_text(encoding="utf-8")
     lanes = {lane["id"]: lane for lane in data["lanes"]}
-    expected_arms = {"cold": 10, "warm": 10, "scraping": 10}
+    expected_arms = {"cold": 8, "warm": 8, "scraping": 8}
     arm_ids_expected = {
         "cold": {
             "agent-browser",
-            "bareweb",
-            "blood-browser",
             "browser-use",
             "chrome-devtools-mcp",
             "ego-lite",
@@ -50,8 +48,6 @@ def test_generated_docs_data_matches_its_sources():
     }
     arm_ids_expected["warm"] = arm_ids_expected["cold"]
     arm_ids_expected["scraping"] = {
-        "bareweb",
-        "blood-browser",
         "ego-lite",
         "firecrawl-local",
         "lightpanda",
@@ -66,20 +62,14 @@ def test_generated_docs_data_matches_its_sources():
         assert len(lane["arms"]) == expected_arms[lane["id"]], lane["id"]
         arm_ids = {arm["id"] for arm in lane["arms"]}
         assert arm_ids == arm_ids_expected[lane["id"]]
+        assert "blood-browser" not in arm_ids
+        assert "bareweb" not in arm_ids
         assert lane["metrics"]
         for metric in lane["metrics"]:
             assert set(metric["rows"]) == {task["id"] for task in lane["tasks"]}
             for task, task_rows in metric["rows"].items():
-                assert set(task_rows) <= arm_ids_expected[lane["id"]], (lane["id"], metric["id"], task)
-                if lane["id"] == "scraping":
-                    assert set(task_rows) == arm_ids_expected["scraping"], (metric["id"], task)
-                else:
-                    # Own-engine arms that fail a task oracle score n/a; the matrix and ego lite always score.
-                    assert arm_ids_expected[lane["id"]] - OWN_ENGINE_ARMS <= set(task_rows), (
-                        lane["id"],
-                        metric["id"],
-                        task,
-                    )
+                assert len(task_rows) == expected_arms[lane["id"]], (lane["id"], metric["id"], task, len(task_rows))
+                assert set(task_rows) == arm_ids_expected[lane["id"]], (lane["id"], metric["id"], task)
 
 
 def test_ego_lite_is_an_ordinary_published_vendor():
@@ -89,7 +79,7 @@ def test_ego_lite_is_an_ordinary_published_vendor():
     for lane in data["lanes"]:
         arms = [arm["id"] for arm in lane["arms"]]
         assert "ego-lite" in arms, lane["id"]
-        assert set(arms) >= OWN_ENGINE_ARMS, lane["id"]
+        assert not any(name in arms for name in UNPUBLISHED_ARMS), lane["id"]
         labels = {arm["id"]: arm["label"] for arm in lane["arms"]}
         assert labels["ego-lite"] == "ego lite"
     ego = _ego()
@@ -142,6 +132,8 @@ def test_docs_latency_medians_match_the_scored_cold_samples():
     rows = [json.loads(line) for line in generated["COLD_LATENCY"].read_text().splitlines() if line.strip()]
     grouped: dict[tuple[str, str], list[float]] = {}
     for row in rows:
+        if str(row.get("arm")) in UNPUBLISHED_ARMS:
+            continue
         if row.get("record_type") in {"run", "end", "warmup"}:
             continue
         if row.get("ok") is not True:
@@ -182,6 +174,8 @@ def test_docs_resource_medians_match_the_scored_cold_and_warm_samples():
             for row in rows:
                 if row.get("record_type") not in (None, "sample"):
                     continue
+                if str(row.get("arm")) in UNPUBLISHED_ARMS:
+                    continue
                 if row.get("ok") is not True or row.get("resource_ok") is not True:
                     continue
                 value = getter(row, field)
@@ -198,8 +192,6 @@ def test_public_latency_tables_match_the_five_scored_samples():
     readme = (ROOT / "benchmarks" / "interactive" / "README.md").read_text()
     labels = {
         "agent-browser CLI": "agent-browser",
-        "bareweb": "bareweb",
-        "Blood Browser": "blood-browser",
         "browser-use CLI": "browser-use",
         "Chrome DevTools MCP": "chrome-devtools-mcp",
         "OpenBrowser CLI": "openbrowser-fast",
@@ -218,7 +210,7 @@ def test_public_latency_tables_match_the_five_scored_samples():
         header_end = readme.find("\n", table_start)
         header = [cell.strip() for cell in readme[table_start:header_end].strip().strip("|").split("|")]
         assert header[0] == "Task", (heading, header)
-        assert len(header) == 11, (heading, header)
+        assert len(header) == 9, (heading, header)
         assert set(header[1:]) == set(labels), (heading, header)
         rows = []
         cursor = header_end + 1
@@ -231,7 +223,7 @@ def test_public_latency_tables_match_the_five_scored_samples():
             rows.append([cell.strip() for cell in line.strip().strip("|").split("|")])
             cursor = line_end + 1
         raw = [json.loads(line) for line in result_path.read_text().splitlines() if line.strip()]
-        assert len(rows) == len({row["task"] for row in raw})
+        assert len(rows) == len({row["task"] for row in raw if str(row.get("arm")) not in UNPUBLISHED_ARMS})
         for row in rows:
             task = row[0].strip("`")
             for label, cell in zip(header[1:], row[1:], strict=True):
@@ -249,9 +241,7 @@ def test_public_latency_tables_match_the_five_scored_samples():
                         and row.get("adapter_ok") is True
                         and row.get("oracle_ok") is True
                     )
-                    if not values:
-                        assert cell == "n/a", (heading, task, label, cell)
-                        continue
+                    assert values, (heading, task, label)
                     p50 = statistics.median(values)
                     p95 = values[round(0.95 * (len(values) - 1))]
                 match = re.fullmatch(r"(?:\*\*)?(\d+\.\d+) / (\d+\.\d+)(?:\*\*)?", cell)
@@ -306,7 +296,7 @@ def test_explorer_chart_scale_cpu_precision_and_zero_best_without_overlapping_la
     metric = next(entry for entry in lane["metrics"] if entry["id"] == "cpu")
     real_cpu_values = [metric["rows"][task["id"]][arm["id"]] for task in lane["tasks"] for arm in lane["arms"]]
     assert all(isinstance(value, (int, float)) and math.isfinite(value) and value > 0 for value in real_cpu_values)
-    assert min(real_cpu_values) == pytest.approx(0.821)
+    assert min(real_cpu_values) == pytest.approx(0.382)
     for task in lane["tasks"]:
         firecrawl = metric["rows"][task["id"]]["firecrawl-local"]
         openbrowser_values = [
@@ -316,11 +306,11 @@ def test_explorer_chart_scale_cpu_precision_and_zero_best_without_overlapping_la
         assert all(value < firecrawl for value in openbrowser_values)
 
     zero_best_tasks = [
-        [0, 20, 0, 0, 0, 563, 80, 60, 40, 30],
-        [0, 5, 0.1, 0.2, 0, 100, 10, 8, 6, 4],
-        [0, 40, 1, 2, 0, 1000, 200, 150, 90, 70],
-        [0, 10, 0.01, 0.02, 0, 50, 5, 4, 3, 2],
-        [0, 30, 0.5, 1, 0, 750, 120, 90, 60, 45],
+        [0, 20, 0, 0, 0, 563, 80, 60],
+        [0, 5, 0.1, 0.2, 0, 100, 10, 8],
+        [0, 40, 1, 2, 0, 1000, 200, 150],
+        [0, 10, 0.01, 0.02, 0, 50, 5, 4],
+        [0, 30, 0.5, 1, 0, 750, 120, 90],
     ]
     zero_best_worsts = [max(row) for row in zero_best_tasks]
 
@@ -336,7 +326,7 @@ def test_explorer_chart_scale_cpu_precision_and_zero_best_without_overlapping_la
             for task_entry in lane_entry["tasks"]:
                 finite = sorted(
                     value
-                    for value in (metric_entry["rows"][task_entry["id"]].get(arm["id"]) for arm in lane_entry["arms"])
+                    for value in (metric_entry["rows"][task_entry["id"]][arm["id"]] for arm in lane_entry["arms"])
                     if isinstance(value, (int, float)) and math.isfinite(value)
                 )
                 tick_cases.append(
@@ -489,8 +479,6 @@ process.stdout.write(JSON.stringify({{
         "openbrowser-full",
         "openbrowser-lightweight",
         "openbrowser-no-render",
-        "blood-browser",
-        "bareweb",
         "lightpanda",
         "firecrawl-local",
         "playwright-mcp",
@@ -498,18 +486,7 @@ process.stdout.write(JSON.stringify({{
         "ego-lite",
     ]
     assert [value for _, value in result["ranked"]] == pytest.approx(
-        [
-            3.1324194790985573,
-            3.167649577638877,
-            3.201877050236364,
-            15.353734691552889,
-            15.54845106627933,
-            23.31366068004756,
-            26.0902220872812,
-            167.54666782443667,
-            182.96145631970722,
-            688.2979893469185,
-        ]
+        [1.521200569, 1.662714915, 1.671255075, 16.108454039, 18.011302584, 116.186069921, 133.958303014, 688.297989347]
     )
     assert result["multipliers"] == ["0.00 ms", "+20.0 ms", "+1115 ms", "1.0x", "2.0x", "2.0x", "n/a"]
     assert result["zeroBestMultipliers"][0] == [
@@ -521,11 +498,9 @@ process.stdout.write(JSON.stringify({{
         "+563 ms",
         "+80.0 ms",
         "+60.0 ms",
-        "+40.0 ms",
-        "+30.0 ms",
     ]
     for task_multipliers in result["zeroBestMultipliers"]:
-        assert len(task_multipliers) == 10
+        assert len(task_multipliers) == 8
         assert all(label != "n/a" for label in task_multipliers)
         assert all(label.endswith(" ms") for label in task_multipliers)
         assert all(not label.startswith("-") for label in task_multipliers)

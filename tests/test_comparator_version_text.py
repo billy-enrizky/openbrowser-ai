@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MANIFEST = ROOT / "benchmarks/public_numbers/openbrowser-0.1.273.json"
+MANIFEST = ROOT / "benchmarks/public_numbers/openbrowser-0.1.268.json"
 
 
 def _measured_versions() -> dict[str, str]:
@@ -115,4 +115,4 @@ def test_interactive_setup_pins_match_the_adapter_pins() -> None:
     assert f"playwright-native-{pwmcp}-{pwcli}" in text
     assert f"@playwright/mcp@{pwmcp} @playwright/cli@{pwcli}" in text
     assert f"The local `chrome-devtools-mcp` binary is the same {cdt} package" in text
-    assert "measured 0.1.273 cohort pins" in text
+    assert "measured 0.1.268 cohort pins" in text
