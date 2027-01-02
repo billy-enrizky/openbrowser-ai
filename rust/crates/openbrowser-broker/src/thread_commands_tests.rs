@@ -238,7 +238,10 @@ fn the_shell_runs_the_whole_command_as_one_argument() {
 }
 
 #[test]
-fn a_computer_with_bash_on_its_path_runs_the_command_in_bash() {
+fn a_mac_or_linux_computer_with_bash_on_its_path_runs_the_command_in_bash() {
+    if cfg!(windows) {
+        return;
+    }
     let (_dir, path) = path_with("bash");
     let argv = shell_argv("[[ -n a ]] && echo ok", &path);
     assert_eq!(argv, ["bash", "-c", "[[ -n a ]] && echo ok"]);
@@ -246,6 +249,9 @@ fn a_computer_with_bash_on_its_path_runs_the_command_in_bash() {
 
 #[test]
 fn bash_found_later_on_the_path_is_still_found() {
+    if cfg!(windows) {
+        return;
+    }
     let empty = tempfile::tempdir().unwrap();
     let (_dir, with_bash) = path_with("bash");
     let joined = std::env::join_paths([empty.path(), std::path::Path::new(&with_bash)])
@@ -253,6 +259,19 @@ fn bash_found_later_on_the_path_is_still_found() {
         .to_string_lossy()
         .into_owned();
     assert_eq!(shell_argv("ls", &joined)[0], "bash");
+}
+
+#[test]
+fn a_windows_computer_keeps_powershell_even_when_bash_is_on_its_path() {
+    if !cfg!(windows) {
+        return;
+    }
+    let (_dir, path) = path_with("bash");
+    let argv = shell_argv("Get-ChildItem", &path);
+    assert_eq!(
+        argv,
+        ["powershell.exe", "-NoProfile", "-Command", "Get-ChildItem"]
+    );
 }
 
 #[test]

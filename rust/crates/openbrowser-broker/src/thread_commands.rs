@@ -30,13 +30,19 @@ const MAX_SAVED_OUTPUT_BYTES: usize = 32 * 1024;
 /// The end of an output that an agent reads.
 const MAX_MODEL_OUTPUT_CHARS: usize = 4096;
 
-/// The program and arguments that run a typed command. A computer with `bash` on its `PATH` runs
-/// it in bash, on Mac, Linux and Windows (Git Bash or WSL), so `[[ ]]`, arrays and `source` work
-/// everywhere. A computer without bash keeps the shell that the system always has: `/bin/sh` on
-/// Mac and Linux, PowerShell on Windows. The lookup is the one that `check_program` uses, so a
-/// shell that is chosen here is a shell that starts.
+/// The program and arguments that run a typed command. On Mac and Linux a computer with `bash` on
+/// its `PATH` runs it in bash, so `[[ ]]`, arrays and `source` work. Without bash the shell that the
+/// system always has runs it: `/bin/sh`. On Windows the shell is always PowerShell: a bash that is on
+/// the `PATH` there (Git Bash, or the WSL launcher that fails when no Linux is installed) would
+/// break every command that a person types in PowerShell words, such as `Get-ChildItem` or
+/// `Start-Sleep`. PowerShell still runs every program on the `PATH`, `bash -c "..."` included. The
+/// lookup is the one that `check_program` uses, so a shell that is chosen here is a shell that starts.
 pub fn shell_argv(command: &str, path: &str) -> Vec<String> {
-    let bash_found = crate::platform::find_program("bash", &crate::platform::path_dirs(path));
+    let bash_found = if cfg!(windows) {
+        None
+    } else {
+        crate::platform::find_program("bash", &crate::platform::path_dirs(path))
+    };
     let parts: &[&str] = if bash_found.is_some() {
         &["bash", "-c"]
     } else if cfg!(windows) {

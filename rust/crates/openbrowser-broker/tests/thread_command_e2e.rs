@@ -536,12 +536,14 @@ async fn a_command_that_went_back_to_waiting_can_be_declined() {
     );
 }
 
-/// True when a `bash` is on the PATH of this machine, as the program would find it.
+/// True when the program runs typed commands in bash on this machine: a `bash` is on the PATH, and
+/// the machine is not Windows (Windows always uses PowerShell).
 fn bash_is_here() -> bool {
-    std::env::var_os("PATH").is_some_and(|path| {
-        std::env::split_paths(&path)
-            .any(|dir| dir.join("bash").is_file() || dir.join("bash.exe").is_file())
-    })
+    !cfg!(windows)
+        && std::env::var_os("PATH").is_some_and(|path| {
+            std::env::split_paths(&path)
+                .any(|dir| dir.join("bash").is_file() || dir.join("bash.exe").is_file())
+        })
 }
 
 #[tokio::test]
