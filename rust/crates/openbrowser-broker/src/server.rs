@@ -5536,7 +5536,13 @@ async fn start_command(
     let in_chat = {
         let tm = terminals.lock().await;
         let request = tm.peek_approval(request_id).map_err(map_err)?;
-        typed::approved_in(request).map(|thread_id| (thread_id.to_string(), typed::command_line(request), request.cwd.clone()))
+        typed::approved_in(request).map(|thread_id| {
+            (
+                thread_id.to_string(),
+                typed::command_line(request),
+                request.cwd.clone(),
+            )
+        })
     };
     let mut chat_command = None;
     if let Some((thread_id, line, cwd)) = in_chat {

@@ -304,7 +304,8 @@ async fn ask(ws: &mut Ws, thread_id: Option<&str>, cwd: &std::path::Path, comman
 }
 
 async fn approve_and_start(ws: &mut Ws, request: &Value) -> Value {
-    let which = json!({"request_id": request["request_id"], "command_hash": request["command_hash"]});
+    let which =
+        json!({"request_id": request["request_id"], "command_hash": request["command_hash"]});
     let mut decide = which.clone();
     decide["decision"] = json!("approved");
     ok(ws, "approval.decide", decide).await;
@@ -318,9 +319,18 @@ async fn an_approved_command_of_a_chat_leaves_its_command_and_its_result_in_that
     let mut ws = pair(&broker).await;
     let thread = new_thread(&mut ws, home.path()).await;
 
-    let request = ask(&mut ws, Some(&thread), home.path(), &print_and_exit("approved-word", 2)).await;
+    let request = ask(
+        &mut ws,
+        Some(&thread),
+        home.path(),
+        &print_and_exit("approved-word", 2),
+    )
+    .await;
     assert_eq!(request["status"], "pending");
-    assert!(messages(&mut ws, &thread).await.is_empty(), "nothing is saved before the person agrees");
+    assert!(
+        messages(&mut ws, &thread).await.is_empty(),
+        "nothing is saved before the person agrees"
+    );
     let started = approve_and_start(&mut ws, &request).await;
     assert_eq!(started["type"], "terminal.start.ok", "{started}");
 
@@ -328,9 +338,19 @@ async fn an_approved_command_of_a_chat_leaves_its_command_and_its_result_in_that
     let kinds: Vec<&str> = all.iter().map(|m| m["kind"].as_str().unwrap()).collect();
     assert_eq!(kinds, ["command", "command_output"]);
     assert_eq!(all[0]["content"], print_and_exit("approved-word", 2));
-    assert!(all[1]["content"].as_str().unwrap().contains("approved-word"), "{}", all[1]);
+    assert!(
+        all[1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("approved-word"),
+        "{}",
+        all[1]
+    );
     assert_eq!(all[1]["metadata"]["exit_code"], 2);
-    assert_eq!(all[1]["metadata"]["command_id"], all[0]["metadata"]["command_id"]);
+    assert_eq!(
+        all[1]["metadata"]["command_id"],
+        all[0]["metadata"]["command_id"]
+    );
     let got = ok(&mut ws, "thread.get", json!({"thread_id": thread})).await;
     assert_eq!(got["command_running"], false);
 }
@@ -355,26 +375,58 @@ async fn a_busy_chat_keeps_the_approval_so_the_person_can_run_it_later() {
     let broker = start_broker(home.path()).await;
     let mut ws = pair(&broker).await;
     let thread = new_thread(&mut ws, home.path()).await;
-    let long = if cfg!(windows) { "Start-Sleep -Seconds 60" } else { "sleep 60" };
+    let long = if cfg!(windows) {
+        "Start-Sleep -Seconds 60"
+    } else {
+        "sleep 60"
+    };
 
     send(&mut ws, &thread, "op-busy", long).await;
-    let request = ask(&mut ws, Some(&thread), home.path(), &print_and_exit("later-word", 0)).await;
+    let request = ask(
+        &mut ws,
+        Some(&thread),
+        home.path(),
+        &print_and_exit("later-word", 0),
+    )
+    .await;
     let refused = approve_and_start(&mut ws, &request).await;
     assert_eq!(refused["type"], "terminal.start.error", "{refused}");
-    assert!(refused["error"].as_str().unwrap().contains("already running"), "{refused}");
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("already running"),
+        "{refused}"
+    );
     // The approval was not spent: it is still approved, and one message pair exists.
     let listed = ok(&mut ws, "approval.list", json!({})).await;
-    let kept = listed["approvals"].as_array().unwrap().iter().find(|a| a["request_id"] == request["request_id"]).unwrap().clone();
+    let kept = listed["approvals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["request_id"] == request["request_id"])
+        .unwrap()
+        .clone();
     assert_eq!(kept["status"], "approved", "{kept}");
-    assert_eq!(messages(&mut ws, &thread).await.iter().filter(|m| m["kind"] == "command").count(), 1);
+    assert_eq!(
+        messages(&mut ws, &thread)
+            .await
+            .iter()
+            .filter(|m| m["kind"] == "command")
+            .count(),
+        1
+    );
 
     ok(&mut ws, "thread.command.stop", json!({"thread_id": thread})).await;
     wait_for_result(&mut ws, &thread, 1).await;
-    let which = json!({"request_id": request["request_id"], "command_hash": request["command_hash"]});
+    let which =
+        json!({"request_id": request["request_id"], "command_hash": request["command_hash"]});
     let again = rpc(&mut ws, "terminal.start", which).await;
     assert_eq!(again["type"], "terminal.start.ok", "{again}");
     let all = wait_for_result(&mut ws, &thread, 2).await;
-    assert!(all.iter().any(|m| m["content"].as_str().unwrap_or("").contains("later-word")));
+    assert!(all
+        .iter()
+        .any(|m| m["content"].as_str().unwrap_or("").contains("later-word")));
 }
 
 #[tokio::test]
@@ -394,12 +446,22 @@ async fn an_approved_command_that_cannot_start_leaves_a_result_with_the_reason()
     let all = wait_for_result(&mut ws, &thread, 1).await;
     let kinds: Vec<&str> = all.iter().map(|m| m["kind"].as_str().unwrap()).collect();
     assert_eq!(kinds, ["command", "command_output"]);
-    assert!(all[1]["metadata"]["error"].as_str().unwrap().len() > 0, "{}", all[1]);
+    assert!(
+        !all[1]["metadata"]["error"].as_str().unwrap().is_empty(),
+        "{}",
+        all[1]
+    );
     assert!(all[1]["metadata"]["exit_code"].is_null());
     // The chat is free again.
     let got = ok(&mut ws, "thread.get", json!({"thread_id": thread})).await;
     assert_eq!(got["command_running"], false);
-    let next = send(&mut ws, &thread, "op-after-fail", &print_and_exit("free", 0)).await;
+    let next = send(
+        &mut ws,
+        &thread,
+        "op-after-fail",
+        &print_and_exit("free", 0),
+    )
+    .await;
     assert_eq!(next["type"], "thread.command.ok", "{next}");
 }
 
@@ -410,13 +472,28 @@ async fn a_repeated_start_of_an_approved_command_runs_it_once() {
     let mut ws = pair(&broker).await;
     let thread = new_thread(&mut ws, home.path()).await;
 
-    let request = ask(&mut ws, Some(&thread), home.path(), &print_and_exit("once-word", 0)).await;
+    let request = ask(
+        &mut ws,
+        Some(&thread),
+        home.path(),
+        &print_and_exit("once-word", 0),
+    )
+    .await;
     approve_and_start(&mut ws, &request).await;
     wait_for_result(&mut ws, &thread, 1).await;
-    let which = json!({"request_id": request["request_id"], "command_hash": request["command_hash"]});
+    let which =
+        json!({"request_id": request["request_id"], "command_hash": request["command_hash"]});
     rpc(&mut ws, "terminal.start", which).await;
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     let all = messages(&mut ws, &thread).await;
-    assert_eq!(all.iter().filter(|m| m["kind"] == "command").count(), 1, "{all:?}");
-    assert_eq!(all.iter().filter(|m| m["kind"] == "command_output").count(), 1, "{all:?}");
+    assert_eq!(
+        all.iter().filter(|m| m["kind"] == "command").count(),
+        1,
+        "{all:?}"
+    );
+    assert_eq!(
+        all.iter().filter(|m| m["kind"] == "command_output").count(),
+        1,
+        "{all:?}"
+    );
 }
