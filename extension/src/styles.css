@@ -8238,3 +8238,64 @@ time.history-meta {
     transform: none;
   }
 }
+
+/* Terminal mode: the message box looks like a terminal while the message starts with "!".
+   The mode is derived from the draft (data-mode on the card), so it cannot stay on after the "!" is gone.
+   The card is dark in both themes: a command line reads as a terminal only when it is darker than the page.
+   The card re-points the theme tokens to a dark set, so the text area, the choices and the note inside it
+   all read from it and stay readable, with no rule per child. */
+.composer-card[data-mode="terminal"] {
+  --surface: #161616;
+  --composer: #161616;
+  --raised: #262626;
+  --text: #e8e8e8;
+  --code: #e8e8e8;
+  --muted: #a3a3a3;
+  --border: rgb(255 255 255 / 0.10);
+  --border-strong: rgb(255 255 255 / 0.18);
+  --primary: #e6e6e6;
+  --on-primary: #171717;
+  --focus: #8fd1a7;
+  color-scheme: dark;
+  background: #161616;
+  border-color: color-mix(in srgb, #8fd1a7 50%, #000);
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.composer-card[data-mode="terminal"]:focus-within {
+  border-color: #8fd1a7;
+  box-shadow: 0 0 0 2px color-mix(in srgb, #8fd1a7 24%, transparent), var(--shadow-composer);
+}
+
+.composer-card[data-mode="terminal"] textarea {
+  background: transparent;
+  border-color: transparent;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: #e8e8e8;
+  caret-color: #8fd1a7;
+}
+
+.composer-prompt {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 0 2px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: #8fd1a7;
+  user-select: none;
+}
+
+.composer-prompt-folder {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-card[data-mode="terminal"] {
+    transition: none;
+  }
+}

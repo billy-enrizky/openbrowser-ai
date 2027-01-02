@@ -252,11 +252,70 @@ describe("a command typed with an exclamation mark", () => {
     await mount(makeThread());
     expect(container.querySelector("[data-testid=command-note]")).toBeNull();
     await type("!ls");
-    expect(container.querySelector("[data-testid=command-note]")?.textContent).toBe("Runs now on your computer. The agent reads what it prints.");
+    expect(container.querySelector("[data-testid=command-note]")?.textContent).toBe("Runs now on your computer. It cannot ask for input. The agent reads what it prints.");
     expect(sendButton()!.getAttribute("aria-label")).toBe("Run command");
     await type("ls");
     expect(container.querySelector("[data-testid=command-note]")).toBeNull();
     expect(sendButton()!.getAttribute("aria-label")).toBe("Send message");
+  });
+
+  it("turns the box into a terminal while the message starts with an exclamation mark", async () => {
+    await mount(makeThread());
+    const card = () => container.querySelector(".composer-card") as HTMLElement;
+    expect(card().getAttribute("data-mode")).toBe("message");
+    await type("!");
+    expect(card().getAttribute("data-mode")).toBe("terminal");
+    await type("!ls -la");
+    expect(card().getAttribute("data-mode")).toBe("terminal");
+    await type("  !pwd");
+    expect(card().getAttribute("data-mode")).toBe("terminal");
+    await type("ls");
+    expect(card().getAttribute("data-mode")).toBe("message");
+    await type("what does ! mean");
+    expect(card().getAttribute("data-mode")).toBe("message");
+  });
+
+  it("shows a prompt mark and the folder of the thread in terminal mode, and nothing of it in message mode", async () => {
+    await mount(makeThread({ project: "/Users/a/code/shop" }));
+    expect(container.querySelector("[data-testid=terminal-prompt]")).toBeNull();
+    await type("!ls");
+    const prompt = container.querySelector("[data-testid=terminal-prompt]");
+    expect(prompt).not.toBeNull();
+    expect(prompt?.textContent).toContain("shop");
+    expect(prompt?.getAttribute("aria-hidden")).toBe("true");
+    await type("ls");
+    expect(container.querySelector("[data-testid=terminal-prompt]")).toBeNull();
+  });
+
+  it("says in one line that a command cannot ask for input", async () => {
+    await mount(makeThread());
+    await type("!python");
+    const note = container.querySelector("[data-testid=command-note]")?.textContent ?? "";
+    expect(note).toContain("cannot ask for input");
+  });
+
+  it("lets the person leave the terminal with Escape, which clears the command and keeps messages alone", async () => {
+    await mount(makeThread());
+    await type("!ls");
+    await act(async () => {
+      box().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    await settle();
+    expect(box().value).toBe("");
+    expect((container.querySelector(".composer-card") as HTMLElement).getAttribute("data-mode")).toBe("message");
+    await type("plain question");
+    await act(async () => {
+      box().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    await settle();
+    expect(box().value).toBe("plain question");
+  });
+
+  it("has no placeholder about messages in terminal mode and a command placeholder instead", async () => {
+    await mount(makeThread());
+    expect(box().placeholder).toContain("Ask anything");
+    await type("!");
+    expect(box().placeholder).toBe("Type a command");
   });
 
   it("gives the text back and says so when the broker refuses", async () => {

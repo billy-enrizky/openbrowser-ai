@@ -1533,7 +1533,7 @@ export function ThreadsView({
           ) : null}
         </section>
       ) : null}
-      <div className="composer composer-card" ref={composerCardRef}>
+      <div className="composer composer-card" ref={composerCardRef} data-mode={isTypingCommand(draft) ? "terminal" : "message"}>
         {mentionOpen ? (
           <div className="composer-mention-popover">
             <TabMentionPicker
@@ -1547,7 +1547,12 @@ export function ThreadsView({
             />
           </div>
         ) : null}
-        <label className="sr-only" htmlFor="thread-composer">Message</label>
+        <label className="sr-only" htmlFor="thread-composer">{isTypingCommand(draft) ? "Command" : "Message"}</label>
+        {isTypingCommand(draft) ? (
+          <div className="composer-prompt" data-testid="terminal-prompt" aria-hidden="true">
+            <span className="composer-prompt-folder">{projectDisplayLabel(thread.project)}</span>
+          </div>
+        ) : null}
         <textarea
           ref={composerRef}
           id="thread-composer"
@@ -1611,6 +1616,13 @@ export function ThreadsView({
                 return;
               }
             }
+            if (event.key === "Escape" && isTypingCommand(draft) && !mentionOpen) {
+              event.preventDefault();
+              event.stopPropagation();
+              draftRef.current = "";
+              setDraft("");
+              return;
+            }
             if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();
               if (activeRun && !isTypingCommand(draft)) {
@@ -1620,7 +1632,7 @@ export function ThreadsView({
               }
             }
           }}
-          placeholder="Ask anything, @ to mention a tab, ! to run a command"
+          placeholder={isTypingCommand(draft) ? "Type a command" : "Ask anything, @ to mention a tab, ! to run a command"}
           rows={3}
           disabled={sending}
         />
