@@ -211,4 +211,17 @@ all_stages() {
   bareweb_stage
 }
 
+published_stages() {
+  apt_stage
+  node_stage
+  uv_stage
+  rust_stage
+  chrome_stage
+  npm_stage
+  python_stage
+  bench_env_stage
+  lightpanda_stage
+  firecrawl_stage
+}
+
 "${1:-all_stages}"

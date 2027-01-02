@@ -36,7 +36,7 @@ EXPECTED_WORKFLOWS = {
     "Agent installers": "no_push",
     "Benchmark lane": "no_push",
     "Cohort 0.1.263": "no_push",
-    "Cohort nine-arm candidate run": "no_push",
+    "Cohort candidate run": "no_push",
     "container-security": "push_filtered",
     "Deploy Stress Tests to GitHub Pages": "push_filtered",
     "Linux stealth probe": "push_filtered",

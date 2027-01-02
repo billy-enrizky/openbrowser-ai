@@ -7,9 +7,7 @@
     "openbrowser-fast",
     "openbrowser-mcp-fast",
     "playwright-cli",
-    "playwright-mcp",
-    "blood-browser",
-    "bareweb"
+    "playwright-mcp"
   ],
   "tasks": [
     "wizard",
