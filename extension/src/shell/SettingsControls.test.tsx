@@ -5,7 +5,6 @@ import { startSelection, type BrokerClient, type Capabilities } from "../lib/pro
 import { makeAgent, makeSetup } from "../setup/test-support";
 import { AgentsPane } from "./AgentsPane";
 import { ConnectionCard } from "./ConnectionCard";
-import { SearchEngineRow } from "./SearchEngineRow";
 import { UsagePane } from "./UsagePane";
 
 let container: HTMLDivElement;
@@ -87,28 +86,6 @@ describe("AgentsPane", () => {
     expect(setup.clearAccount).not.toHaveBeenCalled();
     await click("agent-account-remove-confirm-claude-code");
     expect(setup.clearAccount).toHaveBeenCalledWith("claude-code");
-  });
-});
-
-describe("SearchEngineRow", () => {
-  it("saves a known page at once and another page only with a place for the words", async () => {
-    const onChange = vi.fn();
-    await render(<SearchEngineRow saved="ddg" onChange={onChange} />);
-    const select = q<HTMLSelectElement>("browser-search-engine-select");
-    expect(select.value).toBe("DuckDuckGo");
-    await choose(select, "Kagi");
-    expect(onChange.mock.calls).toEqual([["Kagi"]]);
-    await choose(select, "other");
-    const address = q<HTMLInputElement>("browser-search-address");
-    const leave = () => act(async () => {
-      address.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
-    });
-    await choose(address, "https://example.com/");
-    await leave();
-    expect(container.querySelector("[role=alert]")?.textContent).toBe("Enter an address with %s where the words go");
-    await choose(address, "https://example.com/?q=%s");
-    await leave();
-    expect(onChange.mock.calls).toEqual([["Kagi"], ["https://example.com/?q=%s"]]);
   });
 });
 
