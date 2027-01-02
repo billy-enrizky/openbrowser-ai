@@ -17,6 +17,7 @@ mod skills;
 mod state_stores;
 mod store;
 mod terminal;
+mod thread_commands;
 mod tls;
 mod zone;
 
