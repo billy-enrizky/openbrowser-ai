@@ -89,7 +89,7 @@ def test_ego_lite_is_an_ordinary_published_vendor():
     for lane in data["lanes"]:
         arms = [arm["id"] for arm in lane["arms"]]
         assert "ego-lite" in arms, lane["id"]
-        assert OWN_ENGINE_ARMS <= set(arms), lane["id"]
+        assert set(arms) >= OWN_ENGINE_ARMS, lane["id"]
         labels = {arm["id"]: arm["label"] for arm in lane["arms"]}
         assert labels["ego-lite"] == "ego lite"
     ego = _ego()
@@ -336,9 +336,7 @@ def test_explorer_chart_scale_cpu_precision_and_zero_best_without_overlapping_la
             for task_entry in lane_entry["tasks"]:
                 finite = sorted(
                     value
-                    for value in (
-                        metric_entry["rows"][task_entry["id"]].get(arm["id"]) for arm in lane_entry["arms"]
-                    )
+                    for value in (metric_entry["rows"][task_entry["id"]].get(arm["id"]) for arm in lane_entry["arms"])
                     if isinstance(value, (int, float)) and math.isfinite(value)
                 )
                 tick_cases.append(

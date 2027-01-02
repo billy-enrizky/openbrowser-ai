@@ -171,12 +171,10 @@ def build_dataset() -> dict:
 
     scraping = json.loads(SCRAPING_LATENCY.read_text(encoding="utf-8"))
     scraping_latency = {
-        (group["task"], group["arm"]): group.get("latency", {}).get("p50_ms")
-        for group in scraping["groups"]
+        (group["task"], group["arm"]): group.get("latency", {}).get("p50_ms") for group in scraping["groups"]
     }
     scraping_p95 = {
-        (group["task"], group["arm"]): group.get("latency", {}).get("p95_ms")
-        for group in scraping["groups"]
+        (group["task"], group["arm"]): group.get("latency", {}).get("p95_ms") for group in scraping["groups"]
     }
     scraping_resources = json.loads(SCRAPING_RESOURCES.read_text(encoding="utf-8"))
     scraping_rss = {

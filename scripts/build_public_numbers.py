@@ -85,10 +85,10 @@ MATRIX_SCRAPE_COMPARATORS = ("firecrawl-local", "lightpanda", "playwright-cli", 
 OWN_ENGINE_COMPARATORS = ("blood-browser", "bareweb")
 # Comparators with paired per-sample rows: the matrix and the own-engine bars.
 MEASURED_INTERACTIVE_COMPARATORS = MATRIX_INTERACTIVE_COMPARATORS + OWN_ENGINE_COMPARATORS
-INTERACTIVE_COMPARATORS = MEASURED_INTERACTIVE_COMPARATORS + (EGO_LITE_ARM,)
+INTERACTIVE_COMPARATORS = (*MEASURED_INTERACTIVE_COMPARATORS, EGO_LITE_ARM)
 SCRAPING_OPENBROWSER_ARMS = ("openbrowser-full", "openbrowser-lightweight", "openbrowser-no-render")
 MEASURED_SCRAPE_COMPARATORS = MATRIX_SCRAPE_COMPARATORS + OWN_ENGINE_COMPARATORS
-SCRAPING_COMPARATORS = MEASURED_SCRAPE_COMPARATORS + (EGO_LITE_ARM,)
+SCRAPING_COMPARATORS = (*MEASURED_SCRAPE_COMPARATORS, EGO_LITE_ARM)
 MEASURED_INTERACTIVE_ARMS = OPENBROWSER_ARMS + MEASURED_INTERACTIVE_COMPARATORS
 INTERACTIVE_ARMS = OPENBROWSER_ARMS + INTERACTIVE_COMPARATORS
 MEASURED_SCRAPING_ARMS = SCRAPING_OPENBROWSER_ARMS + MEASURED_SCRAPE_COMPARATORS
@@ -275,9 +275,7 @@ def _latency_lane(
     all_arm_group_wins: dict[str, dict[str, dict[str, int]]] = {}
     for arm in OPENBROWSER_ARMS:
         pair_wins[arm] = {}
-        for comparator in MEASURED_INTERACTIVE_COMPARATORS + tuple(
-            other for other in OPENBROWSER_ARMS if other != arm
-        ):
+        for comparator in MEASURED_INTERACTIVE_COMPARATORS + tuple(other for other in OPENBROWSER_ARMS if other != arm):
             wins = pairs = 0
             for task in tasks:
                 for sample in range(scored_from, samples):
@@ -825,9 +823,7 @@ def _gate_block(
             matrix_best_arm = min(matrix_arms, key=lambda arm: scraping_latency["latency"][task][arm][stat])
             if matrix_best_arm.startswith("openbrowser-"):
                 counts["matrix"][stat] += 1
-            all_arms = [
-                arm for arm, values in scraping_latency["latency"][task].items() if stat in values
-            ]
+            all_arms = [arm for arm, values in scraping_latency["latency"][task].items() if stat in values]
             all_best_arm = min(all_arms, key=lambda arm: scraping_latency["latency"][task][arm][stat])
             if all_best_arm.startswith("openbrowser-"):
                 counts["all"][stat] += 1
@@ -849,9 +845,7 @@ def _gate_block(
     for label, tasks in (("cold", COLD_TASKS), ("warm", WARM_TASKS)):
         table = interactive[label]
         for task in tasks:
-            ob = {
-                arm: table[task][arm]["p50_ms"] for arm in table[task] if arm.startswith("openbrowser-")
-            }
+            ob = {arm: table[task][arm]["p50_ms"] for arm in table[task] if arm.startswith("openbrowser-")}
             ob_arm = min(ob, key=ob.get)
             for arm in OWN_ENGINE_COMPARATORS:
                 value = table[task].get(arm)
