@@ -120,30 +120,22 @@ describe("FilesPanel inline editor approval and recovery", () => {
     });
   }
 
-  async function openSaveApproval() {
+  /** One click on Save writes. There is no card to confirm. */
+  async function clickSave() {
     const save = container.querySelector<HTMLButtonElement>("[data-testid=file-editor-save]");
     expect(save).not.toBeNull();
     expect(save!.disabled).toBe(false);
     await act(async () => {
       save!.click();
     });
-    return container.querySelector<HTMLElement>("[data-testid=file-editor-approval]");
-  }
-
-  async function approveSave() {
-    const approve = container.querySelector<HTMLButtonElement>("[data-testid=file-editor-approve-save]");
-    expect(approve).not.toBeNull();
-    await act(async () => {
-      approve!.click();
-    });
     await settle();
   }
 
-  it("opens inline approval without window.confirm and cancel does not write", async () => {
+  it("writes nothing while the person types, and Save asks nothing more", async () => {
     const broker = makeMockBroker(async (method) => {
       if (method === "project.files") return { path: "", entries: [readmeEntry] };
       if (method === "project.read") return readPayload(initialContent, initialSha);
-      if (method === "project.write") throw new Error("unexpected project.write");
+      if (method === "project.write") return { sha256: "sha-after", bytes: byteLength("local draft"), state: "saved" };
       return {};
     });
 
@@ -152,34 +144,51 @@ describe("FilesPanel inline editor approval and recovery", () => {
     await startEditing("local draft");
 
     expect(container.querySelector("[data-testid=file-editor-dirty]")?.textContent).toContain("Unsaved changes");
-    const approval = await openSaveApproval();
-    expect(approval).not.toBeNull();
-    expect(approval?.getAttribute("role")).toBe("alert");
-    expect(approval?.getAttribute("aria-label")).toBe("File save approval");
-    expect(approval?.textContent).toContain("README.md");
-    expect(approval?.textContent).toContain(project.name);
-    expect(approval?.textContent).toContain(project.path);
-    expect(approval?.textContent).toContain("audit event");
-    expect(approval?.querySelector("[data-testid=file-editor-cancel-save]")).not.toBeNull();
-    expect(document.activeElement).toBe(approval?.querySelector("[data-testid=file-editor-approve-save]"));
-    expect(broker.request.mock.calls.filter(([method]) => method === "project.write")).toHaveLength(0);
-
-    const cancel = approval?.querySelector<HTMLButtonElement>("[data-testid=file-editor-cancel-save]");
-    await act(async () => {
-      cancel!.click();
-    });
-
+    expect(container.querySelector("[data-testid=file-editor-save]")?.textContent).toBe("Save");
     expect(container.querySelector("[data-testid=file-editor-approval]")).toBeNull();
-    expect(container.querySelector<HTMLTextAreaElement>("[data-testid=file-editor-textarea]")?.value).toBe("local draft");
-    expect(container.querySelector("[data-testid=file-edit-toggle]")?.textContent).toBe("Cancel");
-    expect(container.querySelector("[data-testid=file-editor-footer]")?.textContent).toBe("Editing. Saves require explicit approval.");
-    expect(container.textContent).not.toContain("Read-only preview");
-    expect(document.activeElement).toBe(container.querySelector("[data-testid=file-editor-save]"));
     expect(broker.request.mock.calls.filter(([method]) => method === "project.write")).toHaveLength(0);
+
+    await clickSave();
+    expect(container.querySelector("[data-testid=file-editor-approval]")).toBeNull();
+    expect(container.querySelector("[data-testid=file-editor-approve-save]")).toBeNull();
+    expect(broker.request.mock.calls.filter(([method]) => method === "project.write")).toHaveLength(1);
     expect(window.confirm).not.toHaveBeenCalled();
   });
 
-  it("approved save sends the typed intent and refreshes digest plus read-only preview", async () => {
+  it("sends one write when Save is pressed twice while the first write is still running", async () => {
+    let release: (() => void) | null = null;
+    const broker = makeMockBroker(async (method) => {
+      if (method === "project.files") return { path: "", entries: [readmeEntry] };
+      if (method === "project.read") return readPayload(initialContent, initialSha);
+      if (method === "project.write") {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return { sha256: "sha-after", bytes: byteLength("slow draft"), state: "saved" };
+      }
+      return {};
+    });
+
+    await renderFiles(broker);
+    await openReadme();
+    await startEditing("slow draft");
+    const save = container.querySelector<HTMLButtonElement>("[data-testid=file-editor-save]")!;
+    await act(async () => {
+      save.click();
+    });
+    expect(container.querySelector<HTMLButtonElement>("[data-testid=file-editor-save]")?.disabled).toBe(true);
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>("[data-testid=file-editor-save]")!.click();
+    });
+    expect(broker.request.mock.calls.filter(([method]) => method === "project.write")).toHaveLength(1);
+    await act(async () => {
+      release?.();
+    });
+    await settle();
+    expect(broker.request.mock.calls.filter(([method]) => method === "project.write")).toHaveLength(1);
+  });
+
+  it("save sends the typed intent and refreshes digest plus read-only preview", async () => {
     const updatedContent = "approved content\n";
     const updatedSha = "sha-saved-222";
     const broker = makeMockBroker(async (method) => {
@@ -193,8 +202,7 @@ describe("FilesPanel inline editor approval and recovery", () => {
     await openReadme();
     await startEditing(updatedContent);
     expect(container.querySelector("[data-testid=file-editor-dirty]")).not.toBeNull();
-    expect(await openSaveApproval()).not.toBeNull();
-    await approveSave();
+    await clickSave();
 
     expect(broker.request).toHaveBeenCalledWith("project.write", {
       project_id: project.id,
@@ -215,7 +223,7 @@ describe("FilesPanel inline editor approval and recovery", () => {
     expect(container.querySelector("[data-testid=file-editor-bytes]")).toBeNull();
     expect(container.querySelector("[data-testid=file-editor]")?.textContent).not.toMatch(/SHA-256|\d+ B\b/);
     expect(container.querySelector("[data-testid=file-edit-toggle]")?.textContent).toBe("Edit");
-    expect(container.querySelector("[data-testid=file-editor-footer]")?.textContent).toBe("Select Edit, New file, or Delete. Changes require explicit approval.");
+    expect(container.querySelector("[data-testid=file-editor-footer]")?.textContent).toBe("Select Edit, New file, or Delete.");
     expect(toast.success).toHaveBeenCalledWith("Saved README.md");
     expect(window.confirm).not.toHaveBeenCalled();
   });
@@ -254,8 +262,7 @@ describe("FilesPanel inline editor approval and recovery", () => {
     await renderFiles(broker);
     await openReadme();
     await startEditing("local draft");
-    expect(await openSaveApproval()).not.toBeNull();
-    await approveSave();
+    await clickSave();
 
     expect(writePayloads).toHaveLength(1);
     expect(writePayloads[0]?.base_sha256).toBe(initialSha);
@@ -290,13 +297,12 @@ describe("FilesPanel inline editor approval and recovery", () => {
     expect(refreshedTextarea?.value).toBe("external disk content");
     expect(container.querySelector("[data-testid=file-editor-dirty]")).toBeNull();
     expect(container.querySelector<HTMLButtonElement>("[data-testid=file-editor-save]")?.disabled).toBe(true);
-    expect(container.querySelector("[data-testid=file-editor-footer]")?.textContent).toBe("Editing. Saves require explicit approval.");
+    expect(container.querySelector("[data-testid=file-editor-footer]")?.textContent).toBe("Editing. Save writes the file.");
 
     await act(async () => {
       setNativeValue(refreshedTextarea!, "merged content");
     });
-    expect(await openSaveApproval()).not.toBeNull();
-    await approveSave();
+    await clickSave();
 
     expect(writePayloads).toHaveLength(2);
     expect(writePayloads[1]).toEqual({
@@ -312,7 +318,7 @@ describe("FilesPanel inline editor approval and recovery", () => {
     expect(window.confirm).not.toHaveBeenCalled();
   });
 
-  it("clears editing and approval state when navigating back and selecting another file", async () => {
+  it("clears editing state when navigating back and selecting another file", async () => {
     const notesEntry = { name: "NOTES.md", path: "NOTES.md", type: "file", bytes: byteLength("notes") };
     const broker = makeMockBroker(async (method, params) => {
       if (method === "project.files") return { path: "", entries: [readmeEntry, notesEntry] };
@@ -334,7 +340,6 @@ describe("FilesPanel inline editor approval and recovery", () => {
     await renderFiles(broker);
     await openReadme();
     await startEditing("local draft");
-    expect(await openSaveApproval()).not.toBeNull();
 
     await act(async () => {
       (container.querySelector("button[aria-label='Back to files']") as HTMLButtonElement).click();
@@ -355,7 +360,7 @@ describe("FilesPanel inline editor approval and recovery", () => {
     expect(container.querySelector("[data-testid=file-editor-conflict]")).toBeNull();
     expect(container.querySelector("[data-testid=file-editor-error]")).toBeNull();
     expect(container.querySelector("[data-testid=file-editor-textarea]")).toBeNull();
-    expect(container.querySelector("[data-testid=file-editor-footer]")?.textContent).toBe("Select Edit, New file, or Delete. Changes require explicit approval.");
+    expect(container.querySelector("[data-testid=file-editor-footer]")?.textContent).toBe("Select Edit, New file, or Delete.");
 
     await act(async () => {
       (container.querySelector("[data-testid=file-edit-toggle]") as HTMLButtonElement).click();
@@ -371,19 +376,21 @@ describe("FilesPanel inline editor approval and recovery", () => {
     });
     expect(container.querySelector("[data-testid=file-editor-textarea]")).toBeNull();
     expect(container.querySelector("[data-testid=file-edit-toggle]")?.textContent).toBe("Edit");
-    expect(container.querySelector("[data-testid=file-editor-footer]")?.textContent).toBe("Select Edit, New file, or Delete. Changes require explicit approval.");
+    expect(container.querySelector("[data-testid=file-editor-footer]")?.textContent).toBe("Select Edit, New file, or Delete.");
     expect(window.confirm).not.toHaveBeenCalled();
   });
 
   it.each([
     {
       name: "path traversal refusal",
-      message: "path_traversal_save: resolved path escapes the project root",
+      raw: "path_traversal_save: resolved path escapes the project root",
+      shown: "That path leaves the project folder. Pick a file inside the project.",
       makeError: () => new Error("path_traversal_save: resolved path escapes the project root"),
     },
     {
       name: "secret refusal",
-      message: "permission_denied: refusing to write secret-named file via editor",
+      raw: "permission_denied: refusing to write secret-named file via editor",
+      shown: "OpenBrowser does not save files that hold keys or passwords, such as .env.",
       makeError: () =>
         new BrokerError({
           message: "permission_denied: refusing to write secret-named file via editor",
@@ -392,7 +399,19 @@ describe("FilesPanel inline editor approval and recovery", () => {
           request_id: "req-secret",
         }),
     },
-  ])("shows $name inline without discarding the edited text", async ({ message, makeError }) => {
+    {
+      name: "refusal to create a secret file",
+      raw: "permission_denied: refusing to create secret-named file via editor",
+      shown: "OpenBrowser does not save files that hold keys or passwords, such as .env.",
+      makeError: () => new Error("permission_denied: refusing to create secret-named file via editor"),
+    },
+    {
+      name: "refusal to leave the project folder",
+      raw: "permission_denied: path escapes project root",
+      shown: "That path leaves the project folder. Pick a file inside the project.",
+      makeError: () => new Error("permission_denied: path escapes project root"),
+    },
+  ])("shows $name inline in plain words without discarding the edited text", async ({ raw, shown, makeError }) => {
     const broker = makeMockBroker(async (method) => {
       if (method === "project.files") return { path: "", entries: [readmeEntry] };
       if (method === "project.read") return readPayload(initialContent, initialSha);
@@ -403,19 +422,20 @@ describe("FilesPanel inline editor approval and recovery", () => {
     await renderFiles(broker);
     await openReadme();
     await startEditing("keep this draft");
-    expect(await openSaveApproval()).not.toBeNull();
-    await approveSave();
+    await clickSave();
 
     const errorPanel = container.querySelector<HTMLElement>("[data-testid=file-editor-error]");
     expect(errorPanel).not.toBeNull();
     expect(errorPanel?.getAttribute("role")).toBe("alert");
-    expect(errorPanel?.textContent).toContain(message);
+    expect(errorPanel?.textContent).toContain(shown);
+    expect(errorPanel?.textContent).not.toContain(raw);
+    expect(errorPanel?.textContent).not.toMatch(/[a-z]+_[a-z_]+:/);
     expect(container.querySelector("[data-testid=file-editor-conflict]")).toBeNull();
     expect(container.querySelector("[data-testid=file-editor-approval]")).toBeNull();
     expect(container.querySelector<HTMLTextAreaElement>("[data-testid=file-editor-textarea]")?.value).toBe("keep this draft");
     expect(container.querySelector("[data-testid=file-editor-dirty]")).not.toBeNull();
     expect(container.querySelector<HTMLButtonElement>("[data-testid=file-editor-save]")?.disabled).toBe(false);
-    expect(container.querySelector("[data-testid=file-editor-footer]")?.textContent).toBe("Editing. Saves require explicit approval.");
+    expect(container.querySelector("[data-testid=file-editor-footer]")?.textContent).toBe("Editing. Save writes the file.");
     expect(toast.error).not.toHaveBeenCalled();
     expect(window.confirm).not.toHaveBeenCalled();
   });
@@ -473,8 +493,7 @@ describe("FilesPanel inline editor approval and recovery", () => {
     expect(container.querySelector("[data-testid=files-worktree-context]")?.textContent).toContain("files-wt");
     await openReadme();
     await startEditing("worktree content");
-    expect(await openSaveApproval()).not.toBeNull();
-    await approveSave();
+    await clickSave();
     expect(broker.request).toHaveBeenCalledWith("project.files", expect.objectContaining({ worktree_id: "wt-files" }));
     expect(broker.request).toHaveBeenCalledWith("project.read", expect.objectContaining({ worktree_id: "wt-files" }));
     expect(broker.request).toHaveBeenCalledWith("project.write", {
@@ -550,7 +569,7 @@ describe("FilesPanel inline editor approval and recovery", () => {
     });
     expect(container.querySelector(".editor-path")?.textContent).toBe("NOTES.md");
     expect(container.querySelector("[data-testid=file-editor-new]")).not.toBeNull();
-    expect(container.querySelector<HTMLButtonElement>("[data-testid=file-editor-save]")?.textContent).toContain("Create with approval");
+    expect(container.querySelector<HTMLButtonElement>("[data-testid=file-editor-save]")?.textContent).toBe("Create");
 
     const textarea = container.querySelector<HTMLTextAreaElement>("[data-testid=file-editor-textarea]")!;
     await act(async () => {
@@ -558,16 +577,12 @@ describe("FilesPanel inline editor approval and recovery", () => {
     });
     const save = container.querySelector<HTMLButtonElement>("[data-testid=file-editor-save]")!;
     expect(save.disabled).toBe(false);
+    expect(broker.request.mock.calls.filter(([method]) => method === "project.create")).toHaveLength(0);
     await act(async () => {
       save.click();
     });
-    expect(container.querySelector("[data-testid=file-editor-approval]")).not.toBeNull();
-    expect(broker.request.mock.calls.filter(([method]) => method === "project.create")).toHaveLength(0);
-
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>("[data-testid=file-editor-approve-save]")!.click();
-    });
     await settle();
+    expect(container.querySelector("[data-testid=file-editor-approval]")).toBeNull();
 
     const createCall = broker.request.mock.calls.find(([method]) => method === "project.create");
     expect(createCall?.[1]).toEqual({

@@ -188,15 +188,33 @@ function formatBytes(bytes: number | undefined): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/** What the person reads when the program refuses a file change. Save is the only gate they see, so the
+ * refusal says what happened in plain words, and the program's own code never reaches the screen. */
+const PLAIN_FILE_REFUSALS: Array<[RegExp, string]> = [
+  [/secret-named file/i, "OpenBrowser does not save files that hold keys or passwords, such as .env."],
+  [/path escapes project root|path_traversal|outside the project root/i, "That path leaves the project folder. Pick a file inside the project."],
+  [/refusing to delete a symlink/i, "OpenBrowser does not delete a shortcut to another place. Delete it in another program."],
+  [/only regular files can be deleted/i, "OpenBrowser deletes files only. Pick a file."],
+];
+
 function editorErrorMessage(error: unknown, fallback: string): string {
+  const raw = rawEditorError(error);
+  if (raw) {
+    const plain = PLAIN_FILE_REFUSALS.find(([pattern]) => pattern.test(raw));
+    if (plain) return plain[1];
+    return raw;
+  }
+  return userErrorMessage(error, fallback);
+}
+
+function rawEditorError(error: unknown): string {
   if (error && typeof error === "object") {
     const record = error as { message?: unknown; error?: unknown };
     for (const candidate of [record.message, record.error]) {
       if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
     }
   }
-  if (typeof error === "string" && error.trim()) return error.trim();
-  return userErrorMessage(error, fallback);
+  return typeof error === "string" ? error.trim() : "";
 }
 
 function isExternalEditConflict(error: unknown, message: string): boolean {
@@ -218,7 +236,6 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
   const [newPath, setNewPath] = useState("");
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const [approvalOpen, setApprovalOpen] = useState(false);
   const [conflict, setConflict] = useState("");
   const [saveError, setSaveError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -230,7 +247,6 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
   const filterRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const saveButtonRef = useRef<HTMLButtonElement>(null);
-  const approveButtonRef = useRef<HTMLButtonElement>(null);
   const reloadButtonRef = useRef<HTMLButtonElement>(null);
   const newPathRef = useRef<HTMLInputElement>(null);
   const deleteButtonRef = useRef<HTMLButtonElement>(null);
@@ -243,18 +259,10 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
     setEditing(false);
     setCreating(false);
     setNewFile(false);
-    setApprovalOpen(false);
     setDeleteOpen(false);
     setConflict("");
     setSaveError("");
     setEditContent("");
-  };
-
-  const openSaveApproval = () => {
-    if (!project || !file || file.hidden_keys || !hasChanges || saving || deleting || conflict) return;
-    setDeleteOpen(false);
-    setSaveError("");
-    setApprovalOpen(true);
   };
 
   const refreshEntries = async () => {
@@ -272,12 +280,8 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
     }
   };
 
-  const cancelSaveApproval = () => {
-    setApprovalOpen(false);
-    saveButtonRef.current?.focus();
-  };
-
-  const approveFileSave = async () => {
+  /** Save and Create write on the first click. The broker still checks the path, secret names, links and the base hash. */
+  const saveFile = async () => {
     if (!project || !file || file.hidden_keys || !hasChanges || saving || deleting || conflict) return;
     setSaving(true);
     setSaveError("");
@@ -321,13 +325,11 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
         toast.success(`Saved ${file.path}`);
       }
       setEditing(false);
-      setApprovalOpen(false);
       setConflict("");
       setSaveError("");
       setEditContent("");
     } catch (error) {
       const message = editorErrorMessage(error, newFile ? "Could not create file" : "Could not save file");
-      setApprovalOpen(false);
       if (isExternalEditConflict(error, message)) {
         setConflict("This file changed externally. Your edits are preserved until you reload from disk.");
         setSaveError("");
@@ -342,7 +344,6 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
 
   const openDeleteApproval = () => {
     if (!project || !file || newFile || file.hidden_keys || editing || deleting || saving) return;
-    setApprovalOpen(false);
     setSaveError("");
     setDeleteOpen(true);
   };
@@ -426,7 +427,6 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
       setEditContent(String(latest?.content ?? ""));
       if (latest?.hidden_keys) resetEditorState();
       setConflict("");
-      setApprovalOpen(false);
       setSaveError("");
       textareaRef.current?.focus();
     } catch (error) {
@@ -467,10 +467,6 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
     if (!filterOpen) setFilter("");
     else filterRef.current?.focus();
   }, [filterOpen]);
-
-  useEffect(() => {
-    if (approvalOpen) approveButtonRef.current?.focus();
-  }, [approvalOpen]);
 
   useEffect(() => {
     if (creating) newPathRef.current?.focus();
@@ -524,10 +520,10 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
     : conflict
       ? "Reload from disk before saving or deleting again."
       : newFile
-        ? "New file. Saving creates it after explicit approval."
+        ? "New file. Create writes it."
         : editing
-          ? "Editing. Saves require explicit approval."
-          : "Select Edit, New file, or Delete. Changes require explicit approval.";
+          ? "Editing. Save writes the file."
+          : "Select Edit, New file, or Delete.";
 
   return (
     <div className="explorer" data-testid="file-explorer">
@@ -691,7 +687,6 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
                     return;
                   }
                   setEditContent(String(file.content ?? ""));
-                  setApprovalOpen(false);
                   setDeleteOpen(false);
                   setConflict("");
                   setSaveError("");
@@ -736,46 +731,11 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
                   data-testid="file-editor-save"
                   disabled={!hasChanges || saving || deleting || Boolean(conflict)}
                   loading={saving}
-                  onClick={openSaveApproval}
+                  onClick={() => void saveFile()}
                 >
-                  {newFile ? "Create with approval" : "Save with approval"}
+                  {newFile ? "Create" : "Save"}
                 </Button>
               </div>
-              {approvalOpen ? (
-                <div
-                  className="approval-card"
-                  role="alert"
-                  aria-label={newFile ? "File create approval" : "File save approval"}
-                  data-testid="file-editor-approval"
-                >
-                  <div className="approval-request">
-                    <p>Approve {newFile ? "create" : "save"} for <code>{file.path}</code></p>
-                    <span>Project/workspace: <strong>{project.name}</strong> <code>{project.path}</code></span>
-                    <span>Writing records an audit event.</span>
-                  </div>
-                  <div className="button-row">
-                    <Button
-                      ref={approveButtonRef}
-                      size="sm"
-                      variant="primary"
-                      data-testid="file-editor-approve-save"
-                      loading={saving}
-                      onClick={() => void approveFileSave()}
-                    >
-                      {newFile ? "Approve and create" : "Approve and save"}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      data-testid="file-editor-cancel-save"
-                      disabled={saving}
-                      onClick={cancelSaveApproval}
-                    >
-                      Cancel
-                    </Button>
-                  </div>
-                </div>
-              ) : null}
               {conflict ? (
                 <div className="explorer-error" role="alert" aria-label="File save conflict" data-testid="file-editor-conflict">
                   <span>{conflict}</span>
