@@ -526,6 +526,82 @@ describe("durable event cursor", () => {
   });
 });
 
+describe("a program that went away is started again", () => {
+  function clientThatCannotResume() {
+    installStorage();
+    const client = new BrokerClient("workspace");
+    Object.assign(client as any, {
+      currentUrl: "ws://127.0.0.1:8765",
+      clientId: "old-client",
+      resumeToken: "old-resume",
+      intentionalClose: false,
+    });
+    const resume = vi.fn().mockRejectedValue(new Error("Broker connection failed."));
+    const autoConnect = vi.fn().mockResolvedValue({ connected: true, method: "native", started: true });
+    (client as any).resume = resume;
+    (client as any).autoConnect = autoConnect;
+    return { client, resume, autoConnect };
+  }
+
+  /** Runs the one timer that is waiting, and anything that it starts at once. */
+  async function nextTimer() {
+    await vi.advanceTimersToNextTimerAsync();
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("keeps resuming on the first failure and asks for a fresh program on the second", async () => {
+    vi.useFakeTimers();
+    const { client, resume, autoConnect } = clientThatCannotResume();
+    (client as any).scheduleReconnect("connection lost");
+    await nextTimer();
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(autoConnect).not.toHaveBeenCalled();
+    await nextTimer();
+    expect(resume).toHaveBeenCalledTimes(2);
+    expect(autoConnect).toHaveBeenCalledTimes(1);
+    (client as any).cancelReconnectTimer();
+  });
+
+  it("asks once for a burst of failures, not on every try", async () => {
+    vi.useFakeTimers();
+    const { client, autoConnect } = clientThatCannotResume();
+    autoConnect.mockResolvedValue({ connected: false, method: "none", reason: "OpenBrowser needs to be installed." });
+    (client as any).scheduleReconnect("connection lost");
+    for (let i = 0; i < 6; i += 1) await nextTimer();
+    expect(autoConnect).toHaveBeenCalledTimes(1);
+    (client as any).cancelReconnectTimer();
+  });
+
+  it("does not ask when the person pressed Disconnect", async () => {
+    vi.useFakeTimers();
+    const { client, resume, autoConnect } = clientThatCannotResume();
+    (client as any).scheduleReconnect("connection lost");
+    (client as any).intentionalClose = true;
+    (client as any).connectionEpoch += 1;
+    await nextTimer();
+    await nextTimer();
+    expect(resume).not.toHaveBeenCalled();
+    expect(autoConnect).not.toHaveBeenCalled();
+    (client as any).cancelReconnectTimer();
+  });
+
+  it("starts counting again after a resume works", async () => {
+    vi.useFakeTimers();
+    const { client, resume, autoConnect } = clientThatCannotResume();
+    resume.mockRejectedValueOnce(new Error("down")).mockResolvedValueOnce(undefined);
+    (client as any).scheduleReconnect("connection lost");
+    await nextTimer();
+    await nextTimer();
+    expect(resume).toHaveBeenCalledTimes(2);
+    expect(autoConnect).not.toHaveBeenCalled();
+    expect((client as any).failedResumes).toBe(0);
+    (client as any).cancelReconnectTimer();
+  });
+});
+
 describe("manual connect reconnect races", () => {
   it("cancels a pending reconnect timer and backoff before pairing", async () => {
     const storage = installStorage();

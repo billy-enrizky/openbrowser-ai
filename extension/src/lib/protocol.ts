@@ -5,6 +5,9 @@ import {
   wasmValidateBrokerUrlSync,
 } from "./wasm-core";
 
+/** Failed resumes in a row before the page asks for a fresh program: 1 is a blip, 2 is a program that is gone. */
+export const RESTART_AFTER_FAILED_RESUMES = 2;
+
 export type BrokerStatus = "disconnected" | "connecting" | "connected" | "reconnecting" | "error";
 
 export interface HostInfo {
@@ -77,6 +80,8 @@ export interface EnvironmentSummary {
 
 export interface Capabilities {
   protocol: number;
+  /** What the program can do, sorted. A program from before the list sends none. */
+  features?: string[];
   host: HostInfo;
   environment?: EnvironmentSummary;
   harnesses: HarnessCapability[];
@@ -394,6 +399,8 @@ export class BrokerClient {
   private resumePromise: Promise<void> | null = null;
   private resumeEpoch = -1;
   private reconnectAttempt = 0;
+  /** Resumes that failed in a row. A program that went away is started again after this many. */
+  private failedResumes = 0;
   private intentionalClose = false;
   private clientId: string | null = null;
   private resumeToken: string | null = null;
@@ -483,6 +490,7 @@ export class BrokerClient {
     this.connectionEpoch += 1;
     this.cancelReconnectTimer();
     this.reconnectAttempt = 0;
+    this.failedResumes = 0;
     this.intentionalClose = true;
     this.resumePromise = null;
     this.resumeEpoch = -1;
@@ -614,6 +622,7 @@ export class BrokerClient {
       await chrome.storage.local.set({ [LOCAL_BROKER_URL]: url });
       if (!this.isCurrentEpoch(epoch)) throw new Error("Connection attempt superseded.");
       this.reconnectAttempt = 0;
+      this.failedResumes = 0;
       this.intentionalClose = false;
       this.setStatus("connected");
     } catch (error) {
@@ -870,6 +879,7 @@ export class BrokerClient {
     }
     if (!this.isCurrentEpoch(epoch)) throw new Error("Connection attempt superseded.");
     this.reconnectAttempt = 0;
+    this.failedResumes = 0;
     this.setStatus("connected");
   }
 
@@ -1044,8 +1054,24 @@ export class BrokerClient {
       if (!this.isCurrentEpoch(epoch)) return;
       try {
         await this.resume();
+        this.failedResumes = 0;
       } catch {
-        if (this.isCurrentEpoch(epoch)) this.scheduleReconnect("Reconnect failed", epoch);
+        if (!this.isCurrentEpoch(epoch)) return;
+        this.failedResumes += 1;
+        // The program may be gone, not slow: ask the native host to start one, once for each burst.
+        if (this.failedResumes === RESTART_AFTER_FAILED_RESUMES) {
+          try {
+            const result = await this.autoConnect();
+            if (result.connected) {
+              this.failedResumes = 0;
+              return;
+            }
+          } catch {
+            // The next scheduled try goes on as before.
+          }
+          if (!this.isCurrentEpoch(epoch)) return;
+        }
+        this.scheduleReconnect("Reconnect failed", epoch);
       }
     }, delay);
   }
