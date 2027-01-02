@@ -1,5 +1,5 @@
-import { Activity } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { BrandGlyph } from "../components/BrandGlyph";
 import { InstallVideo } from "./InstallVideo";
 import { detectPlatform, type SetupPlatform } from "./platform";
 import type { SetupStep } from "./steps";
@@ -108,7 +108,7 @@ export function SetupPage({ setup, onStartChat, platform }: SetupPageProps) {
         <div className="setup-top">
           <span className="setup-brand">
             <span className="setup-logo" aria-hidden="true">
-              <Activity size={16} strokeWidth={1.75} />
+              <BrandGlyph size={18} />
             </span>
             OpenBrowser
           </span>
