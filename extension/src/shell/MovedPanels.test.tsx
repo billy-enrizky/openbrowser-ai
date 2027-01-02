@@ -5,7 +5,7 @@ import type { BrokerClient, BrokerEvent } from "../lib/protocol";
 import { useWorkspaceStore } from "../state/store";
 import { ActivityLog } from "./ActivityLog";
 import { OpenSessions } from "./OpenSessions";
-import { PendingApprovals } from "./PendingApprovals";
+import { PendingApprovals, belongsToChat, whyItAsks } from "./PendingApprovals";
 import { SkillsRow } from "./SkillsRow";
 
 let container: HTMLDivElement;
@@ -53,21 +53,21 @@ describe("commands that wait for the person", () => {
   });
 
   it("shows only waiting ones, without the person's own command", async () => {
-    await show(<PendingApprovals broker={broker(() => ({ approvals: [request("a"), request("b", { status: "declined" }), request("own")] }))} skipRequestId="own" />);
+    await show(<PendingApprovals threadId="t1" broker={broker(() => ({ approvals: [request("a"), request("b", { status: "declined" }), request("own")] }))} skipRequestId="own" />);
     expect([...container.querySelectorAll("[data-approval-request]")].map((item) => item.getAttribute("data-approval-request"))).toEqual(["a"]);
     expect(container.textContent).toContain("/bin/sleep 30");
     expect(container.textContent).toContain("It runs in /tmp");
   });
 
   it("takes no room when nothing waits", async () => {
-    await show(<PendingApprovals broker={broker(() => ({ approvals: [] }))} />);
+    await show(<PendingApprovals threadId="t1" broker={broker(() => ({ approvals: [] }))} />);
     expect(container.innerHTML).toBe("");
   });
 
   it("runs a command after the person agrees, and only then", async () => {
     let waiting = [request("a")];
     const client = broker((method) => (method === "approval.list" ? { approvals: waiting } : ((waiting = []), {})));
-    await show(<PendingApprovals broker={client} />);
+    await show(<PendingApprovals threadId="t1" broker={client} />);
     await click("approval-approve-a");
     expect(callsOf(client, "approval.decide")).toEqual([{ request_id: "a", command_hash: "hash-a", decision: "approved" }]);
     expect(callsOf(client, "terminal.start")).toEqual([{ request_id: "a", command_hash: "hash-a" }]);
@@ -76,14 +76,48 @@ describe("commands that wait for the person", () => {
 
   it("starts nothing when the person says no", async () => {
     const client = broker((method) => (method === "approval.list" ? { approvals: [request("a")] } : {}));
-    await show(<PendingApprovals broker={client} />);
+    await show(<PendingApprovals threadId="t1" broker={client} />);
     await click("approval-decline-a");
     expect(callsOf(client, "approval.decide")).toEqual([{ request_id: "a", command_hash: "hash-a", decision: "declined" }]);
     expect(callsOf(client, "terminal.start")).toEqual([]);
   });
 
+  it("keeps a card with the command and the reason when an approved command cannot start", async () => {
+    let waiting = [request("a")];
+    const client = broker((method) => {
+      if (method === "terminal.start") throw new Error("failed to spawn command: No such file or directory (os error 2)");
+      if (method === "approval.decide") waiting = [];
+      return { approvals: waiting };
+    });
+    await show(<PendingApprovals threadId="t1" broker={client} />);
+    await click("approval-approve-a");
+    expect(callsOf(client, "approval.decide")).toEqual([{ request_id: "a", command_hash: "hash-a", decision: "approved" }]);
+    expect(query("approval-pending-a")).toBeNull();
+    expect(query("approval-failed-a")?.textContent).toContain("It did not start");
+    expect(query("approval-failed-a")?.textContent).toContain("/bin/sleep 30");
+    expect(query("approval-failed-a")?.textContent).toContain("No such file or directory");
+    expect(query("approval-approve-a")).toBeNull();
+    expect(query("approval-retry-a")).toBeNull();
+    await click("approval-close-a");
+    expect(container.innerHTML).toBe("");
+  });
+
+  it("shows the did-not-start card only in its own chat", async () => {
+    let waiting = [request("a", { thread_id: "t1" })];
+    const client = broker((method) => {
+      if (method === "terminal.start") throw new Error("failed to spawn command");
+      if (method === "approval.decide") waiting = [];
+      return { approvals: waiting };
+    });
+    await show(<PendingApprovals threadId="t1" broker={client} />);
+    await click("approval-approve-a");
+    expect(query("approval-failed-a")).not.toBeNull();
+    await show(<PendingApprovals threadId="t2" broker={client} />);
+    expect(query("approval-failed-a")).toBeNull();
+  });
+
   it("keeps the command and says why when it could not run", async () => {
-    await show(<PendingApprovals broker={broker((method) => {
+    await show(<PendingApprovals threadId="t1" broker={broker((method) => {
       if (method === "approval.decide") throw new Error("the journal is full");
       return { approvals: [request("a")] };
     })} />);
@@ -94,10 +128,52 @@ describe("commands that wait for the person", () => {
 
   it("goes to the command that was asked for, and follows new ones", async () => {
     let waiting = [request("a")];
-    await show(<PendingApprovals broker={broker(() => ({ approvals: waiting }))} focusRequestId="b" />);
+    await show(<PendingApprovals threadId="t1" broker={broker(() => ({ approvals: waiting }))} focusRequestId="b" />);
     waiting = [request("a"), request("b")];
     await act(async () => send("approval.requested"));
     expect(document.activeElement).toBe(query("approval-pending-b"));
+  });
+
+  it("goes to the asked-for command once, so later commands never take focus from the text box", async () => {
+    let waiting = [request("a")];
+    await show(<PendingApprovals threadId="t1" broker={broker(() => ({ approvals: waiting }))} focusRequestId="a" />);
+    expect(document.activeElement).toBe(query("approval-pending-a"));
+    const box = document.body.appendChild(document.createElement("textarea"));
+    box.focus();
+    waiting = [request("a"), request("b")];
+    await act(async () => send("approval.requested"));
+    expect(document.activeElement).toBe(box);
+    box.remove();
+  });
+
+  it("shows a chat its own commands and the ones with no chat, and hides those of other chats", async () => {
+    const answer = () => ({ approvals: [request("mine", { thread_id: "t1" }), request("loose", { thread_id: null }), request("theirs", { thread_id: "t2" })] });
+    await show(<PendingApprovals threadId="t1" broker={broker(answer)} />);
+    expect([...container.querySelectorAll("[data-approval-request]")].map((item) => item.getAttribute("data-approval-request"))).toEqual(["mine", "loose"]);
+  });
+
+  it("decides the same way for every way a command asks", () => {
+    expect([belongsToChat(request("a", { thread_id: "t1" }), "t1"), belongsToChat(request("a", { thread_id: "t1" }), "t2"), belongsToChat(request("a"), "t2"), belongsToChat(request("a", { thread_id: null }), null), belongsToChat(request("a", { thread_id: "t1" }), null)])
+      .toEqual([true, false, true, true, false]);
+    expect(whyItAsks({ kind: "automation" })).toBe("An automation wants to run this.");
+    expect(whyItAsks({ kind: "page" })).toBe("The text came from a web page, so it always asks first.");
+    expect(whyItAsks({ kind: "user", surface: "terminal-inspector" })).toBeNull();
+    expect(whyItAsks(undefined)).toBeNull();
+  });
+
+  it("is never approved by a key press: only the Run it button approves", async () => {
+    const client = broker((method) => (method === "approval.list" ? { approvals: [request("a")] } : {}));
+    await show(<PendingApprovals threadId="t1" broker={client} />);
+    const card = query("approval-pending-a")!;
+    for (const key of ["Enter", " ", "y"]) {
+      await act(async () => {
+        card.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+        card.dispatchEvent(new KeyboardEvent("keyup", { key, bubbles: true }));
+      });
+    }
+    expect(callsOf(client, "approval.decide")).toEqual([]);
+    expect(callsOf(client, "terminal.start")).toEqual([]);
+    expect(query("approval-pending-a")).not.toBeNull();
   });
 });
 
