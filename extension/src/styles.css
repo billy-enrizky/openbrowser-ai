@@ -8299,3 +8299,21 @@ time.history-meta {
     transition: none;
   }
 }
+
+.program-update {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-5);
+  border-bottom: 1px solid var(--border);
+  background: var(--raised);
+}
+
+.program-update > div { flex: 1; }
+.program-update-title { margin: 0; font-weight: 700; }
+.program-update-steps { margin: var(--space-1) 0 0; color: var(--muted); font-size: 12px; }
+
+@media (max-width: 720px) {
+  .program-update { align-items: flex-start; flex-wrap: wrap; }
+  .program-update > div { flex-basis: calc(100% - 44px); }
+}

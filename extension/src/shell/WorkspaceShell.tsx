@@ -22,6 +22,8 @@ import { workerCountsByThread } from "./OrchestratorPanel";
 import { initialOverlayState, overlayBlocksShortcuts, overlayIsOpen, overlayReducer, type WorkspaceOverlay } from "./overlayState";
 import { isViewId, type ViewId } from "./view-types";
 import { SetupPage, SetupReminder } from "../setup/SetupPage";
+import { detectPlatform } from "../setup/platform";
+import { ProgramUpdateNotice } from "./ProgramUpdateNotice";
 import { TOUR_STOPS, Tour } from "../setup/Tour";
 import { useSetup } from "../setup/useSetup";
 import { showsStarBanner } from "../setup/steps";
@@ -220,6 +222,8 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
   const setup = useSetup(broker);
   const [initialUrl] = useState(readWorkspaceUrl);
   const [status, setStatus] = useState(broker.status);
+  // The notice about an old program is hidden for the rest of one connection. A new connection shows it again.
+  const [updateNoticeHidden, setUpdateNoticeHidden] = useState(false);
   const [activeView, setActiveView] = useState<ViewId>(initialUrl.view);
   const [orchestrators, setOrchestrators] = useState<Orchestrator[]>([]);
   const [approvalThreadIds, setApprovalThreadIds] = useState<Set<string>>(new Set());
@@ -639,6 +643,7 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
       setStatus(next);
       useWorkspaceStore.getState().setStatus(next, detail);
       if (next === "connected") {
+        setUpdateNoticeHidden(false);
         void loadCapabilities();
         void refreshOrchestrators();
         void ensureSkillsPreinstalled();
@@ -1112,6 +1117,14 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
         <SetupPage setup={setupPage} onStartChat={() => void startFirstChat()} />
       ) : (
         <>
+          {updateNoticeHidden ? null : (
+            <ProgramUpdateNotice
+              connected={status === "connected" && store.capabilities !== null}
+              features={store.capabilities?.features}
+              platform={detectPlatform()}
+              onDismiss={() => setUpdateNoticeHidden(true)}
+            />
+          )}
           {showStar ? <StarPrompt broker={broker} onDismiss={() => void dismissStar()} /> : null}
           <header className="topbar">
             <div className="brand">
