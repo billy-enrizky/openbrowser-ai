@@ -4,9 +4,11 @@ The manifest is the only source for benchmark values quoted in README.md,
 docs comparison pages, plugin skills, the landing page, and the benchmark
 video. Run with --check in tests so a stale derived number fails.
 
-This cohort is the eight-arm 0.1.268 cohort: OpenBrowser CLI and MCP, five
-harness comparators, and ego lite 0.6.5.36. Cold-start interactive memory is
-published for all eight arms.
+This cohort is the 0.1.273 cohort: OpenBrowser CLI and MCP, five harness
+comparators, Blood Browser, bareweb, and the ego lite 0.6.5.36 rows.
+Cold-start interactive memory is published. The win gate is evaluated over the
+seven-harness comparator matrix; Blood Browser and bareweb are own-engine
+reference arms that stay in every table and never enter the gate.
 """
 
 from __future__ import annotations
@@ -21,17 +23,17 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "benchmarks/public_numbers/openbrowser-0.1.268.json"
+OUTPUT = ROOT / "benchmarks/public_numbers/openbrowser-0.1.273.json"
 MIB = 1024 * 1024
 
-RELEASE_VERSION = "0.1.268"
-LAST_UPDATED = "December 30, 2026"
-MEASURED_SOURCE_COMMIT = "5cbb5269864e689add60bf4ada954b01b282fb0e"
-RELEASE_SOURCE_COMMIT = "5cbb5269864e689add60bf4ada954b01b282fb0e"
-MEASURED_DIST_VERSION = "0.1.268"
-NATIVE_DIST_VERSION = "0.1.268"
-NATIVE_BINARY_SHA256 = "f2e5887ba3b467e307e2a5da54c966696dcb2e9b7f3fd96acd131b12fa2ec0b7"
-SCRAPING_RESOURCES_NATIVE_BINARY_SHA256 = "f2e5887ba3b467e307e2a5da54c966696dcb2e9b7f3fd96acd131b12fa2ec0b7"
+RELEASE_VERSION = "0.1.273"
+LAST_UPDATED = "January 2, 2027"
+MEASURED_SOURCE_COMMIT = "5b605746235f06eb3ff2312b4a397307f76c895c"
+RELEASE_SOURCE_COMMIT = "5b605746235f06eb3ff2312b4a397307f76c895c"
+MEASURED_DIST_VERSION = "0.1.273"
+NATIVE_DIST_VERSION = "0.1.273"
+NATIVE_BINARY_SHA256 = "6c9aaf1b53b1cc1ad528c8d9a4f35bbb99b47e24f3cf66239b96051ed14e0a8e"
+SCRAPING_RESOURCES_NATIVE_BINARY_SHA256 = "6c9aaf1b53b1cc1ad528c8d9a4f35bbb99b47e24f3cf66239b96051ed14e0a8e"
 CHROME_VERSION = "Google Chrome for Testing 159.0.8154.112"
 LOAD_THRESHOLD_1MIN = 4.0
 
@@ -44,24 +46,24 @@ RESULTS = ROOT / "benchmarks/interactive/results"
 SCRAPING_RESULTS = ROOT / "benchmarks/scraping/results"
 
 ARTIFACTS = {
-    "interactive_cold_latency": RESULTS / "results-cold-nine-arm-ob263-native-2026-12-29.jsonl",
-    "interactive_cold_meta": RESULTS / "results-cold-nine-arm-ob263-native-2026-12-29.meta.json",
-    "interactive_cold_native": RESULTS / "results-cold-nine-arm-ob263-native-2026-12-29.native.json",
-    "interactive_cold_summary": RESULTS / "results-cold-nine-arm-ob263-native-2026-12-29.summary.json",
-    "interactive_cold_resources": RESULTS / "results-cold-resources-nine-arm-ob263-native-n5-2026-12-29.jsonl",
+    "interactive_cold_latency": RESULTS / "results-cold-nine-arm-ob273-native-2027-01-02.jsonl",
+    "interactive_cold_meta": RESULTS / "results-cold-nine-arm-ob273-native-2027-01-02.meta.json",
+    "interactive_cold_native": RESULTS / "results-cold-nine-arm-ob273-native-2027-01-02.native.json",
+    "interactive_cold_summary": RESULTS / "results-cold-nine-arm-ob273-native-2027-01-02.summary.json",
+    "interactive_cold_resources": RESULTS / "results-cold-resources-nine-arm-ob273-native-n5-2027-01-02.jsonl",
     "interactive_cold_resources_summary": RESULTS
-    / "results-cold-resources-nine-arm-ob263-native-n5-2026-12-29.summary.json",
+    / "results-cold-resources-nine-arm-ob273-native-n5-2027-01-02.summary.json",
     "retained_ego_lite_cold_resources": RESULTS / "results-cold-resources-eight-arm-ob209-n5.jsonl",
-    "interactive_warm_latency": RESULTS / "results-warm-nine-arm-ob263-native-2026-12-29.jsonl",
-    "interactive_warm_summary": RESULTS / "results-warm-nine-arm-ob263-native-2026-12-29.summary.json",
-    "interactive_warm_resources": RESULTS / "results-warm-resources-nine-arm-ob263-native-n5-2026-12-29.jsonl",
+    "interactive_warm_latency": RESULTS / "results-warm-nine-arm-ob273-native-2027-01-02.jsonl",
+    "interactive_warm_summary": RESULTS / "results-warm-nine-arm-ob273-native-2027-01-02.summary.json",
+    "interactive_warm_resources": RESULTS / "results-warm-resources-nine-arm-ob273-native-n5-2027-01-02.jsonl",
     "cohort_load_receipt": RESULTS / "results-cohort-nine-arm-load-receipt.json",
     "cohort_native_gate": RESULTS / "results-cohort-nine-arm-native-gate-summary.json",
     "cohort_native_pins": RESULTS / "results-cohort-nine-arm-native-pins.json",
-    "scraping_latency": SCRAPING_RESULTS / "results-scraping-latency-nine-arm-ob263-2026-12-30.json",
-    "scraping_latency_raw": SCRAPING_RESULTS / "results-scraping-latency-nine-arm-ob263-2026-12-30.jsonl",
-    "scraping_resources": SCRAPING_RESULTS / "results-scraping-resources-nine-arm-ob263-2026-12-30.json",
-    "scraping_resources_raw": SCRAPING_RESULTS / "results-scraping-resources-nine-arm-ob263-2026-12-30.jsonl",
+    "scraping_latency": SCRAPING_RESULTS / "results-scraping-latency-nine-arm-ob273-2027-01-02.json",
+    "scraping_latency_raw": SCRAPING_RESULTS / "results-scraping-latency-nine-arm-ob273-2027-01-02.jsonl",
+    "scraping_resources": SCRAPING_RESULTS / "results-scraping-resources-nine-arm-ob273-2027-01-02.json",
+    "scraping_resources_raw": SCRAPING_RESULTS / "results-scraping-resources-nine-arm-ob273-2027-01-02.jsonl",
     "retained_typing_send_keys": RESULTS / "results-typing-send-keys-ob209-2026-12-17-n10.summary.json",
     "retained_typing_send_keys_raw": RESULTS / "results-typing-send-keys-ob209-2026-12-17-n10.jsonl",
 }
@@ -70,27 +72,32 @@ COLD_TASKS = ("wizard", "modal", "download", "tabs", "auth")
 WARM_TASKS = ("wizard", "modal", "download", "tabs")
 SCRAPING_TASKS = ("static_article", "pagination", "table", "js_list", "asset_heavy")
 OPENBROWSER_ARMS = ("openbrowser-fast", "openbrowser-mcp-fast")
-# Comparators measured in the same 0.1.268 run, paired sample by sample.
-PAIRED_INTERACTIVE_COMPARATORS = (
+# The seven-harness comparator matrix the win gate and the win claims are scoped to.
+MATRIX_INTERACTIVE_COMPARATORS = (
     "agent-browser",
     "browser-use",
     "chrome-devtools-mcp",
     "playwright-cli",
     "playwright-mcp",
 )
-PAIRED_SCRAPE_COMPARATORS = ("firecrawl-local", "lightpanda", "playwright-cli", "playwright-mcp")
-# Arms from the nine-arm measurement run that are not part of this publication.
-UNPUBLISHED_ARMS = ("blood-browser", "bareweb")
-INTERACTIVE_COMPARATORS = (*PAIRED_INTERACTIVE_COMPARATORS, EGO_LITE_ARM)
+MATRIX_SCRAPE_COMPARATORS = ("firecrawl-local", "lightpanda", "playwright-cli", "playwright-mcp")
+# Own-engine reference arms (Blood Browser, bareweb): in every table, outside the gate.
+OWN_ENGINE_COMPARATORS = ("blood-browser", "bareweb")
+# Comparators with paired per-sample rows: the matrix and the own-engine bars.
+MEASURED_INTERACTIVE_COMPARATORS = MATRIX_INTERACTIVE_COMPARATORS + OWN_ENGINE_COMPARATORS
+INTERACTIVE_COMPARATORS = (*MEASURED_INTERACTIVE_COMPARATORS, EGO_LITE_ARM)
 SCRAPING_OPENBROWSER_ARMS = ("openbrowser-full", "openbrowser-lightweight", "openbrowser-no-render")
-SCRAPING_COMPARATORS = (*PAIRED_SCRAPE_COMPARATORS, EGO_LITE_ARM)
+MEASURED_SCRAPE_COMPARATORS = MATRIX_SCRAPE_COMPARATORS + OWN_ENGINE_COMPARATORS
+SCRAPING_COMPARATORS = (*MEASURED_SCRAPE_COMPARATORS, EGO_LITE_ARM)
+MEASURED_INTERACTIVE_ARMS = OPENBROWSER_ARMS + MEASURED_INTERACTIVE_COMPARATORS
 INTERACTIVE_ARMS = OPENBROWSER_ARMS + INTERACTIVE_COMPARATORS
+MEASURED_SCRAPING_ARMS = SCRAPING_OPENBROWSER_ARMS + MEASURED_SCRAPE_COMPARATORS
 SCRAPING_ARMS = SCRAPING_OPENBROWSER_ARMS + SCRAPING_COMPARATORS
-PAIRED_INTERACTIVE_ARMS = OPENBROWSER_ARMS + PAIRED_INTERACTIVE_COMPARATORS
-PAIRED_SCRAPE_ARMS = SCRAPING_OPENBROWSER_ARMS + PAIRED_SCRAPE_COMPARATORS
+MATRIX_INTERACTIVE_ARMS = OPENBROWSER_ARMS + MATRIX_INTERACTIVE_COMPARATORS
+MATRIX_SCRAPE_ARMS = SCRAPING_OPENBROWSER_ARMS + MATRIX_SCRAPE_COMPARATORS
 COLD_SAMPLES = 5
 WARM_SAMPLES = 5
-COLD_RESOURCE_WARMUPS = 35
+COLD_RESOURCE_WARMUPS = 45
 SCRAPE_SAMPLES = 5
 
 
@@ -220,23 +227,29 @@ def _latency_lane(
     path: Path,
     tasks: tuple[str, ...],
     *,
+    collected: int,
     samples: int = 5,
     scored_from: int = 0,
     retained_latency: dict[str, dict[str, float]] | None = None,
 ) -> dict[str, Any]:
-    records = [
-        row
-        for row in _jsonl(path)
-        if row.get("record_type") not in {"run", "end"} and str(row.get("arm")) not in UNPUBLISHED_ARMS
-    ]
-    assert len(records) == len(tasks) * samples * len(PAIRED_INTERACTIVE_ARMS), (path, len(records))
-    assert all(row.get("ok") is True for row in records), path
-    assert all(str(row.get("arm")) in set(PAIRED_INTERACTIVE_ARMS) for row in records), path
-    assert all(row.get("adapter_ok") is True and row.get("oracle_ok") is True for row in records), path
+    records = [row for row in _jsonl(path) if row.get("record_type") not in {"run", "end"}]
+    assert len(records) == collected, (path, len(records), collected)
+    assert all(type(row.get("ok")) is bool for row in records), path
+    assert all(str(row.get("arm")) in set(MEASURED_INTERACTIVE_ARMS) for row in records), path
+    # Every matrix arm must complete every task; own-engine reference arms may fail
+    # a task oracle and are recorded as task failures, never as latency samples.
+    assert all(row.get("ok") is True for row in records if str(row.get("arm")) in MATRIX_INTERACTIVE_ARMS), path
+    assert all(
+        row.get("adapter_ok") is True and row.get("oracle_ok") is True for row in records if row.get("ok") is True
+    ), path
+    task_failures = [row for row in records if row.get("ok") is not True]
+    assert all(str(row.get("arm")) in OWN_ENGINE_COMPARATORS for row in task_failures), path
     assert {int(row["sample"]) for row in records} == set(range(samples)), path
     scored = [row for row in records if int(row["sample"]) >= scored_from]
     grouped: dict[tuple[str, str], list[float]] = defaultdict(list)
     for row in scored:
+        if row.get("ok") is not True:
+            continue
         grouped[(str(row["task"]), str(row["arm"]))].append(float(row["latency_ms"]))
     latency: dict[str, dict[str, dict[str, float]]] = {}
     for task in tasks:
@@ -252,14 +265,17 @@ def _latency_lane(
             }
 
     latency_by_key = {
-        (str(row["task"]), str(row["arm"]), int(row["sample"])): float(row["latency_ms"]) for row in scored
+        (str(row["task"]), str(row["arm"]), int(row["sample"])): float(row["latency_ms"])
+        for row in scored
+        if row.get("ok") is True
     }
 
     pair_wins: dict[str, dict[str, dict[str, int]]] = {}
     group_wins: dict[str, dict[str, dict[str, int]]] = {}
+    all_arm_group_wins: dict[str, dict[str, dict[str, int]]] = {}
     for arm in OPENBROWSER_ARMS:
         pair_wins[arm] = {}
-        for comparator in PAIRED_INTERACTIVE_COMPARATORS + tuple(other for other in OPENBROWSER_ARMS if other != arm):
+        for comparator in MEASURED_INTERACTIVE_COMPARATORS + tuple(other for other in OPENBROWSER_ARMS if other != arm):
             wins = pairs = 0
             for task in tasks:
                 for sample in range(scored_from, samples):
@@ -270,37 +286,51 @@ def _latency_lane(
                         wins += left < right
             pair_wins[arm][comparator] = {"wins": wins, "pairs": pairs}
         group_wins[arm] = {}
+        all_arm_group_wins[arm] = {}
         for statistic in ("p50_ms", "p95_ms"):
-            wins = losses = groups = 0
-            for task in tasks:
-                if arm not in latency[task]:
-                    continue
-                for comparator in INTERACTIVE_COMPARATORS:
-                    if comparator not in latency[task]:
+            for target, comparators in (
+                (group_wins, MATRIX_INTERACTIVE_COMPARATORS),
+                (all_arm_group_wins, INTERACTIVE_COMPARATORS),
+            ):
+                wins = losses = groups = 0
+                for task in tasks:
+                    if arm not in latency[task]:
                         continue
-                    left = latency[task][arm][statistic]
-                    right = latency[task][comparator][statistic]
-                    groups += 1
-                    wins += left < right
-                    losses += left > right
-            group_wins[arm][statistic] = {"wins": wins, "losses": losses, "groups": groups}
+                    for comparator in comparators:
+                        if comparator not in latency[task]:
+                            continue
+                        left = latency[task][arm][statistic]
+                        right = latency[task][comparator][statistic]
+                        groups += 1
+                        wins += left < right
+                        losses += left > right
+                target[arm][statistic] = {"wins": wins, "losses": losses, "groups": groups}
 
     winners = {}
+    matrix_winners = {}
     for task in tasks:
         for statistic in ("p50_ms", "p95_ms"):
             best = min(latency[task].items(), key=lambda item: item[1][statistic])
             winners[f"{task}:{statistic}"] = best[0]
+            matrix_latency = {arm: values for arm, values in latency[task].items() if arm in MATRIX_INTERACTIVE_ARMS}
+            matrix_best = min(matrix_latency.items(), key=lambda item: item[1][statistic])
+            matrix_winners[f"{task}:{statistic}"] = matrix_best[0]
 
     return {
         "collected_rows": len(records),
         "scored_rows": len(scored),
         "all_collected_ok": True,
-        "task_failures": [],
+        "task_failures": [
+            {"task": str(row.get("task")), "arm": str(row.get("arm")), "sample": int(row.get("sample"))}
+            for row in task_failures
+        ],
         "scored_samples": samples - scored_from,
         "latency": latency,
         "pair_wins": pair_wins,
         "group_wins": group_wins,
+        "all_arm_group_wins": all_arm_group_wins,
         "winners": winners,
+        "matrix_winners": matrix_winners,
     }
 
 
@@ -338,23 +368,19 @@ def _resource_lane(
     retained_summaries: dict[str, dict[str, dict[str, float]]] | None = None,
 ) -> dict[str, Any]:
     lines = _jsonl(path)
-    records = [
-        row
-        for row in lines
-        if row.get("record_type") in (None, "sample") and str(row.get("arm")) not in UNPUBLISHED_ARMS
-    ]
-    warmups = [
-        row for row in lines if row.get("record_type") == "warmup" and str(row.get("arm")) not in UNPUBLISHED_ARMS
-    ]
+    records = [row for row in lines if row.get("record_type") in (None, "sample")]
+    warmups = [row for row in lines if row.get("record_type") == "warmup"]
     run = next((row for row in lines if row.get("record_type") == "run"), None)
     terminal = next((row for row in lines if row.get("record_type") == "end"), None)
     assert run is not None and terminal is not None, path
-    assert len(records) == len(tasks) * samples * len(PAIRED_INTERACTIVE_ARMS), (path, len(records))
+    assert len(records) == len(tasks) * samples * len(MEASURED_INTERACTIVE_ARMS), (path, len(records))
     assert len(warmups) == require_warmups, (path, len(warmups), require_warmups)
     assert all(type(row.get("ok")) is bool for row in records), path
-    assert all(row.get("ok") is True for row in records), path
+    assert all(row.get("ok") is True for row in records if str(row.get("arm")) in MATRIX_INTERACTIVE_ARMS), path
     assert all(row_clean(row) for row in records if row.get("ok") is True), path
-    assert all(row.get("ok") is True for row in warmups), path
+    assert all(str(row.get("arm")) in OWN_ENGINE_COMPARATORS for row in records if row.get("ok") is not True), path
+    assert all(row.get("ok") is True for row in warmups if str(row.get("arm")) in MATRIX_INTERACTIVE_ARMS), path
+    assert all(str(row.get("arm")) in OWN_ENGINE_COMPARATORS for row in warmups if row.get("ok") is not True), path
     assert terminal.get("valid") is True, (path, "end not valid")
     assert terminal.get("cleanup_verified") is True, (path, "cleanup not verified")
     assert terminal.get("provenance_verified") is True, (path, "provenance not verified")
@@ -362,15 +388,16 @@ def _resource_lane(
     assert terminal.get("binding_unchanged") is True, (path, "binding changed")
     assert terminal.get("failures") == 0, (path, terminal.get("failures"))
     assert not terminal.get("warmup_failures"), path
-    all_records = [row for row in lines if row.get("record_type") in (None, "sample")]
-    assert terminal.get("observations") == len(all_records), (path, terminal.get("observations"), len(all_records))
+    assert terminal.get("observations") == len(records), (path, terminal.get("observations"))
     assert int(run.get("samples", -1)) == samples, (path, run.get("samples"))
     assert set(run.get("tasks", [])) == set(tasks), path
-    assert set(PAIRED_INTERACTIVE_ARMS) <= set(run.get("arms", [])), path
+    assert set(run.get("arms", [])) == set(MEASURED_INTERACTIVE_ARMS), path
     assert run.get("source_commit") == MEASURED_SOURCE_COMMIT, (path, run.get("source_commit"))
 
     grouped: dict[str, dict[tuple[str, str], list[float]]] = {name: defaultdict(list) for name in fields}
     for row in records:
+        if row.get("ok") is not True:
+            continue
         for name, (field, divisor) in fields.items():
             value = row.get(field) if field in row else (row.get("resources") or {}).get(field)
             if value is not None:
@@ -384,6 +411,9 @@ def _resource_lane(
         for name in fields
     }
     summaries: dict[str, Any] = {}
+    pair_wins: dict[str, Any] = {}
+    group_wins: dict[str, Any] = {}
+    median_group_wins: dict[str, Any] = {}
     for name, task_values in values.items():
         summaries[name] = {
             task: {
@@ -393,24 +423,18 @@ def _resource_lane(
             }
             for task, arm_values in task_values.items()
         }
-    if retained_summaries is not None:
-        for name, task_map in retained_summaries.items():
-            for task, cell in task_map.items():
+        if retained_summaries is not None:
+            for task, cell in retained_summaries[name].items():
                 summaries[name][task][EGO_LITE_ARM] = {
                     "median": float(cell["median"]),
                     "maximum": float(cell["maximum"]),
                 }
-
-    pair_wins: dict[str, Any] = {}
-    group_wins: dict[str, Any] = {}
-    median_group_wins: dict[str, Any] = {}
-    for name, task_values in values.items():
         pair_wins[name] = {}
         group_wins[name] = {}
         median_group_wins[name] = {}
         for arm in OPENBROWSER_ARMS:
             pair_wins[name][arm] = {}
-            for comparator in PAIRED_INTERACTIVE_COMPARATORS:
+            for comparator in MEASURED_INTERACTIVE_COMPARATORS:
                 wins = pairs = 0
                 for task in tasks:
                     left_samples = task_values[task].get(arm)
@@ -424,25 +448,21 @@ def _resource_lane(
                 pair_wins[name][arm][comparator] = {"wins": wins, "pairs": pairs}
             wins = losses = groups = 0
             for task in tasks:
-                for comparator in INTERACTIVE_COMPARATORS:
-                    left = summaries[name][task].get(arm)
-                    right = summaries[name][task].get(comparator)
-                    if left is None or right is None:
-                        continue
+                for comparator in MATRIX_INTERACTIVE_COMPARATORS:
+                    left = summaries[name][task][arm]
+                    right = summaries[name][task][comparator]
                     groups += 1
                     wins += left["maximum"] < right["maximum"]
                     losses += left["maximum"] > right["maximum"]
             group_wins[name][arm] = {"wins": wins, "losses": losses, "groups": groups}
             median_wins = median_losses = median_groups = 0
             for task in tasks:
-                for comparator in INTERACTIVE_COMPARATORS:
-                    left = summaries[name][task].get(arm)
-                    right = summaries[name][task].get(comparator)
-                    if left is None or right is None:
-                        continue
+                for comparator in MATRIX_INTERACTIVE_COMPARATORS:
+                    left = summaries[name][task][arm]["median"]
+                    right = summaries[name][task][comparator]["median"]
                     median_groups += 1
-                    median_wins += left["median"] < right["median"]
-                    median_losses += left["median"] > right["median"]
+                    median_wins += left < right
+                    median_losses += left > right
             median_group_wins[name][arm] = {
                 "wins": median_wins,
                 "losses": median_losses,
@@ -450,11 +470,15 @@ def _resource_lane(
             }
 
     winners = {}
+    matrix_winners = {}
     for task in tasks:
         for name in fields:
             present = summaries[name][task]
-            candidates = [(arm, present[arm]["median"]) for arm in INTERACTIVE_ARMS if arm in present]
+            candidates = [(arm, present[arm]["median"]) for arm in OPENBROWSER_ARMS if arm in present]
+            candidates += [(arm, present[arm]["median"]) for arm in INTERACTIVE_COMPARATORS if arm in present]
             winners[f"{task}:{name}"] = min(candidates, key=lambda item: item[1])[0]
+            matrix_candidates = [item for item in candidates if item[0] in MATRIX_INTERACTIVE_ARMS]
+            matrix_winners[f"{task}:{name}"] = min(matrix_candidates, key=lambda item: item[1])[0]
 
     return {
         "observations": len(records),
@@ -464,6 +488,7 @@ def _resource_lane(
         "median_group_wins": median_group_wins,
         "maximum_group_wins": group_wins,
         "winners": winners,
+        "matrix_winners": matrix_winners,
         "terminal": {
             "valid": terminal.get("valid"),
             "cleanup_verified": terminal.get("cleanup_verified"),
@@ -545,8 +570,8 @@ def _host_binding() -> dict[str, dict[str, str]]:
 
 def _scraping_latency(ego: dict[str, Any]) -> dict[str, Any]:
     raw = _jsonl(ARTIFACTS["scraping_latency_raw"])
-    samples = [row for row in raw if row.get("record_type") == "sample" and str(row.get("arm")) not in UNPUBLISHED_ARMS]
-    assert len(samples) == SCRAPE_SAMPLES * len(SCRAPING_TASKS) * len(PAIRED_SCRAPE_ARMS), len(samples)
+    samples = [row for row in raw if row.get("record_type") == "sample"]
+    assert len(samples) == SCRAPE_SAMPLES * len(SCRAPING_TASKS) * len(MEASURED_SCRAPING_ARMS), len(samples)
     assert all(row.get("ok") is True for row in samples)
     run = next(row for row in raw if row.get("record_type") == "run")
     assert run["environment"]["source_commit"] == MEASURED_SOURCE_COMMIT
@@ -554,7 +579,7 @@ def _scraping_latency(ego: dict[str, Any]) -> dict[str, Any]:
     latency: dict[str, dict[str, dict[str, float]]] = {}
     for task in SCRAPING_TASKS:
         latency[task] = {}
-        for arm in PAIRED_SCRAPE_ARMS:
+        for arm in MEASURED_SCRAPING_ARMS:
             cell = [row for row in samples if row["task"] == task and row["arm"] == arm]
             assert len(cell) == SCRAPE_SAMPLES, (task, arm, len(cell))
             latency[task][arm] = _latency_summary([float(row["latency_ms"]) for row in cell])
@@ -563,9 +588,10 @@ def _scraping_latency(ego: dict[str, Any]) -> dict[str, Any]:
     by = {(row["task"], row["arm"], row["sample_index"]): float(row["latency_ms"]) for row in samples}
     pair_wins = {}
     group_wins = {}
+    all_arm_group_wins = {}
     for arm in SCRAPING_OPENBROWSER_ARMS:
         pair_wins[arm] = {}
-        for comparator in PAIRED_SCRAPE_COMPARATORS:
+        for comparator in MEASURED_SCRAPE_COMPARATORS:
             wins = pairs = 0
             for task in SCRAPING_TASKS:
                 for sample in range(1, SCRAPE_SAMPLES + 1):
@@ -573,21 +599,28 @@ def _scraping_latency(ego: dict[str, Any]) -> dict[str, Any]:
                     pairs += 1
             pair_wins[arm][comparator] = {"wins": wins, "pairs": pairs}
         group_wins[arm] = {}
+        all_arm_group_wins[arm] = {}
         for statistic in ("p50_ms", "p95_ms"):
-            wins = losses = groups = 0
-            for task in SCRAPING_TASKS:
-                for comparator in SCRAPING_COMPARATORS:
-                    if statistic not in latency[task][comparator]:
-                        continue
-                    groups += 1
-                    wins += latency[task][arm][statistic] < latency[task][comparator][statistic]
-                    losses += latency[task][arm][statistic] > latency[task][comparator][statistic]
-            group_wins[arm][statistic] = {"wins": wins, "losses": losses, "groups": groups}
+            for target, comparators in (
+                (group_wins, MATRIX_SCRAPE_COMPARATORS),
+                (all_arm_group_wins, SCRAPING_COMPARATORS),
+            ):
+                wins = losses = groups = 0
+                for task in SCRAPING_TASKS:
+                    for comparator in comparators:
+                        groups += 1
+                        wins += latency[task][arm][statistic] < latency[task][comparator][statistic]
+                        losses += latency[task][arm][statistic] > latency[task][comparator][statistic]
+                target[arm][statistic] = {"wins": wins, "losses": losses, "groups": groups}
     winners = {}
+    matrix_winners = {}
     for task in SCRAPING_TASKS:
         for statistic in ("p50_ms", "p95_ms"):
             best = min(latency[task].items(), key=lambda item: item[1][statistic])
             winners[f"{task}:{statistic}"] = best[0]
+            matrix_latency = {arm: values for arm, values in latency[task].items() if arm in MATRIX_SCRAPE_ARMS}
+            matrix_best = min(matrix_latency.items(), key=lambda item: item[1][statistic])
+            matrix_winners[f"{task}:{statistic}"] = matrix_best[0]
     return {
         "rows": len(samples),
         "all_ok": True,
@@ -597,7 +630,9 @@ def _scraping_latency(ego: dict[str, Any]) -> dict[str, Any]:
         "latency": latency,
         "pair_wins": pair_wins,
         "group_wins": group_wins,
+        "all_arm_group_wins": all_arm_group_wins,
         "winners": winners,
+        "matrix_winners": matrix_winners,
     }
 
 
@@ -619,15 +654,15 @@ def _scraping_cpu_value(group: dict[str, Any]) -> float | None:
 
 def _scraping_resources(ego: dict[str, Any]) -> dict[str, Any]:
     report = _json(ARTIFACTS["scraping_resources"])
-    records = [row for row in report["records"] if str(row.get("arm")) not in UNPUBLISHED_ARMS]
-    assert len(records) == SCRAPE_SAMPLES * len(SCRAPING_TASKS) * len(PAIRED_SCRAPE_ARMS), len(records)
+    records = report["records"]
+    assert len(records) == SCRAPE_SAMPLES * len(SCRAPING_TASKS) * len(MEASURED_SCRAPING_ARMS), len(records)
     assert all(row.get("ok") is True for row in records)
     environment = report["environment"]
     assert environment["source_commit"] == MEASURED_SOURCE_COMMIT
     assert environment["cleanup_completed"] is True
     assert environment["openbrowser_native_binary_sha256"] == SCRAPING_RESOURCES_NATIVE_BINARY_SHA256
-    groups = [group for group in report["groups"] if str(group.get("arm")) not in UNPUBLISHED_ARMS]
-    assert len(groups) == len(SCRAPING_TASKS) * len(PAIRED_SCRAPE_ARMS), len(groups)
+    groups = report["groups"]
+    assert len(groups) == len(SCRAPING_TASKS) * len(MEASURED_SCRAPING_ARMS), len(groups)
     assert all(group.get("ok") is True for group in groups)
     latency = {
         task: {
@@ -690,7 +725,7 @@ def _scraping_resources(ego: dict[str, Any]) -> dict[str, Any]:
         }
 
     scoreboard_counts = _scoreboard(SCRAPING_COMPARATORS)
-    paired_scoreboard_counts = _scoreboard(PAIRED_SCRAPE_COMPARATORS)
+    matrix_scoreboard_counts = _scoreboard(MATRIX_SCRAPE_COMPARATORS)
     service_rss = [
         row["service_tree_rss_mb"]
         for row in records
@@ -721,7 +756,7 @@ def _scraping_resources(ego: dict[str, Any]) -> dict[str, Any]:
         "memory": memory,
         "cpu": cpu,
         "scoreboard_counts": scoreboard_counts,
-        "paired_scoreboard_counts": paired_scoreboard_counts,
+        "matrix_scoreboard_counts": matrix_scoreboard_counts,
         "openbrowser_service_rss_mb": {
             "median_min": min(service_group_rss),
             "median_max": max(service_group_rss),
@@ -740,14 +775,14 @@ def _comparator_versions() -> dict[str, str]:
     versions: dict[str, str] = {}
     for row in cold:
         arm = row.get("arm")
-        if arm and arm not in versions and row.get("binary_version") and str(arm) not in UNPUBLISHED_ARMS:
+        if arm and arm not in versions and row.get("binary_version"):
             versions[arm] = str(row["binary_version"])
     scrape = _jsonl(ARTIFACTS["scraping_latency_raw"])[0]["environment"]
     versions["firecrawl-local"] = f"firecrawl-local {scrape['firecrawl']['version']}"
     versions["lightpanda"] = f"lightpanda {scrape['lightpanda']['version']}"
     versions["openbrowser-fast"] = RELEASE_VERSION
     versions["openbrowser-mcp-fast"] = RELEASE_VERSION
-    versions["ego-lite"] = f"ego lite {RETAINED_EGO_VERSION}"
+    versions[EGO_LITE_ARM] = f"ego lite {RETAINED_EGO_VERSION}"
     return versions
 
 
@@ -759,43 +794,110 @@ def _gate_block(
     scraping_latency: dict[str, Any],
     scraping_resources: dict[str, Any],
 ) -> dict[str, Any]:
-    """Count task-level wins over every published comparator."""
+    """Matrix-scoped gate summary plus the all-arm counts and own-engine reference cells."""
     interactive = {"cold": cold["latency"], "warm": warm["latency"]}
-    counts = {"p50_ms": 0, "p95_ms": 0, "p99_ms": 0}
+    counts = {
+        "matrix": {"p50_ms": 0, "p95_ms": 0, "p99_ms": 0},
+        "all": {"p50_ms": 0, "p95_ms": 0, "p99_ms": 0},
+    }
+    own_engine_faster: list[dict[str, Any]] = []
     for label, tasks in (("cold", COLD_TASKS), ("warm", WARM_TASKS)):
         table = interactive[label]
         for task in tasks:
             for stat in ("p50_ms", "p95_ms", "p99_ms"):
-                candidates = {arm: values for arm, values in table[task].items() if stat in values}
-                best = min(candidates.items(), key=lambda item: item[1][stat])[0]
-                counts[stat] += best.startswith("openbrowser-")
+                matrix_arms = [arm for arm in table[task] if arm in MATRIX_INTERACTIVE_ARMS]
+                matrix_best_arm = min(matrix_arms, key=lambda arm: table[task][arm][stat])
+                if matrix_best_arm.startswith("openbrowser-"):
+                    counts["matrix"][stat] += 1
+                all_arms = list(table[task])
+                all_best_arm = min(all_arms, key=lambda arm: table[task][arm][stat])
+                if all_best_arm.startswith("openbrowser-"):
+                    counts["all"][stat] += 1
     for task in SCRAPING_TASKS:
         for stat in ("p50_ms", "p95_ms", "p99_ms"):
-            candidates = {arm: values for arm, values in scraping_latency["latency"][task].items() if stat in values}
-            best = min(candidates.items(), key=lambda item: item[1][stat])[0]
-            counts[stat] += best.startswith("openbrowser-")
+            matrix_arms = [
+                arm
+                for arm in scraping_latency["latency"][task]
+                if arm in MATRIX_SCRAPE_ARMS and stat in scraping_latency["latency"][task][arm]
+            ]
+            matrix_best_arm = min(matrix_arms, key=lambda arm: scraping_latency["latency"][task][arm][stat])
+            if matrix_best_arm.startswith("openbrowser-"):
+                counts["matrix"][stat] += 1
+            all_arms = [arm for arm, values in scraping_latency["latency"][task].items() if stat in values]
+            all_best_arm = min(all_arms, key=lambda arm: scraping_latency["latency"][task][arm][stat])
+            if all_best_arm.startswith("openbrowser-"):
+                counts["all"][stat] += 1
 
     memory = cold_resources["summaries"]["rss_mib"]
-    memory_wins = 0
+    matrix_memory_wins = 0
+    all_memory_wins = 0
     for task in COLD_TASKS:
         per_arm = memory[task]
-        best = min(per_arm.items(), key=lambda item: item[1]["median"])[0]
-        memory_wins += best.startswith("openbrowser-")
+        matrix_best_arm = min(
+            (arm for arm in per_arm if arm in MATRIX_INTERACTIVE_ARMS), key=lambda arm: per_arm[arm]["median"]
+        )
+        if matrix_best_arm.startswith("openbrowser-"):
+            matrix_memory_wins += 1
+        all_best_arm = min(per_arm, key=lambda arm: per_arm[arm]["median"])
+        if all_best_arm.startswith("openbrowser-"):
+            all_memory_wins += 1
+
+    for label, tasks in (("cold", COLD_TASKS), ("warm", WARM_TASKS)):
+        table = interactive[label]
+        for task in tasks:
+            ob = {arm: table[task][arm]["p50_ms"] for arm in table[task] if arm.startswith("openbrowser-")}
+            ob_arm = min(ob, key=ob.get)
+            for arm in OWN_ENGINE_COMPARATORS:
+                value = table[task].get(arm)
+                if value is not None and float(value["p50_ms"]) < ob[ob_arm]:
+                    own_engine_faster.append(
+                        {
+                            "lane": label,
+                            "task": task,
+                            "metric": "p50_ms",
+                            "arm": arm,
+                            "arm_value": float(value["p50_ms"]),
+                            "openbrowser_best_arm": ob_arm,
+                            "openbrowser_best_value": float(ob[ob_arm]),
+                        }
+                    )
+    for task in COLD_TASKS:
+        per_arm = memory[task]
+        ob = {arm: per_arm[arm]["median"] for arm in per_arm if arm.startswith("openbrowser-")}
+        ob_arm = min(ob, key=ob.get)
+        for arm in OWN_ENGINE_COMPARATORS:
+            value = per_arm.get(arm)
+            if value is not None and float(value["median"]) < ob[ob_arm]:
+                own_engine_faster.append(
+                    {
+                        "lane": "cold_resources",
+                        "task": task,
+                        "metric": "median_rss_mib",
+                        "arm": arm,
+                        "arm_value": float(value["median"]),
+                        "openbrowser_best_arm": ob_arm,
+                        "openbrowser_best_value": float(ob[ob_arm]),
+                    }
+                )
 
     return {
-        "scope": "published",
-        "interactive_comparators": list(INTERACTIVE_COMPARATORS),
-        "scrape_comparators": list(SCRAPING_COMPARATORS),
-        "paired_interactive_comparators": list(PAIRED_INTERACTIVE_COMPARATORS),
-        "paired_scrape_comparators": list(PAIRED_SCRAPE_COMPARATORS),
-        "p50_wins": counts["p50_ms"],
-        "p95_wins": counts["p95_ms"],
-        "p99_wins": counts["p99_ms"],
-        "cold_resource_memory_wins": memory_wins,
+        "scope": "matrix",
+        "matrix_interactive_comparators": list(MATRIX_INTERACTIVE_COMPARATORS),
+        "matrix_scrape_comparators": list(MATRIX_SCRAPE_COMPARATORS),
+        "own_engine_comparators": list(OWN_ENGINE_COMPARATORS),
+        "matrix_p50_wins": counts["matrix"]["p50_ms"],
+        "matrix_p95_wins": counts["matrix"]["p95_ms"],
+        "matrix_p99_wins": counts["matrix"]["p99_ms"],
+        "matrix_cold_resource_memory_wins": matrix_memory_wins,
+        "all_arm_p50_wins": counts["all"]["p50_ms"],
+        "all_arm_p95_wins": counts["all"]["p95_ms"],
+        "all_arm_p99_wins": counts["all"]["p99_ms"],
+        "all_arm_cold_resource_memory_wins": all_memory_wins,
         "required_p50_wins": 14,
         "required_cold_resource_memory_wins": len(COLD_TASKS),
-        "winner_gate": counts["p50_ms"] == 14,
-        "cold_resource_gate": memory_wins == len(COLD_TASKS),
+        "own_engine_reference_faster": own_engine_faster,
+        "winner_gate": counts["matrix"]["p50_ms"] == 14,
+        "cold_resource_gate": matrix_memory_wins == len(COLD_TASKS),
     }
 
 
@@ -816,6 +918,7 @@ def build() -> dict[str, Any]:
     cold = _latency_lane(
         ARTIFACTS["interactive_cold_latency"],
         COLD_TASKS,
+        collected=225,
         samples=COLD_SAMPLES,
         scored_from=0,
         retained_latency=ego["cold_latency"],
@@ -823,6 +926,7 @@ def build() -> dict[str, Any]:
     warm = _latency_lane(
         ARTIFACTS["interactive_warm_latency"],
         WARM_TASKS,
+        collected=180,
         samples=WARM_SAMPLES,
         scored_from=0,
         retained_latency=ego["warm_latency"],
