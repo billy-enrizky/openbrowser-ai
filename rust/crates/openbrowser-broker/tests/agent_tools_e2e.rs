@@ -461,3 +461,30 @@ async fn two_runs_get_two_tokens_that_reach_only_their_own_run() {
     assert!(token_two.len() >= 32);
     first.release();
 }
+
+/// The features that the page checks. The page keeps the same three names in
+/// extension/src/lib/program-features.ts (NEEDED_FEATURES), and a test there pins them.
+const PAGE_NEEDS: [&str; 3] = ["agent_tabs", "shell_bash", "typed_command"];
+
+#[tokio::test]
+async fn the_program_lists_its_features_so_the_page_can_tell_an_old_program() {
+    let home = TempDir::new().unwrap();
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+
+    let caps = ok(&mut ws, "capabilities.get", json!({})).await;
+    let listed: Vec<String> = caps["features"]
+        .as_array()
+        .expect("capabilities.get lists features")
+        .iter()
+        .map(|item| item.as_str().unwrap().to_string())
+        .collect();
+
+    let mut sorted = listed.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(listed, sorted, "features are sorted and listed once");
+    for name in PAGE_NEEDS {
+        assert!(listed.iter().any(|item| item == name), "{name} is listed");
+    }
+}
