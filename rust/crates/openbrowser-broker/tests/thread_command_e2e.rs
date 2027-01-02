@@ -370,7 +370,7 @@ async fn a_request_with_no_chat_leaves_no_message() {
 }
 
 #[tokio::test]
-async fn a_busy_chat_keeps_the_approval_so_the_person_can_run_it_later() {
+async fn a_busy_chat_puts_the_command_back_to_waiting_so_the_person_can_run_it_later() {
     let home = TempDir::new().unwrap();
     let broker = start_broker(home.path()).await;
     let mut ws = pair(&broker).await;
@@ -398,7 +398,8 @@ async fn a_busy_chat_keeps_the_approval_so_the_person_can_run_it_later() {
             .contains("already running"),
         "{refused}"
     );
-    // The approval was not spent: it is still approved, and one message pair exists.
+    // The approval was not spent and is not left approved with nothing to use it: the command waits
+    // for the person again, and one message pair exists.
     let listed = ok(&mut ws, "approval.list", json!({})).await;
     let kept = listed["approvals"]
         .as_array()
@@ -407,7 +408,7 @@ async fn a_busy_chat_keeps_the_approval_so_the_person_can_run_it_later() {
         .find(|a| a["request_id"] == request["request_id"])
         .unwrap()
         .clone();
-    assert_eq!(kept["status"], "approved", "{kept}");
+    assert_eq!(kept["status"], "pending", "{kept}");
     assert_eq!(
         messages(&mut ws, &thread)
             .await
@@ -419,9 +420,7 @@ async fn a_busy_chat_keeps_the_approval_so_the_person_can_run_it_later() {
 
     ok(&mut ws, "thread.command.stop", json!({"thread_id": thread})).await;
     wait_for_result(&mut ws, &thread, 1).await;
-    let which =
-        json!({"request_id": request["request_id"], "command_hash": request["command_hash"]});
-    let again = rpc(&mut ws, "terminal.start", which).await;
+    let again = approve_and_start(&mut ws, &request).await;
     assert_eq!(again["type"], "terminal.start.ok", "{again}");
     let all = wait_for_result(&mut ws, &thread, 2).await;
     assert!(all
@@ -495,5 +494,44 @@ async fn a_repeated_start_of_an_approved_command_runs_it_once() {
         all.iter().filter(|m| m["kind"] == "command_output").count(),
         1,
         "{all:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_command_that_went_back_to_waiting_can_be_declined() {
+    let home = TempDir::new().unwrap();
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let thread = new_thread(&mut ws, home.path()).await;
+    let long = if cfg!(windows) {
+        "Start-Sleep -Seconds 60"
+    } else {
+        "sleep 60"
+    };
+    send(&mut ws, &thread, "op-busy-decline", long).await;
+    let request = ask(
+        &mut ws,
+        Some(&thread),
+        home.path(),
+        &print_and_exit("declined-word", 0),
+    )
+    .await;
+    let refused = approve_and_start(&mut ws, &request).await;
+    assert_eq!(refused["type"], "terminal.start.error", "{refused}");
+
+    let mut decline =
+        json!({"request_id": request["request_id"], "command_hash": request["command_hash"]});
+    decline["decision"] = json!("declined");
+    let declined = rpc(&mut ws, "approval.decide", decline).await;
+    assert_eq!(declined["type"], "approval.decide.ok", "{declined}");
+    ok(&mut ws, "thread.command.stop", json!({"thread_id": thread})).await;
+    wait_for_result(&mut ws, &thread, 1).await;
+    let all = messages(&mut ws, &thread).await;
+    assert!(
+        !all.iter().any(|m| m["content"]
+            .as_str()
+            .unwrap_or("")
+            .contains("declined-word")),
+        "a declined command never runs"
     );
 }

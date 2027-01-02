@@ -391,6 +391,16 @@ impl TerminalManager {
             .ok_or_else(|| "unknown approval request".to_string())
     }
 
+    /// The start was refused before the approval was used: the command waits for the person again,
+    /// so its card comes back and they can run it later or decline it.
+    pub fn reopen_approval(&mut self, request_id: &str) {
+        if let Some(req) = self.approvals.get_mut(request_id) {
+            if req.status == "approved" {
+                req.status = "pending".into();
+            }
+        }
+    }
+
     pub fn consume_approved(
         &mut self,
         request_id: &str,

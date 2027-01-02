@@ -5532,7 +5532,8 @@ async fn start_command(
 ) -> Result<Value, (String, String)> {
     use crate::thread_commands as typed;
     // A command that belongs to a chat leaves its command and its result in that chat, like a
-    // command typed after "!". The chat runs one at a time: when it is busy the approval is kept.
+    // command typed after "!". The chat runs one at a time: when it is busy the command goes back to
+    // waiting for the person, and nothing is used up.
     let in_chat = {
         let tm = terminals.lock().await;
         let request = tm.peek_approval(request_id).map_err(map_err)?;
@@ -5549,14 +5550,16 @@ async fn start_command(
         let mut s = state.lock().await;
         if s.threads.threads.contains_key(&thread_id) {
             let command_id = new_id();
-            s.thread_commands
-                .apply(
-                    &thread_id,
-                    &typed::Event::Begin {
-                        command_id: command_id.clone(),
-                    },
-                )
-                .map_err(|reason| ("invalid_request".to_string(), reason))?;
+            if let Err(reason) = s.thread_commands.apply(
+                &thread_id,
+                &typed::Event::Begin {
+                    command_id: command_id.clone(),
+                },
+            ) {
+                drop(s);
+                terminals.lock().await.reopen_approval(request_id);
+                return Err(("invalid_request".to_string(), reason));
+            }
             if let Err(reason) = save_command_message(
                 &mut s,
                 &thread_id,
