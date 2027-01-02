@@ -1751,6 +1751,8 @@ kbd {
 }
 
 .inspector-body {
+  /* The body takes the rest of the inspector column, so a short tab leaves no blank band under it. */
+  flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
   padding: var(--space-3);
@@ -1811,6 +1813,48 @@ kbd {
 
 .explorer > .editor {
   margin: var(--space-3);
+  /* The file card takes the rest of the pane, so no blank space is left under it. */
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.explorer > .editor > .editor-header,
+.explorer > .editor > .explorer-note,
+.explorer > .editor > .approval-card {
+  flex: 0 0 auto;
+}
+
+.explorer > .editor > pre {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  overflow: auto;
+}
+
+.explorer > .editor > .editor-edit {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  overflow: auto;
+}
+
+.explorer > .editor > .editor-edit > textarea {
+  flex: 1 1 auto;
+  min-height: 160px;
+  resize: none;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: var(--space-2);
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border);
+  background: transparent;
+  color: inherit;
 }
 
 .explorer > .skeleton,
