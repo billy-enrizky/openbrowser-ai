@@ -22,7 +22,7 @@ OpenBrowser Agent Workspace
 
 ## 2. Summary
 
-Agent IDE for OpenBrowser: local harness runs, streaming threads, scoped tab control, terminal approvals, worktrees, and skills.
+Agent IDE for OpenBrowser: local harness runs, streaming threads, agent tab tools, approvals in the chat, worktrees, and skills.
 
 ## 3. Category
 
@@ -34,7 +34,7 @@ English
 
 ## 5. Detailed description
 
-OpenBrowser Agent Workspace turns the browser into a supervised agent IDE. Open a full-tab workspace, pair with your local OpenBrowser broker, and run agents with explicit control over browser tabs, terminal commands, worktrees, and provider credentials.
+OpenBrowser Agent Workspace turns the browser into a supervised agent IDE. Open a full-tab workspace, pair with your local OpenBrowser broker, and run agents with explicit control over browser tabs, commands that run in the chat, worktrees, and provider credentials.
 
 The extension is a client. The broker owns terminal PTYs, worktrees, harness adapters, model routing, durable run state, and secrets. The extension owns browser capability grants, tab and window control, page context, and the workspace experience.
 
@@ -72,7 +72,7 @@ https://openbrowser.me/privacy (source: `extension/privacy.html`)
 - `extension/store/screenshot-1280x800-light.png`: the same workspace in the light theme.
 - `extension/store/screenshot-1280x800-intelligent-ui-dark.png`: numbered lists, nested bullets, a formatting table, and KaTeX math.
 - `extension/store/screenshot-1280x800-charts-dark.png`: an interactive multi-series chart with legend toggles and a data table.
-- `extension/store/screenshot-1280x800-workers-dark.png`: parallel worker cards in the Subagents inspector and live browser tab activity.
+- `extension/store/screenshot-1280x800-workers-dark.png`: parallel worker cards in the Subagents inspector and live browser tab activity in the chat.
 
 ## 9. Promo images
 
