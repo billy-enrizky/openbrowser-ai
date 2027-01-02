@@ -64,5 +64,5 @@ export function succeeded(result: ThreadMessage): boolean {
 
 /** The line under the message box while a "!" command is typed. */
 export function commandNote(running: boolean): string {
-  return running ? "A command is running. Stop it first." : "Runs now on your computer. The agent reads what it prints.";
+  return running ? "A command is running. Stop it first." : "Runs now on your computer. It cannot ask for input. The agent reads what it prints.";
 }

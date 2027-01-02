@@ -5715,15 +5715,16 @@ async fn run_typed_command(
     use crate::thread_commands as typed;
     let command =
         typed::checked_command(text).map_err(|reason| ("invalid_request".into(), reason))?;
-    let argv = typed::shell_argv(&command);
     let command_id = new_id();
-    let (cwd, permission_mode, command_message) = {
+    let (argv, cwd, permission_mode, command_message) = {
         let mut s = state.lock().await;
         if !s.threads.threads.contains_key(thread_id) {
             return Err(("invalid_request".into(), "unknown thread".into()));
         }
         let cwd = run_folder(&s, thread_id, None)?;
-        check_program(&argv[0], &s.shell_env.resolved_path()).map_err(map_err)?;
+        let path = s.shell_env.resolved_path();
+        let argv = typed::shell_argv(&command, &path);
+        check_program(&argv[0], &path).map_err(map_err)?;
         s.thread_commands
             .apply(
                 thread_id,
@@ -5740,7 +5741,7 @@ async fn run_typed_command(
             typed::command_metadata(&command_id, &cwd),
         );
         match saved {
-            Ok(message) => (cwd, "full-access".to_string(), message),
+            Ok(message) => (argv, cwd, "full-access".to_string(), message),
             Err(reason) => {
                 let _ = s.thread_commands.apply(
                     thread_id,

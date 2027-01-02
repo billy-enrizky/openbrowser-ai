@@ -90,7 +90,7 @@ describe("the commands of a thread", () => {
   });
 
   it("has a line for each state of the box", () => {
-    expect(commandNote(false)).toBe("Runs now on your computer. The agent reads what it prints.");
+    expect(commandNote(false)).toBe("Runs now on your computer. It cannot ask for input. The agent reads what it prints.");
     expect(commandNote(true)).toBe("A command is running. Stop it first.");
   });
 });
