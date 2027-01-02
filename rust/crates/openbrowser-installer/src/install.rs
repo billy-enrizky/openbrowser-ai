@@ -1,5 +1,6 @@
 //! Places the broker and the native host and writes the native messaging manifest.
 
+use openbrowser_broker_core::broker_process::stop_broker;
 use openbrowser_broker_core::native_manifest::install_user_manifests;
 use serde_json::{json, Value};
 use std::fs;
@@ -20,6 +21,8 @@ pub struct InstallReport {
     pub native_host: PathBuf,
     pub extension_ids: Vec<String>,
     pub manifests: Vec<String>,
+    /// True when a program that ran from the old files was stopped, so the next start uses the new files.
+    pub stopped_old_program: bool,
 }
 
 impl InstallReport {
@@ -31,6 +34,7 @@ impl InstallReport {
             "native_host": self.native_host.to_string_lossy(),
             "extension_ids": self.extension_ids,
             "manifests": self.manifests,
+            "stopped_old_program": self.stopped_old_program,
         })
     }
 }
@@ -72,13 +76,54 @@ pub fn install(
     if manifests.is_empty() {
         return Err("no manifest folder could be written".into());
     }
+    // A program keeps running from the file it started from, so the new files would not run until
+    // someone restarted it. Stop it now: the extension starts the new one when the page asks.
+    let stopped_old_program = stop_running_program(home);
     Ok(InstallReport {
         install_dir: dir,
         broker,
         native_host,
         extension_ids: extension_ids.to_vec(),
         manifests,
+        stopped_old_program,
     })
+}
+
+/// Stops the OpenBrowser program that `runtime.json` names, when it is still one. Returns true when
+/// one was stopped. A missing or unreadable file, a pid that is another program, and an address that
+/// stays busy all return false and change nothing else.
+pub fn stop_running_program(home: &Path) -> bool {
+    let path = home.join(".openbrowser/broker/runtime.json");
+    let Ok(text) = fs::read_to_string(&path) else {
+        return false;
+    };
+    let Ok(root) = serde_json::from_str::<Value>(&text) else {
+        return false;
+    };
+    let data = root.get("data").unwrap_or(&root);
+    let Some(pid) = data
+        .get("pid")
+        .and_then(Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
+    else {
+        return false;
+    };
+    let host = data
+        .get("host")
+        .and_then(Value::as_str)
+        .unwrap_or("127.0.0.1");
+    // Only a program on this computer: a host that is not loopback is never stopped from here.
+    if !matches!(host, "127.0.0.1" | "localhost" | "::1") {
+        return false;
+    }
+    let Some(port) = data
+        .get("port")
+        .and_then(Value::as_u64)
+        .and_then(|value| u16::try_from(value).ok())
+    else {
+        return false;
+    };
+    stop_broker(pid, host, port)
 }
 
 fn absolute_path(path: &Path) -> PathBuf {
@@ -116,6 +161,87 @@ mod tests {
             broker: b"broker-bytes".to_vec(),
             native_host: b"host-bytes".to_vec(),
         }
+    }
+
+    fn write_runtime(home: &Path, pid: u32, port: u16, host: &str) {
+        let dir = home.join(".openbrowser/broker");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("runtime.json"),
+            json!({"schema_version": 1, "data": {"pid": pid, "host": host, "port": port}})
+                .to_string(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn no_runtime_file_stops_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(!stop_running_program(home.path()));
+    }
+
+    #[test]
+    fn a_runtime_file_that_names_another_program_stops_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        write_runtime(home.path(), std::process::id(), 1, "127.0.0.1");
+        assert!(!stop_running_program(home.path()));
+    }
+
+    #[test]
+    fn a_program_on_another_host_is_never_stopped() {
+        let home = tempfile::tempdir().unwrap();
+        write_runtime(home.path(), std::process::id(), 8765, "10.0.0.5");
+        assert!(!stop_running_program(home.path()));
+    }
+
+    #[test]
+    fn a_broken_runtime_file_stops_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".openbrowser/broker");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("runtime.json"), "{not json").unwrap();
+        assert!(!stop_running_program(home.path()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_stops_the_old_program_and_says_so() {
+        use std::process::Command;
+        let home = tempfile::tempdir().unwrap();
+        let fake = home.path().join("openbrowser-broker");
+        fs::write(&fake, "while true; do sleep 1; done\n").unwrap();
+        let mut child = Command::new("/bin/sh").arg(&fake).spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        write_runtime(home.path(), child.id(), 1, "127.0.0.1");
+        let dir = home.path().join(".openbrowser/bin");
+        let ids = vec!["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string()];
+        let report = install(&dir, &binaries(), &ids, home.path(), "linux").unwrap();
+        // Wait with a limit: when the install fails to stop the program, the test fails at once
+        // instead of waiting for a program that never ends.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let ended = loop {
+            if child.try_wait().unwrap().is_some() {
+                break true;
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        assert!(ended, "the old program was still running after the install");
+        assert!(report.stopped_old_program);
+        assert_eq!(report.to_json()["stopped_old_program"], true);
+    }
+
+    #[test]
+    fn install_with_no_old_program_says_so() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".openbrowser/bin");
+        let ids = vec!["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string()];
+        let report = install(&dir, &binaries(), &ids, home.path(), "linux").unwrap();
+        assert!(!report.stopped_old_program);
     }
 
     #[test]
