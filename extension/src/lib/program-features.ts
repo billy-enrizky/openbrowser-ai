@@ -11,13 +11,15 @@ export interface NeededFeature {
   id: string;
   /** What stops working without it, in the words of the person. */
   lost: string;
+  /** Another feature that this one builds on. When that one is missing too, this loss is not listed: the bigger loss says it. */
+  builtOn?: string;
 }
 
 /** Newest first. Add a line here when the page starts to depend on something new in the program. */
 export const NEEDED_FEATURES: readonly NeededFeature[] = [
   { id: "agent_tabs", lost: "Agents cannot list, group or close your tabs." },
   { id: "typed_command", lost: "A command that starts with ! cannot run." },
-  { id: "shell_bash", lost: "A command that starts with ! runs in a simpler shell." },
+  { id: "shell_bash", lost: "A command that starts with ! runs in a simpler shell.", builtOn: "typed_command" },
 ];
 
 export interface FeatureReport {
@@ -30,11 +32,16 @@ export interface FeatureReport {
 /** Compares what the program lists with what the page needs. A program with no list is too old. */
 export function checkProgramFeatures(listed: unknown, needed: readonly NeededFeature[] = NEEDED_FEATURES): FeatureReport {
   const names = new Set(Array.isArray(listed) ? listed.filter((item): item is string => typeof item === "string") : []);
-  const lost = needed.filter((feature) => !names.has(feature.id)).map((feature) => feature.lost);
+  const lost = needed
+    .filter((feature) => !names.has(feature.id) && !(feature.builtOn && !names.has(feature.builtOn)))
+    .map((feature) => feature.lost);
   return { current: lost.length === 0, lost };
 }
 
-/** The one line that tells the person the program is too old. It names what is lost, at most three things. */
+/** The one line that tells the person the program is too old. What is lost goes in its own lines. */
+export const TOO_OLD_TITLE = "The OpenBrowser program on this computer is older than this page.";
+
+/** The same text as one sentence, for a place that has room for one line. */
 export function tooOldMessage(report: FeatureReport): string {
-  return `The OpenBrowser program on this computer is older than this page. ${report.lost.slice(0, 3).join(" ")}`;
+  return `${TOO_OLD_TITLE} ${report.lost.slice(0, 3).join(" ")}`;
 }

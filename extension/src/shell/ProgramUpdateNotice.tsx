@@ -1,7 +1,7 @@
 import { X } from "lucide-react";
 import { useState } from "react";
 import { Button } from "../components/ui";
-import { checkProgramFeatures, tooOldMessage } from "../lib/program-features";
+import { checkProgramFeatures, TOO_OLD_TITLE } from "../lib/program-features";
 import { installShCommand, WINDOWS_DOWNLOAD_URL } from "../setup/install-command";
 import type { SetupPlatform } from "../setup/platform";
 
@@ -46,7 +46,12 @@ export function ProgramUpdateNotice({
   return (
     <aside data-testid="program-update-notice" className="program-update" role="status" aria-label="OpenBrowser update">
       <div>
-        <p className="program-update-title">{tooOldMessage(report)}</p>
+        <p className="program-update-title">{TOO_OLD_TITLE}</p>
+        <ul className="program-update-lost">
+          {report.lost.slice(0, 3).map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
         {platform === "windows" ? (
           <p className="program-update-steps">Download the new one, open it, then reload this page.</p>
         ) : (

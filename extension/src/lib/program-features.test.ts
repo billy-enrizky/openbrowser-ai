@@ -15,7 +15,7 @@ describe("the features of the program that the page needs", () => {
     for (const listed of [undefined, null, [], "agent_tabs", 3, {}]) {
       const report = checkProgramFeatures(listed);
       expect(report.current).toBe(false);
-      expect(report.lost).toHaveLength(NEEDED_FEATURES.length);
+      expect(report.lost).toHaveLength(2);
     }
   });
 
@@ -23,6 +23,21 @@ describe("the features of the program that the page needs", () => {
     const report = checkProgramFeatures(["typed_command", "shell_bash"]);
     expect(report.current).toBe(false);
     expect(report.lost).toEqual(["Agents cannot list, group or close your tabs."]);
+  });
+
+  it("does not list the simpler shell as lost when typed commands are lost altogether", () => {
+    const report = checkProgramFeatures(["agent_tabs"]);
+    expect(report.lost).toEqual(["A command that starts with ! cannot run."]);
+  });
+
+  it("lists the simpler shell when typed commands run and bash is missing", () => {
+    const report = checkProgramFeatures(["agent_tabs", "typed_command"]);
+    expect(report.lost).toEqual(["A command that starts with ! runs in a simpler shell."]);
+  });
+
+  it("lists the two big losses for a program that lists nothing, because the shell rides on the command", () => {
+    const report = checkProgramFeatures(undefined);
+    expect(report.lost).toEqual(["Agents cannot list, group or close your tabs.", "A command that starts with ! cannot run."]);
   });
 
   it("ignores entries that are not text", () => {
@@ -36,7 +51,10 @@ describe("the features of the program that the page needs", () => {
       const listed = ids.filter((_, index) => (mask >> index) & 1);
       const report = checkProgramFeatures(listed);
       expect(report.current).toBe(listed.length === ids.length);
-      expect(report.lost).toHaveLength(ids.length - listed.length);
+      // Something missing is always told. A feature that builds on a missing one is told by the bigger loss.
+      const told = NEEDED_FEATURES.filter((feature) => !listed.includes(feature.id) && !(feature.builtOn && !listed.includes(feature.builtOn)));
+      expect(report.lost).toEqual(told.map((feature) => feature.lost));
+      expect(report.lost.length > 0).toBe(listed.length < ids.length);
     }
   });
 

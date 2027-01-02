@@ -8311,6 +8311,7 @@ time.history-meta {
 
 .program-update > div { flex: 1; }
 .program-update-title { margin: 0; font-weight: 700; }
+.program-update-lost { margin: var(--space-1) 0 0; padding: 0; list-style: none; font-size: 13px; }
 .program-update-steps { margin: var(--space-1) 0 0; color: var(--muted); font-size: 12px; }
 
 @media (max-width: 720px) {
