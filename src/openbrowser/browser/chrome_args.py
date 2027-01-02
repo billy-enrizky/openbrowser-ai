@@ -371,18 +371,20 @@ def chrome_version_from_executable(executable_path: str) -> str | None:
     return version
 
 
-def stealth_user_agent(executable_path: str | None) -> str | None:
+def stealth_user_agent(executable_path: str | None, *, version: str | None = None) -> str | None:
     """Build a launch-level UA that covers SharedWorker and ServiceWorker scopes.
 
     Per-target CDP overrides normalize the page and dedicated workers but not
     SharedWorker or ServiceWorker globals. A launch-level --user-agent applies
     to every renderer and worker type, so the same normalized string is used
-    everywhere. Returns None when the version cannot be read.
+    everywhere. Returns None when the version cannot be read. A caller that
+    already resolved the executable version passes it as ``version`` so the
+    helper does not probe the browser again.
     """
     if not executable_path:
         return None
-    version = chrome_version_from_executable(executable_path)
-    if not version:
+    resolved = version if version else chrome_version_from_executable(executable_path)
+    if not resolved:
         return None
     import platform
     import sys
@@ -395,16 +397,16 @@ def stealth_user_agent(executable_path: str | None) -> str | None:
         machine = platform.machine().lower()
         arch = "aarch64" if machine in ("arm64", "aarch64") else "x86_64"
         platform_token = f"X11; Linux {arch}"
-    major = version.split(".", 1)[0]
-    ua_version = f"{major}.0.0.0" if major.isdigit() else version
+    major = resolved.split(".", 1)[0]
+    ua_version = f"{major}.0.0.0" if major.isdigit() else resolved
     return f"Mozilla/5.0 ({platform_token}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{ua_version} Safari/537.36"
 
 
-def with_stealth_user_agent(args: list[str], executable_path: str | None) -> list[str]:
+def with_stealth_user_agent(args: list[str], executable_path: str | None, *, version: str | None = None) -> list[str]:
     """Append one launch-level UA when stealth is enabled and none is set."""
     if any(arg.startswith("--user-agent=") for arg in args):
         return args
-    user_agent = stealth_user_agent(executable_path)
+    user_agent = stealth_user_agent(executable_path, version=version)
     if not user_agent:
         return args
     return [*args, f"--user-agent={user_agent}"]

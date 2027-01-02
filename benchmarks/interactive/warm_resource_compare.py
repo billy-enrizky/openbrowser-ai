@@ -2204,6 +2204,9 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--output is required for a lane run")
     if args.samples < 1 or not (0 < args.interval < args.worker_timeout):
         raise SystemExit("samples, interval, and worker timeout are invalid")
+    from .adapters.native_spec import prime_chrome_version_env
+
+    prime_chrome_version_env()
     if args.native_cli:
         os.environ["OPENBROWSER_WARM_NATIVE_CLI"] = "1"
     if args.native_mcp:

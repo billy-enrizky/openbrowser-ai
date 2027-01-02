@@ -206,6 +206,24 @@ def test_launch_user_agent_covers_worker_scopes(monkeypatch):
     assert "HeadlessChrome" not in args[1]
 
 
+def test_launch_user_agent_uses_a_provided_version_without_probing(monkeypatch):
+    from openbrowser.browser import chrome_args
+
+    monkeypatch.setattr(
+        chrome_args,
+        "chrome_version_from_executable",
+        lambda path: pytest.fail("version override must skip the browser probe"),
+    )
+    args = chrome_args.with_stealth_user_agent(
+        ["--headless=new"],
+        "/fake/chrome",
+        version="158.0.8127.108",
+    )
+    assert args[1].startswith("--user-agent=Mozilla/5.0 (")
+    assert "Chrome/158.0.0.0" in args[1]
+    assert chrome_args.stealth_user_agent("/fake/chrome", version="158.0.8127.108") == args[1].split("=", 1)[1]
+
+
 def test_launch_user_agent_respects_an_explicit_value(monkeypatch):
     from openbrowser.browser import chrome_args
 

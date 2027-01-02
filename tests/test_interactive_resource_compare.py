@@ -651,6 +651,63 @@ def test_sampler_records_a_main_browser_but_does_not_mislabel_crashpad():
     assert sampler.result()["observed_browser_processes"] == 1
 
 
+def test_sampler_treats_a_chrome_version_probe_as_a_non_browser_child():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    probe = FakeProcess(20, 2.0)
+    probe.executable = "/opt/chrome/chrome"
+    probe.cmdline = lambda: ["/opt/chrome/chrome", "--version"]
+    root.descendants = [probe]
+    sampler = fake_sampler(module, {10: root, 20: probe})
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["observed_child_processes"] == 1
+    assert result["observed_browser_processes"] == 0
+    assert result["observed_browser_during_native_run"] == 0
+    assert module.observation_ok(result, {"verified": True}, require_browser=False) is True
+    assert module.observation_ok(result, {"verified": True}) is False
+
+
+def test_sampler_keeps_a_launched_chrome_main_as_the_browser():
+    module = resource_module()
+    root = FakeProcess(10, 1.0)
+    browser = FakeProcess(20, 2.0)
+    browser.executable = "/opt/chrome/chrome"
+    browser.cmdline = lambda: ["/opt/chrome/chrome", "--headless=new", "--remote-debugging-pipe", "about:blank"]
+    root.descendants = [browser]
+    sampler = fake_sampler(module, {10: root, 20: browser})
+
+    sampler.sample()
+
+    result = sampler.result()
+    assert result["observed_browser_during_native_run"] == 1
+    assert module.observation_ok(result, {"verified": True}, require_browser=False) is False
+    assert module.observation_ok(result, {"verified": True}) is True
+
+
+@pytest.mark.parametrize(
+    "command,expected",
+    [
+        (["chrome", "--version"], False),
+        (["chrome", "-version"], False),
+        (["chrome", "--version", "--no-sandbox"], True),
+        (["chrome", "about:blank"], True),
+        (["chrome"], True),
+    ],
+)
+def test_classify_browser_main_excludes_only_a_bare_version_probe(command, expected):
+    module = resource_module()
+    process = FakeProcess(20, 2.0)
+    process.cmdline = lambda: command
+
+    browser_main, cacheable = module._classify_browser_main("chrome", process, None)
+
+    assert browser_main is expected
+    assert cacheable is True
+
+
 @pytest.mark.parametrize("option,value", [("--interval", "nan"), ("--worker-timeout", "inf"), ("--interval", "-inf")])
 def test_cli_rejects_nonfinite_limits_before_starting_any_worker(monkeypatch, tmp_path, capsys, option, value):
     module = resource_module()
@@ -9796,6 +9853,7 @@ def test_lane_warmup_task_failure_is_a_result_not_an_observation_failure(monkeyp
 
 def test_main_exit_code_ignores_task_failures_but_not_observation_failures(monkeypatch, tmp_path):
     module = resource_module()
+    monkeypatch.delenv("CHROME_BIN", raising=False)
     monkeypatch.setenv("OPENBROWSER_BIN", "/fake/openbrowser")
     monkeypatch.setattr(module, "arm_versions", lambda arms: {})
 

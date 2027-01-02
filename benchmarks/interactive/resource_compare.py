@@ -25,7 +25,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -1014,6 +1014,20 @@ def _direct_child_pids(pid: int, *, procfs_path: str | None = None) -> list[int]
     return None
 
 
+VERSION_PROBE_FLAGS = frozenset({"--version", "-version"})
+
+
+def _is_version_probe(command: Sequence[str]) -> bool:
+    """Return whether a browser-family argv only asks the executable for its version.
+
+    ``chrome --version`` prints the version and exits without starting a browser. The harness itself runs
+    that probe on Linux while it resolves the native launch spec, so classifying it as a browser main would
+    both fail a lightweight row that never launched a browser and credit a Chrome-arm row whose browser never
+    started.
+    """
+    return len(command) == 2 and str(command[1]).strip() in VERSION_PROBE_FLAGS
+
+
 def _classify_browser_main(
     name: str,
     process: Any,
@@ -1042,6 +1056,8 @@ def _classify_browser_main(
                 return False, True
         stage("cmdline")
         command = process.cmdline()
+        if _is_version_probe(command):
+            return False, True
         return not any(argument.startswith("--type=") for argument in command), True
     if engine_rule is not None:
         stage("cmdline")
@@ -4851,6 +4867,9 @@ def main() -> int:
         )
     if any(arm.startswith("openbrowser") for arm in args.arms) and not os.environ.get("OPENBROWSER_BIN"):
         parser.error("Set OPENBROWSER_BIN to the exact build under test")
+    from .adapters.native_spec import prime_chrome_version_env
+
+    prime_chrome_version_env()
     try:
         native_cells = parse_native_cells(args.native_cells)
         cell_templates = parse_cell_templates(args.native_cell_program_template) or None
