@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import {
   Activity,
@@ -27,15 +27,15 @@ import {
 import { Badge, Button, Card, CardHeader, EmptyState, Field, Input, Select, ShowMore, Skeleton } from "../components/ui";
 import { ComposerChoice } from "../components/ComposerChoice";
 import { AgentIcon, PermissionIcon } from "../components/agent-icons";
-import { shellArgv } from "../lib/shell-command";
-import { commandNote, isTypingCommand, terminalBusy, typedCommand } from "../lib/typed-command";
+import { commandNote, isTypingCommand, resultOf, runningCommand, typedCommand } from "../lib/typed-command";
+import { CommandResultTurn, CommandTurn } from "./CommandTurn";
 import { agentHint, CHOICE_HELP, CHOICE_LABEL, effortHint, permissionHint, permissionLabel, profileKeyHint } from "../lib/composer-copy";
 import { ExternalLink } from "../components/ExternalLink";
 import { RichText } from "../components/RichText";
 import { isRichText } from "../lib/rich-text";
 import { projectDisplayLabel } from "../lib/project-label";
 import { activeProfileForHarness, defaultSelectionForHarness, GIT_NETWORK_TIMEOUT_MS, MAX_ATTACHMENT_CONTENT_CHARS, modelsForProfile, PICK_FOLDER_TIMEOUT_MS, profilesForHarness, selectionForProfile, usageBreakdown, userErrorMessage, type BrokerClient, type Capabilities, type Selection } from "../lib/protocol";
-import { useWorkspaceStore, type TerminalRequest } from "../state/store";
+import { useWorkspaceStore } from "../state/store";
 import { captureMentionPageSnapshot } from "../lib/chrome";
 import { isActiveSubagent, mergeSubagent, mergeSubagentList, subagentStatusLabel } from "../lib/subagents";
 import { eventLabel, type AgentRun, type Project, type RunSubagent, type Worktree, type RunTool, type Thread, type ThreadMessage, type ThreadQueueState } from "../lib/workspace-types";
@@ -478,8 +478,8 @@ export function ThreadsView({
   const [messages, setMessages] = useState<ThreadMessage[]>([]);
   const [draft, setDraft] = useState("");
   const commandTyped = typedCommand(draft) !== null;
-  const terminalState = terminalBusy(store);
-  const commandBlocked = commandTyped && terminalState !== "free";
+  const commandRunning = runningCommand(messages) !== null;
+  const commandBlocked = commandTyped && commandRunning;
   const [timeline, setTimeline] = useState<any[]>([]);
   const [loading, setLoading] = useState(Boolean(thread));
   const [sending, setSending] = useState(false);
@@ -1113,38 +1113,39 @@ export function ThreadsView({
     }
   };
 
-  /** Asks to run a "!" command. The Terminal tab shows the approval, and nothing runs before it. */
-  const requestTypedCommand = async (command: string) => {
-    if (!thread) return;
-    const request = (await broker.request("terminal.request", {
-      argv: shellArgv(useWorkspaceStore.getState().host?.platform, command),
-      env_keys: [],
-      thread_id: thread.thread_id,
-      permission_mode: "supervised",
-      provenance: { kind: "user", surface: "thread-composer" },
-    })) as TerminalRequest;
-    const state = useWorkspaceStore.getState();
-    state.setStop(null);
-    state.setTerminal(null);
-    state.clearBrowserActions();
-    state.setTerminalRequest(request);
-    state.appendLog(`Approval requested for ${request.argv.join(" ")}`);
-    onRunTerminal();
-  };
-
+  /** Runs a "!" command now. The thread keeps the command and what it printed. */
   const submitCommand = async (command: string) => {
     if (onNeedsSetup?.()) return;
-    if (!thread || sending || terminalBusy(useWorkspaceStore.getState()) !== "free") return;
+    if (!thread || sending || runningCommand(messages)) return;
     closeMentionPicker();
     const typed = takeDraft();
     setSending(true);
     try {
-      await requestTypedCommand(command);
+      // One id for this send. A repeat of the same request cannot run the command twice.
+      await broker.request("thread.command", {
+        thread_id: thread.thread_id,
+        command,
+        operation_id: crypto.randomUUID(),
+      });
+      await load();
     } catch (error) {
       returnDraft(typed);
-      toast.error(userErrorMessage(error, "Could not ask to run the command"));
+      toast.error(userErrorMessage(error, "Could not run the command"));
     } finally {
       setSending(false);
+    }
+  };
+
+  const stopCommand = async () => {
+    if (!thread || stopping) return;
+    setStopping(true);
+    try {
+      await broker.request("thread.command.stop", { thread_id: thread.thread_id });
+      await load();
+    } catch (error) {
+      toast.error(userErrorMessage(error, "Could not stop the command"));
+    } finally {
+      setStopping(false);
     }
   };
 
@@ -1385,6 +1386,15 @@ export function ThreadsView({
           {earlierIndex !== null ? <ShowMore label="Show earlier messages" loading={loadingEarlier} onClick={() => void showEarlier()} /> : null}
           {messages.map((message) => {
             const run = typeof message.metadata?.run_id === "string" ? runFootnotes.get(message.metadata.run_id) : undefined;
+            if (message.kind === "command") {
+              return (
+                <Fragment key={message.message_id}>
+                  <CommandTurn command={message} />
+                  <CommandResultTurn command={message} result={resultOf(message, messages)} />
+                </Fragment>
+              );
+            }
+            if (message.kind === "command_output") return null;
             if (message.kind === "attachment") {
               return (
                 <article key={message.message_id} className="chat-turn chat-attachment">
@@ -1827,13 +1837,14 @@ export function ThreadsView({
               </Button>
             ) : null}
             {activeRun ? <Button data-testid="stop-run-composer" size="sm" variant="danger" onClick={() => void stopRun()} loading={stopping}><Square size={13} /> Stop</Button> : null}
+            {commandRunning && !activeRun ? <Button data-testid="stop-command" size="sm" variant="danger" onClick={() => void stopCommand()} loading={stopping}><Square size={13} /> Stop command</Button> : null}
             {activeRun && !isTypingCommand(draft) ? null : (
               <Button
                 data-testid="send-message"
                 size="icon"
                 variant="primary"
-                aria-label={commandTyped ? "Ask to run" : canRun ? "Send message" : "Save note"}
-                title={commandTyped ? "Ask to run this command" : canRun ? "Send message" : "Save note"}
+                aria-label={commandTyped ? "Run command" : canRun ? "Send message" : "Save note"}
+                title={commandTyped ? "Run this command" : canRun ? "Send message" : "Save note"}
                 loading={sending}
                 disabled={!draft.trim() || (isTypingCommand(draft) && !commandTyped) || commandBlocked || (queuePausedWithPending && !commandTyped)}
                 onClick={() => void submit()}
@@ -1843,7 +1854,7 @@ export function ThreadsView({
             )}
           </div>
         </div>
-        {commandTyped ? <p className="composer-note" data-testid="command-note">{commandNote(terminalState)}</p> : null}
+        {commandTyped ? <p className="composer-note" data-testid="command-note">{commandNote(commandRunning)}</p> : null}
         {!commandTyped && !canRun ? <p className="composer-note">{capabilities?.harnesses.length ? "Notes only. Choose an agent to get answers." : "Notes only. Install an agent to get answers. Type ! to run a command."}</p> : null}
         {!commandTyped && canRun && activeRun ? <p className="composer-note">Esc stops the run. No automatic timeout.</p> : null}
         {!commandTyped && canRun && queuePausedWithPending ? <p className="composer-note" data-testid="queue-paused-note">Queued messages are paused after stop. Resume or cancel them before sending a new message.</p> : null}

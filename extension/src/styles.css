@@ -2766,6 +2766,67 @@ kbd {
   overflow-wrap: anywhere;
 }
 
+.command-line {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.command-line code {
+  font: inherit;
+  white-space: pre-wrap;
+}
+
+.command-prompt {
+  color: var(--muted);
+}
+
+.command-result-turn {
+  justify-content: flex-start;
+}
+
+.command-result {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.command-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.command-result-turn[data-state="done"] .command-status {
+  color: var(--accent);
+}
+
+.command-result-turn[data-state="failed"] .command-status {
+  color: var(--danger);
+}
+
+.command-output {
+  margin: 0;
+  max-height: 280px;
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  color: var(--code);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .thread-activity {
   border-top: 1px solid var(--border);
   padding-top: var(--space-2);
