@@ -92,14 +92,6 @@ describe("RightInspector icon tab bar", () => {
     expect(document.activeElement).toBe(tabs()[3]);
   });
 
-  it("marks the terminal when a command waits", async () => {
-    await show("Browser");
-    expect(container.querySelector(".inspector-tab-mark")).toBeNull();
-    await show("Browser", { waitingCommands: 1 });
-    expect(tabs()[3].querySelector(".inspector-tab-mark")).not.toBeNull();
-    expect(tabs()[3].getAttribute("aria-label")).toBe("Terminal, a command waits for you");
-  });
-
   it("shows changes and the pull request in one tab", async () => {
     const onChangesPart = vi.fn();
     await show("Changes", { onChangesPart });
@@ -113,7 +105,7 @@ describe("RightInspector icon tab bar", () => {
 
   it("opens old links at the new place", () => {
     expect(["browser", "side-chat", "diff", "pull-request", "subagents", "approvals", "logs", "x", null].map(inspectorTabOf)).toEqual(
-      ["Browser", "Side chat", "Changes", "Changes", "Workers", "Terminal", null, null, null],
+      ["Browser", "Side chat", "Changes", "Changes", "Workers", null, null, null, null],
     );
   });
 });
