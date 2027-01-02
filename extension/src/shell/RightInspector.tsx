@@ -1979,17 +1979,6 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
               <ChevronLeft size={14} />
             </button>
             <span className="machine-text editor-path">{file.path}</span>
-            {file.sha256 ? (
-              <span
-                className="machine-text"
-                data-testid="file-editor-digest"
-                title={`SHA-256 ${file.sha256}`}
-                style={{ maxWidth: 120, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-              >
-                SHA-256 {file.sha256}
-              </span>
-            ) : null}
-            <span className="machine-text" data-testid="file-editor-bytes">{file.binary ? "Binary" : formatBytes(file.bytes)}</span>
             {newFile ? (
               <Button
                 size="sm"
@@ -2040,7 +2029,7 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
             ) : null}
           </div>
           {editing && !file.binary && !file.hidden_keys ? (
-            <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: 8 }}>
+            <div className="editor-edit">
               <textarea
                 ref={textareaRef}
                 aria-label="Edit file content"
@@ -2050,8 +2039,6 @@ export function FilesPanel({ broker, project, worktreeId }: { broker: BrokerClie
                   setEditContent(e.target.value);
                   setSaveError("");
                 }}
-                rows={12}
-                style={{ fontFamily: "var(--font-mono)", fontSize: 12, padding: 8, borderRadius: 6, border: "1px solid var(--border)", background: "transparent", color: "inherit" }}
               />
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
                 {dirty ? <span className="status-text" role="status" data-testid="file-editor-dirty">Unsaved changes</span> : newFile ? <span className="status-text" role="status" data-testid="file-editor-new">New file</span> : null}
