@@ -174,6 +174,37 @@ pub fn owner(provenance: &Value) -> Option<(String, String)> {
     Some((text("thread_id")?, text("command_id")?))
 }
 
+/// The chat that an approved command reports to, or None when the request names no chat.
+/// A command that the person typed after "!" has its own start and is never looked up here.
+pub fn approved_in(request: &crate::terminal::ApprovalRequest) -> Option<&str> {
+    match request.thread_id.as_deref() {
+        Some(thread_id) if !thread_id.is_empty() && owner(&request.provenance).is_none() => {
+            Some(thread_id)
+        }
+        _ => None,
+    }
+}
+
+/// The text that the chat shows as the command: the words the person would read.
+pub fn command_line(request: &crate::terminal::ApprovalRequest) -> String {
+    let argv = &request.display_argv;
+    // A command typed in a shell is `sh -c <text>` or `powershell.exe -NoProfile -Command <text>`:
+    // the chat shows the text, not the shell in front of it.
+    let shell_text = match argv.as_slice() {
+        [program, flag, text] if program.ends_with("/sh") && flag == "-c" => Some(text),
+        [program, _, flag, text]
+            if program.eq_ignore_ascii_case("powershell.exe") && flag == "-Command" =>
+        {
+            Some(text)
+        }
+        _ => None,
+    };
+    match shell_text {
+        Some(text) => text.clone(),
+        None => argv.join(" "),
+    }
+}
+
 pub fn command_metadata(command_id: &str, cwd: &str) -> Value {
     json!({"command_id": command_id, "cwd": cwd})
 }

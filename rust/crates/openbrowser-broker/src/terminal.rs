@@ -384,6 +384,13 @@ impl TerminalManager {
         Ok(req.clone())
     }
 
+    /// The request as it stands, without using it up.
+    pub fn peek_approval(&self, request_id: &str) -> Result<&ApprovalRequest, String> {
+        self.approvals
+            .get(request_id)
+            .ok_or_else(|| "unknown approval request".to_string())
+    }
+
     pub fn consume_approved(
         &mut self,
         request_id: &str,
