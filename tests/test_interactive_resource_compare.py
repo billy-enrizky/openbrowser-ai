@@ -9853,6 +9853,7 @@ def test_lane_warmup_task_failure_is_a_result_not_an_observation_failure(monkeyp
 
 def test_main_exit_code_ignores_task_failures_but_not_observation_failures(monkeypatch, tmp_path):
     module = resource_module()
+    monkeypatch.delenv("CHROME_BIN", raising=False)
     monkeypatch.setenv("OPENBROWSER_BIN", "/fake/openbrowser")
     monkeypatch.setattr(module, "arm_versions", lambda arms: {})
 

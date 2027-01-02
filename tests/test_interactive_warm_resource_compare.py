@@ -940,6 +940,7 @@ def test_task_downloads_must_match_warmed_context(tmp_path):
 
 
 def test_main_returns_nonzero_for_invalid_lane(tmp_path, monkeypatch):
+    monkeypatch.delenv("CHROME_BIN", raising=False)
     output = tmp_path / "warm-resource.jsonl"
     reference_output, records, _ = run_lane(tmp_path / "reference", arms=("a",))
     sample = records[0]
@@ -2600,6 +2601,7 @@ def test_lane_rejects_duplicate_plan_entries(valid_lane_bundle):
 
 
 def test_main_rejects_failed_sample_even_with_success_footer(tmp_path, monkeypatch, valid_lane_bundle):
+    monkeypatch.delenv("CHROME_BIN", raising=False)
     records, terminal = copy.deepcopy(valid_lane_bundle)
     records[0]["resource_ok"] = False
 

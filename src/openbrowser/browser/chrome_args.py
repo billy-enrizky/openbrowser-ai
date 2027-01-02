@@ -402,9 +402,7 @@ def stealth_user_agent(executable_path: str | None, *, version: str | None = Non
     return f"Mozilla/5.0 ({platform_token}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{ua_version} Safari/537.36"
 
 
-def with_stealth_user_agent(
-    args: list[str], executable_path: str | None, *, version: str | None = None
-) -> list[str]:
+def with_stealth_user_agent(args: list[str], executable_path: str | None, *, version: str | None = None) -> list[str]:
     """Append one launch-level UA when stealth is enabled and none is set."""
     if any(arg.startswith("--user-agent=") for arg in args):
         return args
