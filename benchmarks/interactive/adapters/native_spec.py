@@ -9,12 +9,15 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import uuid
 from pathlib import Path
 from typing import Any
 
 SCHEMA = "openbrowser-native-spec-v1"
 SCHEMA_V2 = "openbrowser-native-spec-v2"
+CHROME_VERSION_ENV = "OPENBROWSER_BENCH_CHROME_VERSION"
+_DOTTED_VERSION = re.compile(r"\d+(?:\.\d+){1,3}")
 
 
 _SERVER_VERSION_CACHE: dict[str, str] = {}
@@ -97,7 +100,35 @@ def _resolve_profile(ctx, child_env: dict[str, str]):
     return profile
 
 
-def _stealth_settings(profile, argv: list[str], executable: str, child_env: dict[str, str]) -> dict[str, Any] | None:
+def prime_chrome_version_env() -> str | None:
+    """Resolve the pinned Chrome version once in the unsampled lane controller.
+
+    On Linux ``chrome_version_from_executable`` runs ``chrome --version`` as a child process. Inside a
+    sampled resource worker that transient browser-named child is recorded as a browser main and inflates
+    the peak tree RSS of rows that never start a browser. Probing once in the lane controller and passing
+    the exact value through ``OPENBROWSER_BENCH_CHROME_VERSION`` keeps the emitted spec identical while
+    leaving no browser-named child in the sampled worker.
+    """
+    executable = os.environ.get("CHROME_BIN")
+    if not executable:
+        return None
+    from openbrowser.browser.chrome_args import chrome_version_from_executable
+
+    version = chrome_version_from_executable(executable)
+    if version:
+        os.environ[CHROME_VERSION_ENV] = version
+    return version
+
+
+def _pinned_chrome_version(child_env: dict[str, str]) -> str | None:
+    """Return the controller-probed Chrome version when it is a plain dotted version."""
+    value = str(child_env.get(CHROME_VERSION_ENV, "")).strip()
+    return value if _DOTTED_VERSION.fullmatch(value) else None
+
+
+def _stealth_settings(
+    profile, argv: list[str], executable: str, child_env: dict[str, str], *, version: str | None = None
+) -> dict[str, Any] | None:
     """Describe the CDP overrides a native service must apply before navigation."""
     if not profile.stealth_enabled():
         return None
@@ -116,8 +147,8 @@ def _stealth_settings(profile, argv: list[str], executable: str, child_env: dict
     window_width, window_height, screen_width, screen_height = stealth_window_geometry(viewport_width, viewport_height)
     user_agent = next((argument.split("=", 1)[1] for argument in argv if argument.startswith("--user-agent=")), None)
     if not user_agent:
-        user_agent = stealth_user_agent(executable)
-    full_version = chrome_version_from_executable(executable)
+        user_agent = stealth_user_agent(executable, version=version)
+    full_version = version or chrome_version_from_executable(executable)
     metadata = None
     if user_agent:
         metadata = BrowserSession._build_stealth_metadata(
@@ -172,11 +203,12 @@ def emit_mcp_spec(ctx, *, env: dict[str, str] | None = None, owner_id: str | Non
     executable = str(profile.executable_path or "")
     if not executable:
         raise NativeSpecError("profile resolution produced no executable_path for the MCP spec")
+    pinned_version = _pinned_chrome_version(child_env)
     if profile.stealth_enabled():
         from openbrowser.browser.chrome_args import with_stealth_user_agent
 
-        argv = with_stealth_user_agent(argv, executable)
-    stealth = _stealth_settings(profile, argv, executable, child_env)
+        argv = with_stealth_user_agent(argv, executable, version=pinned_version)
+    stealth = _stealth_settings(profile, argv, executable, child_env, version=pinned_version)
     emulation = _emulation_settings(profile)
     engine_pin = {name: child_env[name] for name in PIN_ENV_NAMES if name in child_env}
     if "CHROME_BIN" not in engine_pin:
@@ -251,11 +283,12 @@ def emit_native_spec(ctx, *, env: dict[str, str] | None = None, blank_page_polic
             except ValueError:
                 detail += " config_json=invalid"
         raise NativeSpecError(f"profile resolution produced no executable_path ({detail})")
+    pinned_version = _pinned_chrome_version(child_env)
     if profile.stealth_enabled():
         from openbrowser.browser.chrome_args import with_stealth_user_agent
 
-        argv = with_stealth_user_agent(argv, executable)
-    stealth = _stealth_settings(profile, argv, executable, child_env)
+        argv = with_stealth_user_agent(argv, executable, version=pinned_version)
+    stealth = _stealth_settings(profile, argv, executable, child_env, version=pinned_version)
     emulation = _emulation_settings(profile)
     profile_dir = Path(str(profile.user_data_dir))
     if not profile_dir.is_absolute():

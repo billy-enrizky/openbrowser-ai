@@ -102,7 +102,7 @@ def test_emit_native_spec_adds_launch_ua_and_cdp_stealth_block(tmp_path, monkeyp
         "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
     )
     monkeypatch.setattr(native_spec, "_resolve_profile", lambda ctx, env: profile)
-    monkeypatch.setattr(chrome_args, "stealth_user_agent", lambda executable: ua)
+    monkeypatch.setattr(chrome_args, "stealth_user_agent", lambda executable, version=None: ua)
     monkeypatch.setattr(chrome_args, "chrome_version_from_executable", lambda executable: "159.0.8154.6")
 
     emitted = emit_native_spec(
@@ -132,6 +132,52 @@ def test_emit_native_spec_adds_launch_ua_and_cdp_stealth_block(tmp_path, monkeyp
     assert verify_spec_file(emitted["path"])["verified"] is True
 
 
+def test_emit_native_spec_reuses_the_primed_lane_chrome_version_without_probing(tmp_path, monkeypatch):
+    profile = _fake_profile(tmp_path)
+    ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
+    seen: list[str | None] = []
+
+    def fake_ua(executable: str | None, *, version: str | None = None) -> str:
+        seen.append(version)
+        return ua
+
+    monkeypatch.setattr(native_spec, "_resolve_profile", lambda ctx, env: profile)
+    monkeypatch.setattr(chrome_args, "stealth_user_agent", fake_ua)
+    monkeypatch.setattr(
+        chrome_args,
+        "chrome_version_from_executable",
+        lambda executable: pytest.fail("worker probed Chrome although the lane primed the version"),
+    )
+
+    emitted = emit_native_spec(
+        _ctx(tmp_path),
+        env={"CHROME_BIN": "/fake/chrome", "OPENBROWSER_BENCH_CHROME_VERSION": "159.0.8154.112"},
+        blank_page_policy="pristine",
+    )
+
+    assert seen == ["159.0.8154.112"]
+    assert any(argument == f"--user-agent={ua}" for argument in emitted["spec"]["argv"])
+    metadata = emitted["spec"]["stealth"]["user_agent_metadata"]
+    assert {"brand": "Google Chrome", "version": "159.0.8154.112"} in metadata["fullVersionList"]
+
+
+def test_emit_native_spec_ignores_a_malformed_primed_chrome_version(tmp_path, monkeypatch):
+    profile = _fake_profile(tmp_path)
+    ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
+    monkeypatch.setattr(native_spec, "_resolve_profile", lambda ctx, env: profile)
+    monkeypatch.setattr(chrome_args, "stealth_user_agent", lambda executable, version=None: ua)
+    monkeypatch.setattr(chrome_args, "chrome_version_from_executable", lambda executable: "159.0.8154.112")
+
+    emitted = emit_native_spec(
+        _ctx(tmp_path),
+        env={"CHROME_BIN": "/fake/chrome", "OPENBROWSER_BENCH_CHROME_VERSION": "chrome latest"},
+        blank_page_policy="pristine",
+    )
+
+    metadata = emitted["spec"]["stealth"]["user_agent_metadata"]
+    assert {"brand": "Google Chrome", "version": "159.0.8154.112"} in metadata["fullVersionList"]
+
+
 def test_emit_native_spec_honors_explicit_headful_stealth(tmp_path, monkeypatch):
     profile = _fake_profile(tmp_path, headless=False, stealth=True)
     ua = (
@@ -139,7 +185,7 @@ def test_emit_native_spec_honors_explicit_headful_stealth(tmp_path, monkeypatch)
         "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
     )
     monkeypatch.setattr(native_spec, "_resolve_profile", lambda ctx, env: profile)
-    monkeypatch.setattr(chrome_args, "stealth_user_agent", lambda executable: ua)
+    monkeypatch.setattr(chrome_args, "stealth_user_agent", lambda executable, version=None: ua)
     monkeypatch.setattr(chrome_args, "chrome_version_from_executable", lambda executable: "159.0.8154.6")
 
     emitted = emit_native_spec(
@@ -222,7 +268,7 @@ def test_emit_mcp_spec_adds_stealth_block_and_managed_profile(tmp_path, monkeypa
         "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
     )
     monkeypatch.setattr(native_spec, "_resolve_profile", lambda ctx, env: profile)
-    monkeypatch.setattr(chrome_args, "stealth_user_agent", lambda executable: ua)
+    monkeypatch.setattr(chrome_args, "stealth_user_agent", lambda executable, version=None: ua)
     monkeypatch.setattr(chrome_args, "chrome_version_from_executable", lambda executable: "159.0.8154.6")
     monkeypatch.setattr(native_spec, "_measured_server_version", lambda binary: "0.1.81.dev34")
 
