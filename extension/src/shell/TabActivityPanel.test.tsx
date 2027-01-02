@@ -59,7 +59,7 @@ describe("TabActivityPanel", () => {
       { action: "focus", tab_id: 11, tab_title: "Docs", alias: "Docs", requested_by: "agent", in_scope: true, at: "2026-12-27T10:00:00Z" },
       { action: "read", tab_id: 12, tab_title: "Public page", requested_by: "user", in_scope: false, at: "2026-12-27T10:00:01Z" },
     ];
-    render({ tabs, actions, threadId: "thread-1", activeRunId: null, onOpenBrowser: vi.fn() });
+    render({ tabs, actions, threadId: "thread-1", activeRunId: null });
     await act(async () => undefined);
 
     expect(container.querySelector("[data-testid=thread-tab-summary]")?.textContent).toBe("2 activities");
@@ -71,9 +71,9 @@ describe("TabActivityPanel", () => {
     expect(rows.map((row) => row.getAttribute("data-actor"))).toEqual(["user", "agent"]);
     expect(rows[1]?.textContent).toContain("Focused tab");
     expect(rows[1]?.textContent).toContain("Docs");
-    expect(rows[1]?.textContent).toContain("In scope");
+    expect(rows[1]?.textContent).not.toContain("In scope");
     expect(rows[0]?.textContent).toContain("Read tab metadata");
-    expect(rows[0]?.textContent).toContain("Out of scope");
+    expect(rows[0]?.textContent).not.toContain("Out of scope");
 
     expect(container.querySelector("[data-testid=thread-live-tabs]")).toBeNull();
     expect(container.querySelectorAll(".thread-live-tab")).toHaveLength(0);
@@ -155,7 +155,7 @@ describe("TabActivityPanel", () => {
     await act(async () => undefined);
     const row = container.querySelector("[data-testid=thread-tab-activity-item]");
     expect(row?.getAttribute("data-outcome")).toBe("rejected");
-    expect(row?.getAttribute("data-in-scope")).toBe("false");
+    expect(row?.textContent).not.toContain("Out of scope");
     expect(row?.textContent).toContain("Blocked metadata read");
     expect(row?.textContent).toContain("Blocked");
     expect(row?.textContent).toContain("outside_scope");
@@ -164,14 +164,13 @@ describe("TabActivityPanel", () => {
 
   it("renders nothing for open tabs when the thread has no browser activity", async () => {
     const openTabs = Array.from({ length: 19 }, (_, index) => tab(100 + index));
-    render({ tabs: openTabs, actions: [], threadId: "thread-1", activeRunId: null, onOpenBrowser: vi.fn() });
+    render({ tabs: openTabs, actions: [], threadId: "thread-1", activeRunId: null });
     await act(async () => undefined);
     expect(container.querySelector("[data-testid=thread-tab-activity]")).toBeNull();
     expect(container.textContent).toBe("");
   });
 
-  it("expands long activity lists and calls the browser inspector opener", async () => {
-    const open = vi.fn();
+  it("expands long activity lists and has no button to open a Browser tab", async () => {
     const actions = Array.from({ length: 8 }, (_, index) => ({
       action: "read",
       tab_id: 11,
@@ -179,7 +178,7 @@ describe("TabActivityPanel", () => {
       thread_id: "thread-1",
       at: `2026-12-27T10:00:0${index}Z`,
     }));
-    render({ tabs: [tab(11, { in_scope: true })], actions, threadId: "thread-1", activeRunId: null, onOpenBrowser: open });
+    render({ tabs: [tab(11, { in_scope: true })], actions, threadId: "thread-1", activeRunId: null });
     await act(async () => undefined);
     expect(container.querySelectorAll("[data-testid=thread-tab-activity-item]")).toHaveLength(6);
     const showAll = container.querySelector("[data-testid=thread-tab-activity-show-all]") as HTMLButtonElement;
@@ -188,10 +187,7 @@ describe("TabActivityPanel", () => {
       showAll.click();
     });
     expect(container.querySelectorAll("[data-testid=thread-tab-activity-item]")).toHaveLength(8);
-    await act(async () => {
-      (container.querySelector("[data-testid=thread-open-browser]") as HTMLButtonElement).click();
-    });
-    expect(open).toHaveBeenCalledTimes(1);
+    expect(container.querySelector("[data-testid=thread-open-browser]")).toBeNull();
 
     render({ tabs: [], actions: [], threadId: "thread-1", activeRunId: null });
     expect(container.querySelector("[data-testid=thread-tab-activity]")).toBeNull();

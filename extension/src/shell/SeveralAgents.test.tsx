@@ -204,7 +204,7 @@ describe("the Several agents switch", () => {
   it("shows the switch only for an agent that reports helpers", async () => {
     const broker = idleBroker();
     act(() => {
-      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onOpenWorkers={vi.fn()} />);
     });
     await settle();
 
@@ -232,7 +232,7 @@ describe("the Several agents switch", () => {
       return {};
     });
     act(() => {
-      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onOpenWorkers={vi.fn()} />);
     });
     await settle();
 
@@ -251,7 +251,7 @@ describe("the Several agents switch", () => {
     root = createRoot(container);
     useWorkspaceStore.setState(baseStoreState());
     act(() => {
-      root.render(<ThreadsView broker={broker} thread={makeThread({ several_agents: true })} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+      root.render(<ThreadsView broker={broker} thread={makeThread({ several_agents: true })} onRefresh={vi.fn()} onOpenWorkers={vi.fn()} />);
     });
     await settle();
     const remembered = container.querySelector("[data-testid=thread-several-agents]") as HTMLButtonElement;
@@ -287,7 +287,7 @@ describe("the Several agents switch", () => {
       return {};
     });
     act(() => {
-      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onOpenWorkers={vi.fn()} />);
     });
     await settle();
     const pin = container.querySelector("[data-testid=thread-pin]") as HTMLButtonElement;
@@ -323,7 +323,7 @@ describe("the Several agents switch", () => {
       return {};
     });
     act(() => {
-      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onOpenWorkers={vi.fn()} />);
     });
     await settle();
     const toggle = container.querySelector("[data-testid=thread-several-agents]") as HTMLButtonElement;
@@ -372,7 +372,7 @@ describe("the Several agents switch", () => {
       return {};
     });
     act(() => {
-      root.render(<ThreadsView broker={broker} thread={makeThread({ several_agents: true })} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+      root.render(<ThreadsView broker={broker} thread={makeThread({ several_agents: true })} onRefresh={vi.fn()} onOpenWorkers={vi.fn()} />);
     });
     await settle();
 

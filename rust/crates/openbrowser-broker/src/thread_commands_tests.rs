@@ -394,3 +394,66 @@ fn a_command_without_a_result_is_unfinished() {
     assert_eq!(unfinished(&messages), ["2", "3"]);
     assert!(unfinished(&[]).is_empty());
 }
+
+fn approval(
+    argv: &[&str],
+    thread_id: Option<&str>,
+    provenance: Value,
+) -> crate::terminal::ApprovalRequest {
+    crate::terminal::ApprovalRequest {
+        request_id: "req-1".into(),
+        argv: argv.iter().map(|part| part.to_string()).collect(),
+        display_argv: argv.iter().map(|part| part.to_string()).collect(),
+        cwd: "/tmp".into(),
+        env_keys: Vec::new(),
+        permission_mode: "supervised".into(),
+        provenance,
+        timeout_seconds: 60.0,
+        thread_id: thread_id.map(str::to_string),
+        command_hash: "hash".into(),
+        requires_approval: true,
+        status: "approved".into(),
+        created_at_ms: 0,
+    }
+}
+
+#[test]
+fn an_approved_command_reports_to_the_chat_it_names() {
+    let named = approval(
+        &["/bin/echo", "x"],
+        Some("t1"),
+        json!({"kind": "automation"}),
+    );
+    assert_eq!(approved_in(&named), Some("t1"));
+    let none = approval(&["/bin/echo", "x"], None, json!({"kind": "automation"}));
+    assert_eq!(approved_in(&none), None);
+    let empty = approval(&["/bin/echo", "x"], Some(""), json!({"kind": "user"}));
+    assert_eq!(approved_in(&empty), None);
+}
+
+#[test]
+fn a_command_typed_after_the_mark_is_never_looked_up_as_an_approval() {
+    let typed = approval(
+        &["/bin/sh", "-c", "echo x"],
+        Some("t1"),
+        provenance("t1", "c1"),
+    );
+    assert_eq!(approved_in(&typed), None);
+}
+
+#[test]
+fn the_chat_shows_the_words_of_the_command_and_not_the_shell_in_front() {
+    let unix = approval(&["/bin/sh", "-c", "ls -la"], Some("t1"), json!({}));
+    assert_eq!(command_line(&unix), "ls -la");
+    let windows = approval(
+        &["powershell.exe", "-NoProfile", "-Command", "Get-Date"],
+        Some("t1"),
+        json!({}),
+    );
+    assert_eq!(command_line(&windows), "Get-Date");
+    let plain = approval(&["/bin/echo", "a", "b"], Some("t1"), json!({}));
+    assert_eq!(command_line(&plain), "/bin/echo a b");
+    // A shell with other flags is not a typed line: it shows whole.
+    let other = approval(&["/bin/sh", "-x", "run.sh"], Some("t1"), json!({}));
+    assert_eq!(command_line(&other), "/bin/sh -x run.sh");
+}

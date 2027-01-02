@@ -62,39 +62,7 @@ export function succeeded(result: ThreadMessage): boolean {
   return meta.exit_code === 0 && meta.stopped !== true && meta.timed_out !== true && !meta.error;
 }
 
-/**
- * Whether the Terminal tab and the status bar should show a program that just started. A program
- * of an agent run and a command typed in a thread have their own place in the thread.
- */
-export function belongsToTerminalTab(provenance: Record<string, unknown> | undefined): boolean {
-  return provenance?.kind !== "agent-run" && provenance?.surface !== "thread-command";
-}
-
 /** The line under the message box while a "!" command is typed. */
 export function commandNote(running: boolean): string {
   return running ? "A command is running. Stop it first." : "Runs now on your computer. The agent reads what it prints.";
-}
-
-/*
- * The Terminal tab still has its own command box. These two helpers serve it until the tab goes.
- */
-
-/** What the Terminal tab is busy with. One command at a time: it is either waiting or running. */
-export type TerminalBusy = "free" | "waiting" | "running";
-
-export function terminalBusy(state: { terminal: unknown; terminalRequest: unknown; stop: unknown }): TerminalBusy {
-  if (state.terminal && !state.stop) return "running";
-  if (state.terminalRequest && !state.stop) return "waiting";
-  return "free";
-}
-
-/**
- * A command that ended by itself frees the Terminal tab for the next one. A command that the person
- * stopped keeps its receipt on screen until the next request, so it is left alone here.
- */
-export function endedByItself(
-  state: { terminal: { terminal_id: string } | null; stop: unknown },
-  exitedTerminalId: string,
-): boolean {
-  return Boolean(state.terminal) && state.terminal!.terminal_id === exitedTerminalId && !state.stop;
 }

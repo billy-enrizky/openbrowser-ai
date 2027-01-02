@@ -281,3 +281,257 @@ async fn a_command_that_was_running_at_a_restart_gets_a_result_that_says_so() {
     let after = messages(&mut ws, &thread).await;
     assert_eq!(after.len(), 4, "{after:?}");
 }
+
+/// A command that asks first, the way the Terminal box, an automation or a paired phone ask.
+async fn ask(ws: &mut Ws, thread_id: Option<&str>, cwd: &std::path::Path, command: &str) -> Value {
+    let argv = if cfg!(windows) {
+        json!(["powershell.exe", "-NoProfile", "-Command", command])
+    } else {
+        json!(["/bin/sh", "-c", command])
+    };
+    let mut payload = json!({
+        "argv": argv,
+        "cwd": cwd,
+        "env_keys": [],
+        "provenance": {"kind": "automation", "automation_id": "a1"},
+        "timeout_seconds": 60,
+        "permission_mode": "supervised",
+    });
+    if let Some(thread_id) = thread_id {
+        payload["thread_id"] = json!(thread_id);
+    }
+    ok(ws, "terminal.request", payload).await["request"].clone()
+}
+
+async fn approve_and_start(ws: &mut Ws, request: &Value) -> Value {
+    let which =
+        json!({"request_id": request["request_id"], "command_hash": request["command_hash"]});
+    let mut decide = which.clone();
+    decide["decision"] = json!("approved");
+    ok(ws, "approval.decide", decide).await;
+    rpc(ws, "terminal.start", which).await
+}
+
+#[tokio::test]
+async fn an_approved_command_of_a_chat_leaves_its_command_and_its_result_in_that_chat() {
+    let home = TempDir::new().unwrap();
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let thread = new_thread(&mut ws, home.path()).await;
+
+    let request = ask(
+        &mut ws,
+        Some(&thread),
+        home.path(),
+        &print_and_exit("approved-word", 2),
+    )
+    .await;
+    assert_eq!(request["status"], "pending");
+    assert!(
+        messages(&mut ws, &thread).await.is_empty(),
+        "nothing is saved before the person agrees"
+    );
+    let started = approve_and_start(&mut ws, &request).await;
+    assert_eq!(started["type"], "terminal.start.ok", "{started}");
+
+    let all = wait_for_result(&mut ws, &thread, 1).await;
+    let kinds: Vec<&str> = all.iter().map(|m| m["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["command", "command_output"]);
+    assert_eq!(all[0]["content"], print_and_exit("approved-word", 2));
+    assert!(
+        all[1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("approved-word"),
+        "{}",
+        all[1]
+    );
+    assert_eq!(all[1]["metadata"]["exit_code"], 2);
+    assert_eq!(
+        all[1]["metadata"]["command_id"],
+        all[0]["metadata"]["command_id"]
+    );
+    let got = ok(&mut ws, "thread.get", json!({"thread_id": thread})).await;
+    assert_eq!(got["command_running"], false);
+}
+
+#[tokio::test]
+async fn a_request_with_no_chat_leaves_no_message() {
+    let home = TempDir::new().unwrap();
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let thread = new_thread(&mut ws, home.path()).await;
+
+    let request = ask(&mut ws, None, home.path(), &print_and_exit("loose-word", 0)).await;
+    let started = approve_and_start(&mut ws, &request).await;
+    assert_eq!(started["type"], "terminal.start.ok", "{started}");
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    assert!(messages(&mut ws, &thread).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_busy_chat_puts_the_command_back_to_waiting_so_the_person_can_run_it_later() {
+    let home = TempDir::new().unwrap();
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let thread = new_thread(&mut ws, home.path()).await;
+    let long = if cfg!(windows) {
+        "Start-Sleep -Seconds 60"
+    } else {
+        "sleep 60"
+    };
+
+    send(&mut ws, &thread, "op-busy", long).await;
+    let request = ask(
+        &mut ws,
+        Some(&thread),
+        home.path(),
+        &print_and_exit("later-word", 0),
+    )
+    .await;
+    let refused = approve_and_start(&mut ws, &request).await;
+    assert_eq!(refused["type"], "terminal.start.error", "{refused}");
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("already running"),
+        "{refused}"
+    );
+    // The approval was not spent and is not left approved with nothing to use it: the command waits
+    // for the person again, and one message pair exists.
+    let listed = ok(&mut ws, "approval.list", json!({})).await;
+    let kept = listed["approvals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["request_id"] == request["request_id"])
+        .unwrap()
+        .clone();
+    assert_eq!(kept["status"], "pending", "{kept}");
+    assert_eq!(
+        messages(&mut ws, &thread)
+            .await
+            .iter()
+            .filter(|m| m["kind"] == "command")
+            .count(),
+        1
+    );
+
+    ok(&mut ws, "thread.command.stop", json!({"thread_id": thread})).await;
+    wait_for_result(&mut ws, &thread, 1).await;
+    let again = approve_and_start(&mut ws, &request).await;
+    assert_eq!(again["type"], "terminal.start.ok", "{again}");
+    let all = wait_for_result(&mut ws, &thread, 2).await;
+    assert!(all
+        .iter()
+        .any(|m| m["content"].as_str().unwrap_or("").contains("later-word")));
+}
+
+#[tokio::test]
+async fn an_approved_command_that_cannot_start_leaves_a_result_with_the_reason() {
+    let home = TempDir::new().unwrap();
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let thread = new_thread(&mut ws, home.path()).await;
+    let gone = home.path().join("gone-folder");
+    std::fs::create_dir(&gone).unwrap();
+
+    let request = ask(&mut ws, Some(&thread), &gone, &print_and_exit("never", 0)).await;
+    std::fs::remove_dir(&gone).unwrap();
+    let refused = approve_and_start(&mut ws, &request).await;
+    assert_eq!(refused["type"], "terminal.start.error", "{refused}");
+
+    let all = wait_for_result(&mut ws, &thread, 1).await;
+    let kinds: Vec<&str> = all.iter().map(|m| m["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["command", "command_output"]);
+    assert!(
+        !all[1]["metadata"]["error"].as_str().unwrap().is_empty(),
+        "{}",
+        all[1]
+    );
+    assert!(all[1]["metadata"]["exit_code"].is_null());
+    // The chat is free again.
+    let got = ok(&mut ws, "thread.get", json!({"thread_id": thread})).await;
+    assert_eq!(got["command_running"], false);
+    let next = send(
+        &mut ws,
+        &thread,
+        "op-after-fail",
+        &print_and_exit("free", 0),
+    )
+    .await;
+    assert_eq!(next["type"], "thread.command.ok", "{next}");
+}
+
+#[tokio::test]
+async fn a_repeated_start_of_an_approved_command_runs_it_once() {
+    let home = TempDir::new().unwrap();
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let thread = new_thread(&mut ws, home.path()).await;
+
+    let request = ask(
+        &mut ws,
+        Some(&thread),
+        home.path(),
+        &print_and_exit("once-word", 0),
+    )
+    .await;
+    approve_and_start(&mut ws, &request).await;
+    wait_for_result(&mut ws, &thread, 1).await;
+    let which =
+        json!({"request_id": request["request_id"], "command_hash": request["command_hash"]});
+    rpc(&mut ws, "terminal.start", which).await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let all = messages(&mut ws, &thread).await;
+    assert_eq!(
+        all.iter().filter(|m| m["kind"] == "command").count(),
+        1,
+        "{all:?}"
+    );
+    assert_eq!(
+        all.iter().filter(|m| m["kind"] == "command_output").count(),
+        1,
+        "{all:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_command_that_went_back_to_waiting_can_be_declined() {
+    let home = TempDir::new().unwrap();
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let thread = new_thread(&mut ws, home.path()).await;
+    let long = if cfg!(windows) {
+        "Start-Sleep -Seconds 60"
+    } else {
+        "sleep 60"
+    };
+    send(&mut ws, &thread, "op-busy-decline", long).await;
+    let request = ask(
+        &mut ws,
+        Some(&thread),
+        home.path(),
+        &print_and_exit("declined-word", 0),
+    )
+    .await;
+    let refused = approve_and_start(&mut ws, &request).await;
+    assert_eq!(refused["type"], "terminal.start.error", "{refused}");
+
+    let mut decline =
+        json!({"request_id": request["request_id"], "command_hash": request["command_hash"]});
+    decline["decision"] = json!("declined");
+    let declined = rpc(&mut ws, "approval.decide", decline).await;
+    assert_eq!(declined["type"], "approval.decide.ok", "{declined}");
+    ok(&mut ws, "thread.command.stop", json!({"thread_id": thread})).await;
+    wait_for_result(&mut ws, &thread, 1).await;
+    let all = messages(&mut ws, &thread).await;
+    assert!(
+        !all.iter().any(|m| m["content"]
+            .as_str()
+            .unwrap_or("")
+            .contains("declined-word")),
+        "a declined command never runs"
+    );
+}

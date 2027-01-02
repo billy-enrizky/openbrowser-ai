@@ -1,4 +1,4 @@
-export const INSPECTOR_TABS = ["Browser", "Files", "Changes", "Terminal", "Workers", "Side chat"] as const;
+export const INSPECTOR_TABS = ["Files", "Changes", "Workers", "Side chat"] as const;
 
 export type InspectorTab = (typeof INSPECTOR_TABS)[number];
 

@@ -143,7 +143,7 @@ describe("naming a thread", () => {
   async function mount(thread: WorkspaceThread, messages: ThreadMessage[]) {
     const broker = brokerWith(messages);
     act(() => {
-      root.render(<ThreadsView broker={broker} thread={thread} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+      root.render(<ThreadsView broker={broker} thread={thread} onRefresh={vi.fn()} onOpenWorkers={vi.fn()} />);
     });
     await settle();
     return broker;

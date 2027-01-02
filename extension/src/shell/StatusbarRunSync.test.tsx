@@ -172,7 +172,6 @@ describe("statusbar run state sync from the composer", () => {
           broker={broker}
           thread={makeThread()}
           onRefresh={vi.fn()}
-          onRunTerminal={vi.fn()}
           onOpenWorkers={vi.fn()}
           onRunChange={onRunChange}
         />,

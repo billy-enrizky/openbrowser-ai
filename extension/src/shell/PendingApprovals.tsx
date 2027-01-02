@@ -25,30 +25,32 @@ export function belongsToChat(request: ApprovalRequest, threadId: string | null)
  * Commands that wait for the person, shown above the text box of their chat. Shows nothing when none waits.
  * Approve and Decline are buttons and nothing else approves: Enter in the text box sends a message.
  */
-export function PendingApprovals({ broker, threadId, focusRequestId, skipRequestId }: {
+export function PendingApprovals({ broker, threadId, focusRequestId }: {
   broker: BrokerClient;
   /** The open chat. Commands of other chats stay hidden here, they wait in their own chat. */
   threadId: string | null;
   focusRequestId?: string | null;
-  /** A command that has its own buttons somewhere else. */
-  skipRequestId?: string | null;
 }) {
   const [requests, setRequests] = useState<ApprovalRequest[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  // An approved command whose program did not start. The broker has spent that approval, so nothing
-  // is left to show but this card, which stays until the person closes it.
+  // An approved command whose program did not start and that the broker does not hold any more.
+  // The approval is used up, so nothing is left to show but this card, which stays until the person closes it.
   const [notStarted, setNotStarted] = useState<Array<{ request: ApprovalRequest; reason: string }>>([]);
   const cards = useRef(new Map<string, HTMLDivElement>());
   const focusedFor = useRef<string | null>(null);
 
-  const load = async () => {
+  /** The commands that wait now, or null when the broker could not say. */
+  const load = async (): Promise<ApprovalRequest[] | null> => {
     try {
       const result = await broker.request("approval.list");
-      setRequests(((result?.approvals ?? []) as ApprovalRequest[]).filter(approvalPending));
+      const waiting = ((result?.approvals ?? []) as ApprovalRequest[]).filter(approvalPending);
+      setRequests(waiting);
       setError(null);
+      return waiting;
     } catch (caught) {
       setError(userErrorMessage(caught, "Could not load the commands that wait for you."));
+      return null;
     }
   };
   useEffect(() => {
@@ -77,18 +79,24 @@ export function PendingApprovals({ broker, threadId, focusRequestId, skipRequest
       setBusy(null);
       return;
     }
+    let refused: string | null = null;
     if (decision === "approved") {
       try {
         await broker.request("terminal.start", which);
       } catch (caught) {
-        setNotStarted((current) => [...current, { request, reason: whyItDidNotStart(caught) }]);
+        refused = whyItDidNotStart(caught);
       }
     }
-    await load();
+    const waiting = await load();
+    // A chat that was busy sends the command back to waiting: its own card is back, with both buttons.
+    // A program that could not start has used the approval up, so only this card can still say so.
+    if (refused !== null && !waiting?.some((item) => item.request_id === request.request_id)) {
+      setNotStarted((current) => [...current, { request, reason: refused }]);
+    }
     setBusy(null);
   };
 
-  const shown = requests.filter((request) => request.request_id !== skipRequestId && belongsToChat(request, threadId));
+  const shown = requests.filter((request) => belongsToChat(request, threadId));
   const failed = notStarted.filter((item) => belongsToChat(item.request, threadId));
   if (!error && shown.length === 0 && failed.length === 0) return null;
   return (

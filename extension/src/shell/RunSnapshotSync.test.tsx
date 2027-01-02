@@ -197,7 +197,7 @@ describe("run snapshot ordering", () => {
     const { broker, emit } = makeEventBroker(baseHandler(run));
     await act(async () => {
       root.render(
-        <ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />,
+        <ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onOpenWorkers={vi.fn()} />,
       );
     });
     await settle();
@@ -254,7 +254,7 @@ describe("run snapshot ordering", () => {
     const { broker, emit } = makeEventBroker(handler);
     await act(async () => {
       root.render(
-        <ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />,
+        <ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onOpenWorkers={vi.fn()} />,
       );
     });
     await settle();

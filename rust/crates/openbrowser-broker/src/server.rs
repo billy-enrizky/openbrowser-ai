@@ -164,6 +164,8 @@ pub struct BrokerState {
     pub tab_audits: TabActionAuditLedger,
     /// The command that each thread runs after a "!".
     pub thread_commands: crate::thread_commands::ThreadCommands,
+    /// The chat and the command of each approved request that was started for a chat.
+    pub chat_commands: HashMap<String, (String, String)>,
     pub threads: ThreadAndQueueStore,
     pub projects: ProjectManager,
     pub imports: HarnessImportManager,
@@ -434,6 +436,7 @@ impl BrokerState {
             registry,
             tab_audits,
             thread_commands: Default::default(),
+            chat_commands: HashMap::new(),
             threads,
             projects,
             imports,
@@ -5527,10 +5530,83 @@ async fn start_command(
     request_id: &str,
     hash: Option<&str>,
 ) -> Result<Value, (String, String)> {
-    let approved = {
-        let mut tm = terminals.lock().await;
-        tm.consume_approved(request_id, hash).map_err(map_err)?
+    use crate::thread_commands as typed;
+    // A command that belongs to a chat leaves its command and its result in that chat, like a
+    // command typed after "!". The chat runs one at a time: when it is busy the command goes back to
+    // waiting for the person, and nothing is used up.
+    let in_chat = {
+        let tm = terminals.lock().await;
+        let request = tm.peek_approval(request_id).map_err(map_err)?;
+        typed::approved_in(request).map(|thread_id| {
+            (
+                thread_id.to_string(),
+                typed::command_line(request),
+                request.cwd.clone(),
+            )
+        })
     };
+    let mut chat_command = None;
+    if let Some((thread_id, line, cwd)) = in_chat {
+        let mut s = state.lock().await;
+        if s.threads.threads.contains_key(&thread_id) {
+            let command_id = new_id();
+            if let Err(reason) = s.thread_commands.apply(
+                &thread_id,
+                &typed::Event::Begin {
+                    command_id: command_id.clone(),
+                },
+            ) {
+                drop(s);
+                terminals.lock().await.reopen_approval(request_id);
+                return Err(("invalid_request".to_string(), reason));
+            }
+            if let Err(reason) = save_command_message(
+                &mut s,
+                &thread_id,
+                typed::KIND_COMMAND,
+                &line,
+                typed::command_metadata(&command_id, &cwd),
+            ) {
+                let _ = s.thread_commands.apply(
+                    &thread_id,
+                    &typed::Event::Ended {
+                        command_id: command_id.clone(),
+                    },
+                );
+                return Err(map_err(reason));
+            }
+            chat_command = Some((thread_id, command_id));
+        }
+    }
+    let spent = {
+        let mut tm = terminals.lock().await;
+        tm.consume_approved(request_id, hash)
+    };
+    let approved = match spent {
+        Ok(approved) => approved,
+        Err(reason) => {
+            if let Some((thread_id, command_id)) = chat_command {
+                let mut s = state.lock().await;
+                let _ = save_command_message(
+                    &mut s,
+                    &thread_id,
+                    typed::KIND_RESULT,
+                    "",
+                    typed::failure_metadata(&command_id, &reason),
+                );
+                let _ = s
+                    .thread_commands
+                    .apply(&thread_id, &typed::Event::Ended { command_id });
+            }
+            return Err(map_err(reason));
+        }
+    };
+    if let Some((thread_id, command_id)) = &chat_command {
+        state.lock().await.chat_commands.insert(
+            approved.request_id.clone(),
+            (thread_id.clone(), command_id.clone()),
+        );
+    }
     let terminal_id = new_id();
     let launch = {
         let s = state.lock().await;
@@ -5575,10 +5651,36 @@ async fn start_command(
             })
         })
     };
-    let rec = TerminalManager::start(terminals, launch, on_output, on_exit)
-        .await
-        .map_err(map_err)?;
+    let started = TerminalManager::start(terminals, launch, on_output, on_exit).await;
     let mut s = state.lock().await;
+    let rec = match started {
+        Ok(rec) => rec,
+        Err(reason) => {
+            // The program did not start, so the chat still gets the end of the story.
+            if let Some((thread_id, command_id)) = s.chat_commands.remove(request_id) {
+                let _ = save_command_message(
+                    &mut s,
+                    &thread_id,
+                    typed::KIND_RESULT,
+                    "",
+                    typed::failure_metadata(&command_id, &reason),
+                );
+                let _ = s
+                    .thread_commands
+                    .apply(&thread_id, &typed::Event::Ended { command_id });
+            }
+            return Err(map_err(reason));
+        }
+    };
+    if let Some((thread_id, command_id)) = s.chat_commands.get(request_id).cloned() {
+        let _ = s.thread_commands.apply(
+            &thread_id,
+            &typed::Event::Started {
+                command_id,
+                terminal_id: rec.terminal_id.clone(),
+            },
+        );
+    }
     let _ = s.emit_event("terminal.started", serde_json::to_value(&rec).unwrap());
     named_reply("terminal", &rec)
 }
@@ -5710,11 +5812,17 @@ async fn finish_typed_command(
     record: &crate::terminal::TerminalRecord,
 ) {
     use crate::thread_commands as typed;
-    let Some((thread_id, command_id)) = typed::owner(&record.provenance) else {
+    let mut s = state.lock().await;
+    let owner = typed::owner(&record.provenance).or_else(|| {
+        record
+            .request_id
+            .as_ref()
+            .and_then(|request_id| s.chat_commands.remove(request_id))
+    });
+    let Some((thread_id, command_id)) = owner else {
         return;
     };
     let (text, cut) = typed::result_text(record);
-    let mut s = state.lock().await;
     if s.threads.threads.contains_key(&thread_id) {
         let _ = save_command_message(
             &mut s,

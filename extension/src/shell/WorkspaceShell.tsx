@@ -5,10 +5,8 @@ import { BrandGlyph } from "../components/BrandGlyph";
 import { CommandPalette, type CommandAction } from "../components/CommandPalette";
 import { StarPrompt } from "../components/StarPrompt";
 import { Button, LoadingState } from "../components/ui";
-import { belongsToTerminalTab, endedByItself } from "../lib/typed-command";
 import { BrokerClient, MAX_ATTACHMENT_CONTENT_CHARS, startSelection, usageBreakdown, userErrorMessage, type Capabilities, type UsageBreakdown } from "../lib/protocol";
 import { captureTab, focusTab, listTabsAndWindows, readTab, type BrowserTab } from "../lib/chrome";
-import { createAuditedTab } from "../lib/tab-actions";
 import { flushPendingTabAudits, subscribePendingTabAuditCount, tabAuditOrigin } from "../lib/tab-audit";
 import { consumeUserBrowserRequestToken, safeActivityId } from "../lib/tab-activity";
 import { listDecoratedTabs } from "../lib/tab-aliases";
@@ -19,7 +17,7 @@ import { formatKeybinding, KEYBINDING_ACTIONS, KEYBINDING_LABELS, keybindingMatc
 import { isThemePreference, nextThemePreference, resolveTheme, type ResolvedTheme, type ThemePreference } from "../lib/theme";
 import { initWasmCore } from "../lib/wasm-core";
 import { clampInspectorWidth, clampThreadSidebarWidth, INSPECTOR_DEFAULT, THREAD_SIDEBAR_DEFAULT, useWorkspaceStore } from "../state/store";
-import { approvalPending, eventLabel, terminalOutputText, type ImportedSession, type Orchestrator, type Project, type Thread, type Worktree } from "../lib/workspace-types";
+import { approvalPending, eventLabel, type ImportedSession, type Orchestrator, type Project, type Thread, type Worktree } from "../lib/workspace-types";
 import { workerCountsByThread } from "./OrchestratorPanel";
 import { initialOverlayState, overlayBlocksShortcuts, overlayIsOpen, overlayReducer, type WorkspaceOverlay } from "./overlayState";
 import { isViewId, type ViewId } from "./view-types";
@@ -166,7 +164,7 @@ function readWorkspaceUrl() {
   return {
     view: isViewId(view) ? view : "threads",
     inspectorOpen: inspectorTab !== null,
-    inspectorTab: inspectorTab ?? "Browser",
+    inspectorTab: inspectorTab ?? "Files",
     threadId: params.get("thread"),
     threadQuery: params.get("threadQ") ?? "",
   };
@@ -418,7 +416,7 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
     else openInspector(inspectorTab);
   }, [closeInspector, inspectorOpen, inspectorTab, openInspector]);
 
-  const stopActiveTerminal = useCallback(async () => {
+  const stopActiveRun = useCallback(async () => {
     if (stoppingRun) return;
     if (runState.runId && !["idle", "completed", "failed", "stopped"].includes(runState.status)) {
       setStoppingRun(true);
@@ -435,23 +433,7 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
       }
       return;
     }
-    const terminal = useWorkspaceStore.getState().terminal;
-    if (!terminal) {
-      toast.error("No active run to stop");
-      return;
-    }
-    setStoppingRun(true);
-    try {
-      const stop = await broker.request("terminal.stop", { terminal_id: terminal.terminal_id });
-      useWorkspaceStore.getState().setStop(stop);
-      useWorkspaceStore.getState().appendLog(`Stop verified. Process group alive: ${stop.process_group_alive}. Leader alive: ${stop.leader_alive}. Escaped processes alive: ${stop.escaped_processes_alive ?? false}. Ownership: ${stop.ownership ?? "unknown"}`);
-      if (stop.process_group_alive || stop.leader_alive) toast.error("Process tree is still alive");
-      else toast.success("Terminal stopped and process tree is gone");
-    } catch (error) {
-      toast.error(userErrorMessage(error, "Stop failed"));
-    } finally {
-      setStoppingRun(false);
-    }
+    toast.error("No active run to stop");
   }, [broker, runState.runId, runState.status, stoppingRun]);
 
   const reviewFirstPending = useCallback(async () => {
@@ -472,17 +454,6 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
       toast.error(userErrorMessage(error, "Could not load approvals"));
     }
   }, [broker, navigate]);
-
-  const createBrowserTab = useCallback(async () => {
-    try {
-      const tab = await createAuditedTab(broker);
-      const result = await listTabsAndWindows(useWorkspaceStore.getState().scope);
-      useWorkspaceStore.getState().setTabs(result.tabs, result.windows);
-      toast.success(`Browser tab ${tab.id} created`);
-    } catch (error) {
-      toast.error(userErrorMessage(error, "Could not create browser tab"));
-    }
-  }, [broker]);
 
   const ensureSkillsPreinstalled = useCallback(async () => {
     if (skillsPreinstalledRef.current) return;
@@ -688,23 +659,7 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
         useWorkspaceStore.getState().setPreferences(event.payload as Record<string, unknown>);
         return;
       }
-      if (event.event === "terminal.output") {
-        const terminalId = String(event.payload.terminal_id ?? "");
-        const text = terminalOutputText(event.payload);
-        if (terminalId && text) useWorkspaceStore.getState().appendTerminalOutput(terminalId, text);
-        const current = useWorkspaceStore.getState().terminal;
-        if (current && current.terminal_id === terminalId) {
-          useWorkspaceStore.getState().appendOutput(text);
-        }
-      }
-      if (event.event === "approval.cancelled") {
-        const requestId = String(event.payload.request_id ?? "");
-        const current = useWorkspaceStore.getState().terminalRequest;
-        if (current && current.request_id === requestId) {
-          useWorkspaceStore.getState().setTerminalRequest(null);
-        }
-        void refreshApprovals();
-      }
+      if (event.event === "approval.cancelled") void refreshApprovals();
       if (AGENT_CHANGE_EVENTS.has(event.event) && (!("state" in event.payload) || event.payload.state === "done")) {
         void loadCapabilities();
       }
@@ -731,26 +686,6 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
             ...current,
             usage: usageBreakdown(event.payload.usage as Record<string, unknown> | undefined),
           }));
-        }
-      } else if (event.event === "terminal.started") {
-        const provenance = event.payload.provenance as Record<string, unknown> | undefined;
-        if (belongsToTerminalTab(provenance)) {
-          useWorkspaceStore.getState().setTerminal({
-            terminal_id: String(event.payload.terminal_id ?? ""),
-            pid: Number(event.payload.pid),
-            pgid: Number(event.payload.pgid),
-            started_at_ms: Number(event.ts),
-          });
-          setRunState({ status: "terminal-running" });
-        }
-      } else if (event.event === "terminal.stopped" || event.event === "terminal.exited") {
-        setRunState((current) => current.status.startsWith("terminal") ? { status: "idle" } : current);
-        // A command that ends by itself leaves the Terminal tab free for the next one.
-        // A stop by the person keeps its receipt on screen until the next request.
-        const ended = useWorkspaceStore.getState();
-        if (event.event === "terminal.exited" && endedByItself(ended, String(event.payload.terminal_id ?? ""))) {
-          ended.setTerminal(null);
-          ended.setTerminalRequest(null);
         }
       }
       if (event.event !== "terminal.output") {
@@ -1039,7 +974,6 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
     openOverlay("settings");
   };
   const toggleThreads = () => setThreadListOpen((open) => !open);
-  const toggleTerminal = () => (inspectorOpen && inspectorTab === "Terminal" ? closeInspector() : openInspector("Terminal"));
   const hint = (label: string, action: KeybindingAction) => `${label} (${formatKeybinding(keybindings[action])})`;
 
   const openThread = (threadId: string) => {
@@ -1057,9 +991,7 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
     { id: "settings", label: KEYBINDING_LABELS.openSettings, shortcut: formatKeybinding(keybindings.openSettings), run: () => openSettings() },
     { id: "shortcuts", label: KEYBINDING_LABELS.showShortcuts, shortcut: formatKeybinding(keybindings.showShortcuts), run: () => openSettings("shortcuts") },
     { id: "threads-panel", label: threadListOpen ? "Hide threads" : "Show threads", shortcut: formatKeybinding(keybindings.toggleThreads), run: toggleThreads },
-    { id: "terminal", label: KEYBINDING_LABELS.toggleTerminal, shortcut: formatKeybinding(keybindings.toggleTerminal), run: toggleTerminal },
     { id: "sidebar", label: inspectorOpen ? "Hide the right sidebar" : "Show the right sidebar", run: toggleInspector },
-    { id: "new-browser-tab", label: "New browser tab", run: createBrowserTab },
     ...(waitingCommands ? [{ id: "approve", label: "Show the command that waits for you", run: reviewFirstPending }] : []),
     { id: "theme", label: theme === "dark" ? "Light theme" : "Dark theme", run: () => setTheme(nextThemePreference(theme)) },
   ];
@@ -1090,7 +1022,6 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
     newThread: openNewThread,
     openSettings: () => openSettings(),
     toggleThreads,
-    toggleTerminal,
     showShortcuts: () => openSettings("shortcuts"),
   };
   const onShortcut = (event: KeyboardEvent) => {
@@ -1113,8 +1044,8 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
     return () => window.removeEventListener("keydown", listener);
   }, []);
 
-  const canStop = Boolean(store.terminal && !store.stop) || Boolean(runState.runId && !["idle", "completed", "failed", "stopped"].includes(runState.status));
-  const runWords = store.terminal && !store.stop ? "A command is running" : RUN_WORDS[runState.status] ?? "The agent is working";
+  const canStop = Boolean(runState.runId && !["idle", "completed", "failed", "stopped"].includes(runState.status));
+  const runWords = RUN_WORDS[runState.status] ?? "The agent is working";
 
   const finishSetup = useCallback(async () => {
     await loadCapabilities();
@@ -1256,7 +1187,7 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
               />
             ) : null}
             {activeView === "threads" && showReminder ? <SetupReminder onResume={() => void setup.resume()} /> : null}
-            {activeView === "threads" && !showReminder ? <ThreadsView key={activeThreadId ?? "none"} broker={broker} thread={activeThread} focusRequestId={reviewApprovalId} onNeedsSetup={needsSetup} onRefresh={refreshThreads} onRunTerminal={() => openInspector("Terminal")} onOpenWorkers={() => openInspector("Workers")} onOpenBrowser={() => openInspector("Browser")} onRunChange={(run) => setRunState({ status: run.status, runId: run.run_id, usage: usageBreakdown(run.usage) })} /> : null}
+            {activeView === "threads" && !showReminder ? <ThreadsView key={activeThreadId ?? "none"} broker={broker} thread={activeThread} focusRequestId={reviewApprovalId} onNeedsSetup={needsSetup} onRefresh={refreshThreads} onOpenWorkers={() => openInspector("Workers")} onRunChange={(run) => setRunState({ status: run.status, runId: run.run_id, usage: usageBreakdown(run.usage) })} /> : null}
             {activeView === "automations" ? <AutomationsView broker={broker} onOpenThread={(threadId) => { openThread(threadId); void refreshThreads(); }} /> : null}
             {activeView === "history" ? <HistoryView key={historyQuery} broker={broker} initialQuery={historyQuery} onOpenThread={(threadId) => { openThread(threadId); void refreshThreads(); }} /> : null}
           </ViewErrorBoundary>
@@ -1269,7 +1200,7 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
         <span data-testid="connection-status" data-status={status}>{CONNECTION_WORDS[status] ?? status}</span>
         <span className="statusbar-run" data-testid="run-status" data-status={runState.status}>{runWords}</span>
         <span className="statusbar-spacer" aria-hidden="true" />
-        {canStop ? <Button variant="ghost" size="sm" onClick={() => void stopActiveTerminal()} loading={stoppingRun}>Stop</Button> : null}
+        {canStop ? <Button variant="ghost" size="sm" onClick={() => void stopActiveRun()} loading={stoppingRun}>Stop</Button> : null}
         {status === "connected" || status === "disconnected" ? null : <Button variant="ghost" size="sm" onClick={() => void broker.resume()} loading={status === "connecting" || status === "reconnecting"}>Connect again</Button>}
           </footer>
         </>

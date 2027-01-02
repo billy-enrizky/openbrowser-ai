@@ -384,6 +384,23 @@ impl TerminalManager {
         Ok(req.clone())
     }
 
+    /// The request as it stands, without using it up.
+    pub fn peek_approval(&self, request_id: &str) -> Result<&ApprovalRequest, String> {
+        self.approvals
+            .get(request_id)
+            .ok_or_else(|| "unknown approval request".to_string())
+    }
+
+    /// The start was refused before the approval was used: the command waits for the person again,
+    /// so its card comes back and they can run it later or decline it.
+    pub fn reopen_approval(&mut self, request_id: &str) {
+        if let Some(req) = self.approvals.get_mut(request_id) {
+            if req.status == "approved" {
+                req.status = "pending".into();
+            }
+        }
+    }
+
     pub fn consume_approved(
         &mut self,
         request_id: &str,

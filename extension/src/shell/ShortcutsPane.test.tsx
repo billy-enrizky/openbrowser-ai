@@ -42,7 +42,7 @@ describe("shortcuts in Settings", () => {
     expect(button("newThread").textContent).toBe("\u21e7\u2318O");
     expect(container.textContent).toContain("Stop the agent");
     expect(container.textContent).toContain("Esc");
-    expect(container.querySelectorAll("button[data-testid^=shortcut-]")).toHaveLength(6);
+    expect(container.querySelectorAll("button[data-testid^=shortcut-]")).toHaveLength(5);
     expect(container.querySelector("[data-testid=shortcuts-reset]")).toBeNull();
   });
 

@@ -637,10 +637,8 @@ describe("the example, the tour and settings", () => {
     await press("b");
     expect(body().threadList).toBe(before);
 
-    await press("j");
-    expect(body().inspector).toBe("open");
-    expect(container.querySelector("[role=tab][aria-selected=true]")?.textContent).toContain("Terminal");
-    await press("j");
+    // Ctrl+J opened the Terminal tab, which is gone: the key does nothing now.
+    expect(await press("j")).toBe(false);
     expect(body().inspector).toBe("closed");
 
     expect(await press("b", { altKey: true })).toBe(false);

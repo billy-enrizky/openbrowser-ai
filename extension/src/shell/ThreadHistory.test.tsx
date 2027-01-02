@@ -48,7 +48,7 @@ describe("long conversations", () => {
   const button = () => Array.from(container.querySelectorAll("button")).find((item) => item.textContent === "Show earlier messages");
   const click = () => act(async () => button()?.click());
   const open = (client: BrokerClient, id: string) => act(async () => {
-    root.render(<ThreadsView broker={client} thread={threadOf(id)} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+    root.render(<ThreadsView broker={client} thread={threadOf(id)} onRefresh={vi.fn()} onOpenWorkers={vi.fn()} />);
   });
 
   beforeEach(() => {
