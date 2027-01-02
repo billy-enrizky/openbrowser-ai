@@ -35,13 +35,13 @@
 
 The benchmark measures OpenBrowser render modes on deterministic local pages. The harness uses no external network, cloud browser, or LLM.
 
-Cohort last updated: December 30, 2026.
+Cohort last updated: January 2, 2027.
 
-The current cohort is OpenBrowser `0.1.268`. Sections 2.1 and 2.2 carry the current 0.1.268 eight-arm latency and resource results. Sections 2.3 through 2.14 are retained historical sweeps on older builds, including the 0.1.185 and 0.1.189 cohorts. The latency lane runs the Python `scrape_page` source path at measured source commit `5cbb5269`; the latency artifact records the source manifest string `0.1.267` from that commit. The resource lane runs the native candidate binary (SHA-256 `f2e5887b`). Scraping comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.11`, Playwright CLI `0.1.27`, Playwright MCP `0.0.88`, and ego lite `0.6.5.36`. The render path uses QuickJS `0.15.0`.
+The current cohort is OpenBrowser `0.1.273`. Sections 2.1 and 2.2 carry the current 0.1.273 ten-arm latency and resource results. Sections 2.3 through 2.14 are retained historical sweeps on older builds, including the 0.1.185 and 0.1.189 cohorts. The latency lane runs the Python `scrape_page` source path at measured source commit `5b605746`; the latency artifact records the source manifest string `0.1.272` from that commit. The resource lane runs the native candidate binary (SHA-256 `6c9aaf1b`). Scraping comparators are Firecrawl Local `0.1.1`, Lightpanda `1.0.11`, Playwright CLI `0.1.27`, Playwright MCP `0.0.88`, and ego lite `0.6.5.36`. Blood Browser `0.1.12` and bareweb `0.1.0` are own-engine reference bars. The render path uses QuickJS `0.15.0`.
 
-Every Chromium-based latency arm in the measured 0.1.268 cohort uses Chrome for Testing `159.0.8154.112`. The OpenBrowser resource fallback uses the Playwright headless shell at the same version. Firecrawl Local and both Playwright resource arms use Chrome for Testing.
+Every Chromium-based latency arm in the measured 0.1.273 cohort uses Chrome for Testing `159.0.8154.112`. The OpenBrowser resource fallback uses the Playwright headless shell at the same version. Firecrawl Local and both Playwright resource arms use Chrome for Testing.
 
-The cohort has no published wheel hash: it measured the source candidate and its native benchmark binary. Raw artifacts preserve the measured version strings, measured source commit `5cbb5269`, and release source commit `5cbb5269`. Lane load peaks were `1.352` for the latency lane and `1.352` for the resource lane against the `4.0` threshold. Both lanes ran on `x86_64`, `Linux-7.0.0-1018-aws-x86_64-with-glibc2.39`, Python `3.12.3`.
+The cohort has no published wheel hash: it measured the source candidate and its native benchmark binary. Raw artifacts preserve the measured version strings, measured source commit `5b605746`, and release source commit `5b605746`. Lane load peaks were `2.054` for the latency lane and `1.970` for the resource lane against the `4.0` threshold. Both lanes ran on `x86_64`, `Linux-7.0.0-1020-azure-x86_64-with-glibc2.39`, Python `3.12.3`.
 
 The OpenBrowser resource rows use native HTTP for the three static tasks. The two JavaScript tasks use the embedded QuickJS DOM. Unsupported pages use the pinned Playwright headless shell `159.0.8154.112` as the fallback.
 
@@ -64,42 +64,42 @@ The OpenBrowser resource rows use native HTTP for the three static tasks. The tw
 
 The latency table lists the interfaces measured in the cohort. Bold marks the lowest p50 in a row. Each cell also lists p95.
 
-The [comparison page](https://docs.openbrowser.me/comparison) shows all eight arms and uses a green background for the lower p50 or resource median. Its latency and resource tabs use interleaved arm order.
+The [comparison page](https://docs.openbrowser.me/comparison) shows all ten arms and uses a green background for the lower p50 or resource median. Its latency and resource tabs use interleaved arm order.
 
 ### 2.1. Scraping latency
 
-Each cell is p50 / p95 task time in milliseconds. Eight arms, five tasks, five scored samples after one warmup run, interleaved.
+Each cell is p50 / p95 task time in milliseconds. Ten arms, five tasks, five scored samples after one warmup run, interleaved.
 
-All 175 measured samples passed the complete ordered oracles. The lane ran on OpenBrowser `0.1.268`.
+All 225 measured samples passed the complete ordered oracles. The lane ran on OpenBrowser `0.1.273`.
 
-| Task | OpenBrowser full | OpenBrowser lightweight | OpenBrowser no-render | Firecrawl Local | Lightpanda | Playwright CLI | Playwright MCP | ego lite |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `static_article` | 1.36 / 1.83 | 1.41 / 1.50 | **1.31 / 1.92** | 2.32 / 2.60 | 190.43 / 230.17 | 273.27 / 278.82 | 28.09 / 36.16 | 583.77 / 721.66 |
-| `pagination` | **4.84 / 6.58** | 4.96 / 5.08 | 5.33 / 6.08 | 6.74 / 7.78 | 1035.09 / 1231.95 | 562.28 / 574.83 | 304.15 / 309.88 | 1010.90 / 1310.54 |
-| `table` | **2.00 / 2.44** | 2.10 / 2.43 | 2.10 / 2.60 | 5.11 / 5.44 | 186.06 / 204.91 | 300.65 / 305.54 | 47.81 / 51.47 | 607.90 / 706.87 |
-| `js_list` | 3.79 / 4.41 | **3.75 / 9.75** | 4.07 / 5.63 | 564.64 / 570.23 | 181.39 / 367.66 | 311.56 / 325.12 | 58.47 / 64.15 | 582.13 / 653.75 |
-| `asset_heavy` | 2.33 / 2.60 | 2.28 / 3.32 | **1.92 / 3.46** | 586.59 / 592.87 | 231.23 / 495.15 | 337.97 / 342.28 | 69.53 / 77.87 | 695.31 / 767.22 |
+| Task | OpenBrowser full | OpenBrowser lightweight | OpenBrowser no-render | Firecrawl Local | Lightpanda | Playwright CLI | Playwright MCP | ego lite | Blood Browser | bareweb |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `static_article` | **1.72 / 2.07** | 1.75 / 1.99 | 1.87 / 1.95 | 2.44 / 2.82 | 128.06 / 133.30 | 394.77 / 399.36 | 40.51 / 45.37 | 583.77 / 721.66 | 8.26 / 9.47 | 5.97 / 9.61 |
+| `pagination` | **6.54 / 7.56** | 6.60 / 6.72 | 6.75 / 7.09 | 8.47 / 8.99 | 615.61 / 671.33 | 730.82 / 764.52 | 322.18 / 387.83 | 1010.90 / 1310.54 | 19.19 / 19.83 | 11.83 / 12.53 |
+| `table` | 2.67 / 2.98 | **2.63 / 3.09** | 2.69 / 3.10 | 6.66 / 8.92 | 132.12 / 137.42 | 426.98 / 437.95 | 66.57 / 68.93 | 607.90 / 706.87 | 5.71 / 6.04 | 3.84 / 4.24 |
+| `js_list` | 5.46 / 6.39 | **5.20 / 6.99** | 5.50 / 8.97 | 584.87 / 592.12 | 128.60 / 141.07 | 441.92 / 466.72 | 78.87 / 81.26 | 582.13 / 653.75 | 7.46 / 7.75 | 6.06 / 6.33 |
+| `asset_heavy` | 4.11 / 4.74 | 3.71 / 5.37 | **3.17 / 4.85** | 622.67 / 632.62 | 139.84 / 200.11 | 478.63 / 492.03 | 89.47 / 117.40 | 695.31 / 767.22 | 7.58 / 7.85 | 6.28 / 6.43 |
 
 OpenBrowser uses the namespace `scrape_page` helper with automatic HTTP or browser selection. Playwright uses its scripted MCP and CLI interfaces. Firecrawl Local uses its local service. Lightpanda uses its own engine.
 
-All Chromium-based latency paths in the 0.1.268 cohort use Chrome for Testing `159.0.8154.112`. Lightpanda uses its own engine. Persistent-session arms start before timing. Lightpanda starts a fresh process per fetch inside the timed interval, so pagination includes five process startups.
+All Chromium-based latency paths in the 0.1.273 cohort use Chrome for Testing `159.0.8154.112`. Lightpanda uses its own engine. Persistent-session arms start before timing. Lightpanda starts a fresh process per fetch inside the timed interval, so pagination includes five process startups.
 
 HTTP handles the static article, pagination, and table tasks. The browser handles the JavaScript list and asset-heavy tasks. Playwright uses Chrome for every task.
 
-Each OpenBrowser mode wins 25 of 25 p50 groups and 25 of 25 p95 groups over five paired scraping comparators. On the paired sample ledger, each OpenBrowser mode wins 25 of 25 pairs against every paired-sample comparator.
+Each OpenBrowser mode wins 20 of 20 p50 groups and 20 of 20 p95 groups over the four paired scraping comparators, and 25 of 25 pairs against each of those four comparators. Against the own-engine reference bars, OpenBrowser full wins 25 of 25 pairs against Blood Browser and 24 of 25 against bareweb; OpenBrowser lightweight wins 25 of 25 against Blood Browser and 23 of 25 against bareweb; OpenBrowser no-render wins 23 of 25 against Blood Browser and 23 of 25 against bareweb. The all-arm count is 35 of 35 p50 groups for each OpenBrowser mode; p95 is 34 of 35 for OpenBrowser full and lightweight and 33 of 35 for OpenBrowser no-render, because bareweb holds the lowest `js_list` p95 and Blood Browser is also faster than OpenBrowser no-render there.
 
-The raw run record pins host load at lane start and end. Interleaving rotates arm order so slow host-load changes affect all arms. The raw run record pins the browser, comparator binaries, cleanup proof, and source commit.
+The raw run record pins host load at lane start and end. Interleaving rotates arm order so slow host-load changes affect all arms. The raw run record pins the browser, comparator binaries, cleanup proof, and source commit. Host load was `1.35`, `1.752`, and `1.096` at lane start and `1.97`, `1.89`, and `1.174` at the end.
 
 `asset_heavy` contains 20 images, 2 stylesheets, a web font, and 20 JavaScript-rendered headlines. Its oracle checks only the 20 headlines. The table measures task completion under each configured render policy. It makes no claim of equal subresource loading.
 
 Raw observations:
 
-- [results-scraping-latency-nine-arm-ob263-2026-12-30.json](results/results-scraping-latency-nine-arm-ob263-2026-12-30.json)
-- [results-scraping-latency-nine-arm-ob263-2026-12-30.jsonl](results/results-scraping-latency-nine-arm-ob263-2026-12-30.jsonl)
+- [results-scraping-latency-nine-arm-ob273-2027-01-02.json](results/results-scraping-latency-nine-arm-ob273-2027-01-02.json)
+- [results-scraping-latency-nine-arm-ob273-2027-01-02.jsonl](results/results-scraping-latency-nine-arm-ob273-2027-01-02.jsonl)
 
 ### 2.2. Scraping resource lane
 
-This lane measures each interface's service process tree where declared on OpenBrowser `0.1.268`. Lightpanda uses its child maximum.
+This lane measures each interface's service process tree where declared on OpenBrowser `0.1.273`. Lightpanda uses its child maximum.
 
 The OpenBrowser render modes run in the native scrape worker. Static HTTP work stays in that process. Supported JavaScript pages run in the embedded QuickJS DOM.
 
@@ -115,24 +115,24 @@ Lightpanda declares no service root. Its published CPU cell is the live-tree fal
 
 The published scoreboard uses the declared method fields. OpenBrowser, Firecrawl Local, and Playwright use service-tree RSS and CPU. Lightpanda uses cumulative child maximum RSS and live-tree CPU fallback.
 
-Under those fields the all-arm scoreboard has 300 cells: 300 OpenBrowser wins, 0 losses, 0 ties, 0 unknowns, and 0 validation errors. The paired scoreboard has 240 cells: 240 wins, 0 losses, 0 ties, 0 unknowns, and 0 validation errors. Against each comparator the scoreboard contains 60 comparisons: 60 wins against Firecrawl Local, 60 wins against Lightpanda, 60 wins against Playwright CLI, 60 wins against Playwright MCP, and 60 wins against ego lite. Against Playwright combined, all 120 comparisons win.
+Under those fields the all-arm scoreboard has 420 cells: 413 OpenBrowser wins, 7 losses, 0 ties, 0 unknowns, and 0 validation errors. The paired scoreboard has 240 cells: 240 wins, 0 losses, 0 ties, 0 unknowns, and 0 validation errors. Against each paired comparator the scoreboard contains 60 comparisons: 60 wins against Firecrawl Local, 60 wins against Lightpanda, 60 wins against Playwright CLI, and 60 wins against Playwright MCP. Against Playwright combined, all 120 comparisons win.
 
-Every one of the 175 resource rows passed its exact oracle. Every group is 5/5, and cleanup completed.
+Every one of the 225 resource rows passed its exact oracle. Every group is 5/5, and cleanup completed.
 
-A resource comparison is one OpenBrowser mode, one task, one comparator arm, and one metric. The 240 paired comparisons are 3 modes, 5 tasks, 4 paired comparator arms, and 4 metrics: p50 latency, p95 latency, median RSS, and median CPU. The all-arm scoreboard covers all five scraping comparators and has 300 cells.
+A resource comparison is one OpenBrowser mode, one task, one comparator arm, and one metric. The 240 paired comparisons are 3 modes, 5 tasks, 4 paired comparator arms, and 4 metrics: p50 latency, p95 latency, median RSS, and median CPU. The all-arm scoreboard covers all seven scraping comparators and has 420 cells.
 
 The 240 comparisons span two engine classes. The native HTTP path covers the three static tasks. The QuickJS DOM covers `js_list` and `asset_heavy` for all three OpenBrowser modes.
 
 The three OpenBrowser resource columns execute the same HTTP/QuickJS path on these five fixtures. Collapsing those labels gives 80 of 80 unique-path comparisons over the paired comparators.
 
-OpenBrowser service-tree RSS has a `3.973 MiB` lowest task median and a `4.590 MiB` sample maximum. OpenBrowser service-tree CPU is `0.382` to `3.277 ms` median and `3.456 ms` sample maximum. Firecrawl Local service-tree RSS spans a `28.992 MiB` task median to a `3,047.605 MiB` task median. Playwright MCP service-tree RSS spans `1,241.035` to `1,343.152 MiB`; Playwright CLI spans `1,241.324` to `1,343.508 MiB`. Lightpanda publishes `121.555` to `122.445 MiB` RSS across tasks. ego lite spans `1,673.234` to `1,942.109 MiB` RSS and `562.673` to `1,114.961 ms` CPU.
+OpenBrowser service-tree RSS has a `3.551 MiB` lowest task median and a `3.836 MiB` sample maximum. OpenBrowser service-tree CPU is `0.821` to `5.466 ms` median and `7.035 ms` sample maximum. Firecrawl Local service-tree RSS spans a `27.102 MiB` task median to a `3,020.602 MiB` task median. Playwright MCP service-tree RSS spans `1,238.121` to `1,331.973 MiB`; Playwright CLI spans `1,234.988` to `1,327.711 MiB`. Lightpanda publishes `122.379 MiB` RSS across tasks. ego lite spans `1,673.234` to `1,942.109 MiB` RSS and `562.673` to `1,114.961 ms` CPU.
 
 This Linux cohort reads service CPU from schedstat in nanoseconds, so sub-millisecond OpenBrowser values are not rounded to `0.00 ms`. CPU is a sampled lower bound. The 50 ms sampler adds overhead. Use the scraping latency lane for clean task time.
 
 Raw data:
 
-- [results-scraping-resources-nine-arm-ob263-2026-12-30.json](results/results-scraping-resources-nine-arm-ob263-2026-12-30.json)
-- [results-scraping-resources-nine-arm-ob263-2026-12-30.jsonl](results/results-scraping-resources-nine-arm-ob263-2026-12-30.jsonl)
+- [results-scraping-resources-nine-arm-ob273-2027-01-02.json](results/results-scraping-resources-nine-arm-ob273-2027-01-02.json)
+- [results-scraping-resources-nine-arm-ob273-2027-01-02.jsonl](results/results-scraping-resources-nine-arm-ob273-2027-01-02.jsonl)
 
 ### 2.3. Latest-version resource sweep, 2026-12-10
 
@@ -534,6 +534,8 @@ Raw data:
 | Arm | Resource-lane engine | Render mode |
 | --- | --- | --- |
 | `firecrawl-local` | Firecrawl Local 0.1.1, `waitFor: 1` on `asset_heavy` only | service-managed |
+| `blood-browser` | Blood Browser 0.1.12 native CLI, built-in engine, default options | full |
+| `bareweb` | bareweb 0.1.0 headless dump with `--js` (QuickJS) | full |
 | `ego-lite` | ego lite 0.6.5.36 visible desktop app, bundled Chromium, default options | full |
 | `lightpanda` | Lightpanda 1.0.11 | no-render |
 | `openbrowser-full` | Native scrape worker: native HTTP for static tasks, QuickJS 0.15.0 DOM for supported JavaScript, Playwright headless shell 159.0.8154.112 fallback, `engine=auto` | full |
@@ -560,7 +562,7 @@ The worker uses the browser fallback for an unsupported script or API. It also u
 
 The fixture server records every request and response body size. The harness checks correctness before it counts latency. A failed run counts as a failure.
 
-This cohort uses OpenBrowser `0.1.268`, Firecrawl Local `0.1.1`, Lightpanda `1.0.11`, Playwright CLI `0.1.27`, Playwright MCP `0.0.88`, and ego lite `0.6.5.36`.
+This cohort uses OpenBrowser `0.1.273`, Firecrawl Local `0.1.1`, Lightpanda `1.0.11`, Playwright CLI `0.1.27`, Playwright MCP `0.0.88`, Blood Browser `0.1.12`, bareweb `0.1.0`, and ego lite `0.6.5.36`.
 
 ## 5. Run
 
