@@ -25,7 +25,6 @@ describe("the default shortcuts", () => {
       newThread: "Mod+Shift+O",
       openSettings: "Mod+,",
       toggleThreads: "Mod+B",
-      toggleTerminal: "Mod+J",
       showShortcuts: "Mod+/",
     });
   });
@@ -128,7 +127,7 @@ describe("saved shortcuts", () => {
   });
 
   it("allows two actions that changed places", () => {
-    const swapped = { commandPalette: "Mod+J", toggleTerminal: "Mod+K" };
+    const swapped = { commandPalette: "Mod+B", toggleThreads: "Mod+K" };
     expect(resolveKeybindings(swapped)).toEqual({ ...KEYBINDING_DEFAULTS, ...swapped });
   });
 });

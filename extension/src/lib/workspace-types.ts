@@ -374,11 +374,6 @@ export function eventLabel(event: string): string {
   return EVENT_LABELS[event] ?? words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-export function terminalOutputText(payload: Record<string, unknown> | undefined): string {
-  const value = payload?.data ?? payload?.chunk ?? "";
-  return typeof value === "string" ? value : "";
-}
-
 export interface ImportedHarness {
   id: string;
   name: string;

@@ -1,15 +1,8 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { CircleAlert, FileText, Focus, Globe, ListTree, Navigation, Pencil, Plus, ScrollText, X } from "lucide-react";
-import { Badge, Button } from "../components/ui";
+import { Badge } from "../components/ui";
 import type { BrowserTab } from "../lib/chrome";
-import {
-  normalizeTabActivity,
-  tabActivityActionLabel,
-  tabActivityActorLabel,
-  tabActivityTimeLabel,
-  type TabActivityAction,
-  type TabActivityItem,
-} from "../lib/tab-activity";
+import { normalizeTabActivity, tabActivityActionLabel, tabActivityActorLabel, tabActivityTimeLabel, type TabActivityAction, type TabActivityItem } from "../lib/tab-activity";
 
 const ACTIVITY_PREVIEW = 6;
 const ACTIVITY_EXPANDED = 24;
@@ -40,7 +33,6 @@ function ActivityRow({ item }: { item: TabActivityItem }) {
       data-actor={item.actor}
       data-action={item.action}
       data-outcome={item.outcome}
-      data-in-scope={item.in_scope === null ? "unknown" : item.in_scope ? "true" : "false"}
       data-run-bound={item.run_id ? "true" : "false"}
     >
       <span className={`thread-tab-actor thread-tab-actor-${item.actor}`}>{actor}</span>
@@ -54,8 +46,6 @@ function ActivityRow({ item }: { item: TabActivityItem }) {
           {item.window_id !== null ? <span className="thread-tab-window">Window {item.window_id}</span> : null}
         </span>
         <span className="thread-tab-activity-meta">
-          {item.in_scope === true ? <Badge tone="success">In scope</Badge> : null}
-          {item.in_scope === false ? <Badge tone="warning">Out of scope</Badge> : null}
           {item.outcome === "rejected" ? <Badge tone="danger">Blocked</Badge> : null}
           {item.outcome === "failed" ? <Badge tone="danger">Failed</Badge> : null}
           {scopeLabel ? <span className="thread-tab-scope-tag">{scopeLabel}</span> : null}
@@ -74,14 +64,12 @@ export function TabActivityPanel({
   threadId,
   activeRunId,
   runActive = false,
-  onOpenBrowser,
 }: {
   tabs: BrowserTab[];
   actions: Array<Record<string, unknown>>;
   threadId: string | null;
   activeRunId: string | null;
   runActive?: boolean;
-  onOpenBrowser?: () => void;
 }) {
   const [showAllActivity, setShowAllActivity] = useState(false);
 
@@ -109,11 +97,6 @@ export function TabActivityPanel({
             </span>
           </div>
         </div>
-        {onOpenBrowser ? (
-          <Button size="sm" variant="ghost" data-testid="thread-open-browser" onClick={onOpenBrowser}>
-            Open Browser
-          </Button>
-        ) : null}
       </header>
 
       {counts.total > 0 ? (

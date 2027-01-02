@@ -244,7 +244,6 @@ describe("ToolActivity collapsible group, per-tool collapse, and Ctrl+T toggle",
           broker={broker}
           thread={THREAD_FIXTURE}
           onRefresh={vi.fn()}
-          onRunTerminal={vi.fn()}
           onOpenWorkers={vi.fn()}
         />,
       );
@@ -309,7 +308,6 @@ describe("ToolActivity collapsible group, per-tool collapse, and Ctrl+T toggle",
           broker={broker}
           thread={THREAD_FIXTURE}
           onRefresh={vi.fn()}
-          onRunTerminal={vi.fn()}
           onOpenWorkers={vi.fn()}
         />,
       );

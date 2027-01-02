@@ -1433,7 +1433,7 @@ describe("Parity modals and workbench surfaces", () => {
     });
     await act(async () => {
       root.render(
-        <ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />,
+        <ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onOpenWorkers={vi.fn()} />,
       );
     });
     await settle();
@@ -1504,7 +1504,7 @@ describe("Parity modals and workbench surfaces", () => {
     });
     await act(async () => {
       root.render(
-        <ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />,
+        <ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onOpenWorkers={vi.fn()} />,
       );
     });
     await settle();
@@ -1552,7 +1552,7 @@ describe("Parity modals and workbench surfaces", () => {
       return {};
     });
     await act(async () => {
-      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onOpenWorkers={vi.fn()} />);
     });
     await settle();
     const textarea = container.querySelector("#thread-composer") as HTMLTextAreaElement;
@@ -1590,7 +1590,7 @@ describe("Parity modals and workbench surfaces", () => {
       return {};
     });
     await act(async () => {
-      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onOpenWorkers={vi.fn()} />);
     });
     await settle();
     const textarea = container.querySelector("#thread-composer") as HTMLTextAreaElement;
@@ -1635,7 +1635,7 @@ describe("Parity modals and workbench surfaces", () => {
     });
     await act(async () => {
       root.render(
-        <ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />,
+        <ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onOpenWorkers={vi.fn()} />,
       );
     });
     const textarea = container.querySelector("#thread-composer") as HTMLTextAreaElement;
@@ -1675,7 +1675,7 @@ describe("Parity modals and workbench surfaces", () => {
     });
     await act(async () => {
       root.render(
-        <ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />,
+        <ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onOpenWorkers={vi.fn()} />,
       );
     });
     await settle();
@@ -1766,7 +1766,7 @@ describe("Parity modals and workbench surfaces", () => {
     });
     await act(async () => {
       root.render(
-        <ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />,
+        <ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onOpenWorkers={vi.fn()} />,
       );
     });
     await settle();
@@ -1832,7 +1832,7 @@ describe("Parity modals and workbench surfaces", () => {
       });
       await act(async () => {
         root.render(
-          <ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={openWorkers} />,
+          <ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onOpenWorkers={openWorkers} />,
         );
       });
       await settle();
@@ -1897,7 +1897,7 @@ describe("Parity modals and workbench surfaces", () => {
     });
     await act(async () => {
       root.render(
-        <ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />,
+        <ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onOpenWorkers={vi.fn()} />,
       );
     });
     await settle();
@@ -1945,7 +1945,7 @@ describe("Parity modals and workbench surfaces", () => {
     });
     await act(async () => {
       root.render(
-        <ThreadsView broker={broker} thread={makeThread({ effort_id: "high" })} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />,
+        <ThreadsView broker={broker} thread={makeThread({ effort_id: "high" })} onRefresh={vi.fn()} onOpenWorkers={vi.fn()} />,
       );
     });
     await settle();

@@ -199,7 +199,7 @@ describe("composer @ tab mentions and run defaults", () => {
       return {};
     });
     act(() => {
-      root.render(<ThreadsView broker={broker} thread={makeThread({ project })} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+      root.render(<ThreadsView broker={broker} thread={makeThread({ project })} onRefresh={vi.fn()} onOpenWorkers={vi.fn()} />);
     });
     await settle();
     const breadcrumb = container.querySelector(".thread-breadcrumb > span") as HTMLElement;
@@ -221,7 +221,7 @@ describe("composer @ tab mentions and run defaults", () => {
       return {};
     });
     act(() => {
-      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onOpenWorkers={vi.fn()} />);
     });
     await settle();
 
@@ -319,7 +319,7 @@ describe("composer @ tab mentions and run defaults", () => {
       return {};
     });
     act(() => {
-      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onOpenWorkers={vi.fn()} />);
     });
     await settle();
     const textarea = container.querySelector("#thread-composer") as HTMLTextAreaElement;
@@ -443,7 +443,7 @@ describe("composer @ tab mentions and run defaults", () => {
       return {};
     });
     act(() => {
-      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onOpenWorkers={vi.fn()} />);
     });
     await settle();
     const textarea = container.querySelector("#thread-composer") as HTMLTextAreaElement;
@@ -549,7 +549,7 @@ describe("composer @ tab mentions and run defaults", () => {
       return {};
     });
     act(() => {
-      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onOpenWorkers={vi.fn()} />);
     });
     await settle();
     const textarea = container.querySelector("#thread-composer") as HTMLTextAreaElement;
@@ -608,7 +608,7 @@ describe("composer @ tab mentions and run defaults", () => {
       return {};
     });
     act(() => {
-      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onOpenWorkers={vi.fn()} />);
     });
     await settle();
     const textarea = container.querySelector("#thread-composer") as HTMLTextAreaElement;
@@ -696,7 +696,7 @@ describe("composer @ tab mentions and run defaults", () => {
       return {};
     });
     act(() => {
-      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onOpenWorkers={vi.fn()} />);
     });
     await settle();
     const textarea = container.querySelector("#thread-composer") as HTMLTextAreaElement;
@@ -735,7 +735,7 @@ describe("composer @ tab mentions and run defaults", () => {
       return {};
     });
     act(() => {
-      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onOpenWorkers={vi.fn()} />);
     });
     await settle();
     const textarea = container.querySelector("#thread-composer") as HTMLTextAreaElement;
@@ -759,7 +759,7 @@ describe("composer @ tab mentions and run defaults", () => {
       return {};
     });
     act(() => {
-      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onOpenWorkers={vi.fn()} />);
     });
     await settle();
     const textarea = container.querySelector("#thread-composer") as HTMLTextAreaElement;
@@ -807,7 +807,7 @@ describe("composer @ tab mentions and run defaults", () => {
         return {};
       });
       act(() => {
-        root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+        root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onOpenWorkers={vi.fn()} />);
       });
       await settle();
     };
@@ -835,7 +835,7 @@ describe("composer @ tab mentions and run defaults", () => {
       return {};
     });
     act(() => {
-      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+      root.render(<ThreadsView broker={broker} thread={makeThread()} onRefresh={vi.fn()} onOpenWorkers={vi.fn()} />);
     });
     await settle();
     const label = (testId: string) => container.querySelector(`[data-testid=${testId}] .choice-chip__label`)?.textContent;

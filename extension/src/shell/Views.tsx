@@ -1,29 +1,6 @@
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
-import {
-  Activity,
-  ArrowUp,
-  AtSign,
-  Check,
-  ChevronDown,
-  ChevronRight,
-  CircleAlert,
-  Clock3,
-  FileText,
-  FolderGit2,
-  FolderOpen,
-  GitBranch,
-  ListPlus,
-  LoaderCircle,
-  Paperclip,
-  Pin,
-  PinOff,
-  Server,
-  Square,
-  Terminal,
-  Users,
-  X,
-} from "lucide-react";
+import { Activity, ArrowUp, AtSign, Check, ChevronDown, ChevronRight, CircleAlert, Clock3, FileText, FolderGit2, FolderOpen, GitBranch, ListPlus, LoaderCircle, Paperclip, Pin, PinOff, Server, Square, Users, X } from "lucide-react";
 import { Badge, Button, Card, CardHeader, EmptyState, Field, Input, Select, ShowMore, Skeleton } from "../components/ui";
 import { ComposerChoice } from "../components/ComposerChoice";
 import { AgentIcon, PermissionIcon } from "../components/agent-icons";
@@ -46,17 +23,7 @@ import { TabMentionPicker } from "./TabMentionPicker";
 import { TabActivityPanel } from "./TabActivityPanel";
 import { PendingApprovals } from "./PendingApprovals";
 import { listDecoratedTabs } from "../lib/tab-aliases";
-import {
-  buildTabMentionContext,
-  buildTabMentionProvenance,
-  filterTabMentions,
-  findActiveTabMention,
-  insertTabMention,
-  parseTabMentionIds,
-  removeTabMention,
-  tabMentionLabel,
-  type ActiveTabMention,
-} from "../lib/tab-mentions";
+import { buildTabMentionContext, buildTabMentionProvenance, filterTabMentions, findActiveTabMention, insertTabMention, parseTabMentionIds, removeTabMention, tabMentionLabel, type ActiveTabMention } from "../lib/tab-mentions";
 
 const ACTIVE_RUN_STATUSES = new Set(["starting", "running", "streaming", "stopping"]);
 const TERMINAL_RUN_STATUSES = new Set(["completed", "failed", "stopped"]);
@@ -435,9 +402,7 @@ export function ThreadsView({
   broker,
   thread,
   onRefresh,
-  onRunTerminal,
   onOpenWorkers,
-  onOpenBrowser,
   onRunChange,
   onNeedsSetup,
   focusRequestId,
@@ -445,9 +410,7 @@ export function ThreadsView({
   broker: BrokerClient;
   thread: Thread | null;
   onRefresh: () => void;
-  onRunTerminal: () => void;
   onOpenWorkers: () => void;
-  onOpenBrowser?: () => void;
   onRunChange?: (run: AgentRun) => void;
   onNeedsSetup?: () => boolean;
   /** The command that waits and that the person asked to see. */
@@ -1374,7 +1337,6 @@ export function ThreadsView({
             {thread.pinned ? <PinOff size={14} /> : <Pin size={14} />}
             {thread.pinned ? "Unpin" : "Pin"}
           </Button>
-          <Button size="sm" variant="ghost" onClick={onRunTerminal}><Terminal size={14} /> Terminal</Button>
         </div>
       </header>
 
@@ -1516,7 +1478,6 @@ export function ThreadsView({
             threadId={thread.thread_id}
             activeRunId={tabRunSource?.run_id ?? null}
             runActive={tabRunActive}
-            onOpenBrowser={onOpenBrowser}
           />
           {timeline.length > 0 ? (
             <details className="thread-activity">
@@ -1531,7 +1492,7 @@ export function ThreadsView({
       </div>
 
       <div className="composer-dock">
-      <PendingApprovals broker={broker} threadId={thread.thread_id} focusRequestId={focusRequestId} skipRequestId={store.terminalRequest?.request_id} />
+      <PendingApprovals broker={broker} threadId={thread.thread_id} focusRequestId={focusRequestId} />
       {queueState && (queueState.queue.length > 0 || queueState.paused) ? (
         <section className="thread-queue-panel" data-testid="thread-queue-panel" data-paused={queueState.paused ? "true" : "false"} aria-label="Thread queue">
           <div className="thread-queue-head">

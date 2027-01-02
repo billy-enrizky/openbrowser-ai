@@ -4,7 +4,6 @@ export const KEYBINDING_DEFAULTS = {
   newThread: "Mod+Shift+O",
   openSettings: "Mod+,",
   toggleThreads: "Mod+B",
-  toggleTerminal: "Mod+J",
   showShortcuts: "Mod+/",
 } as const;
 
@@ -16,7 +15,6 @@ export const KEYBINDING_LABELS: Record<KeybindingAction, string> = {
   newThread: "New thread",
   openSettings: "Settings",
   toggleThreads: "Show or hide threads",
-  toggleTerminal: "Show or hide the terminal",
   showShortcuts: "All shortcuts",
 };
 

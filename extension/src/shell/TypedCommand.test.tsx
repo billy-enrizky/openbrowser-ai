@@ -106,9 +106,6 @@ describe("a command typed with an exclamation mark", () => {
       scope: new Map(),
       preferences: {},
       composerRequest: null,
-      terminalRequest: null,
-      terminal: null,
-      stop: null,
     });
     installChrome();
     calls = [];
@@ -147,7 +144,7 @@ describe("a command typed with an exclamation mark", () => {
       onEvent: vi.fn(() => () => undefined),
     } as unknown as BrokerClient;
     act(() => {
-      root.render(<ThreadsView broker={broker} thread={thread} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+      root.render(<ThreadsView broker={broker} thread={thread} onRefresh={vi.fn()} onOpenWorkers={vi.fn()} />);
     });
     await settle();
     return broker;
@@ -177,7 +174,6 @@ describe("a command typed with an exclamation mark", () => {
     const methods = calls.map((call) => call.method);
     expect(methods).not.toContain("terminal.request");
     expect(methods).not.toContain("terminal.start");
-    expect(useWorkspaceStore.getState().terminalRequest).toBeNull();
     expect(box().value).toBe("");
   });
 
@@ -380,7 +376,7 @@ describe("a thread whose agent is no longer offered", () => {
     } as unknown as BrokerClient;
     const thread = makeThread({ harness_id: "local-terminal", model_id: "none", effort_id: "fixed" });
     act(() => {
-      root.render(<ThreadsView broker={broker} thread={thread} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
+      root.render(<ThreadsView broker={broker} thread={thread} onRefresh={vi.fn()} onOpenWorkers={vi.fn()} />);
     });
     await settle();
     expect(useWorkspaceStore.getState().selection?.harness_id).toBe("codex");
