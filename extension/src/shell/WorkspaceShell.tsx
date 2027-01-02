@@ -463,11 +463,15 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
         return;
       }
       setReviewApprovalId(String(pending.request_id));
-      openInspector("Terminal");
+      if (pending.thread_id) {
+        setActiveThreadId(String(pending.thread_id));
+        writeWorkspaceUrl({ thread: String(pending.thread_id) });
+      }
+      navigate("threads");
     } catch (error) {
       toast.error(userErrorMessage(error, "Could not load approvals"));
     }
-  }, [broker, openInspector]);
+  }, [broker, navigate]);
 
   const createBrowserTab = useCallback(async () => {
     try {
@@ -1252,13 +1256,13 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
               />
             ) : null}
             {activeView === "threads" && showReminder ? <SetupReminder onResume={() => void setup.resume()} /> : null}
-            {activeView === "threads" && !showReminder ? <ThreadsView key={activeThreadId ?? "none"} broker={broker} thread={activeThread} onNeedsSetup={needsSetup} onRefresh={refreshThreads} onRunTerminal={() => openInspector("Terminal")} onOpenWorkers={() => openInspector("Workers")} onOpenBrowser={() => openInspector("Browser")} onRunChange={(run) => setRunState({ status: run.status, runId: run.run_id, usage: usageBreakdown(run.usage) })} /> : null}
+            {activeView === "threads" && !showReminder ? <ThreadsView key={activeThreadId ?? "none"} broker={broker} thread={activeThread} focusRequestId={reviewApprovalId} onNeedsSetup={needsSetup} onRefresh={refreshThreads} onRunTerminal={() => openInspector("Terminal")} onOpenWorkers={() => openInspector("Workers")} onOpenBrowser={() => openInspector("Browser")} onRunChange={(run) => setRunState({ status: run.status, runId: run.run_id, usage: usageBreakdown(run.usage) })} /> : null}
             {activeView === "automations" ? <AutomationsView broker={broker} onOpenThread={(threadId) => { openThread(threadId); void refreshThreads(); }} /> : null}
             {activeView === "history" ? <HistoryView key={historyQuery} broker={broker} initialQuery={historyQuery} onOpenThread={(threadId) => { openThread(threadId); void refreshThreads(); }} /> : null}
           </ViewErrorBoundary>
         </main>
         <ViewErrorBoundary label="inspector" resetKey={inspectorTab}>
-          <RightInspector broker={broker} tab={inspectorTab} onTabChange={openInspector} onClose={closeInspector} project={project} worktreeId={inspectorWorktreeId || undefined} thread={activeThread} focusRequestId={reviewApprovalId} waitingCommands={waitingCommands} changesPart={changesPart} onChangesPart={setChangesPart} width={inspectorWidth} onWidthChange={setInspectorWidth} onOpenThread={openThread} onProjectChanged={refreshProject} hidden={!inspectorOpen} />
+          <RightInspector broker={broker} tab={inspectorTab} onTabChange={openInspector} onClose={closeInspector} project={project} worktreeId={inspectorWorktreeId || undefined} thread={activeThread} changesPart={changesPart} onChangesPart={setChangesPart} width={inspectorWidth} onWidthChange={setInspectorWidth} onOpenThread={openThread} onProjectChanged={refreshProject} hidden={!inspectorOpen} />
         </ViewErrorBoundary>
       </div>
       <footer className="statusbar" aria-label="Workspace status">

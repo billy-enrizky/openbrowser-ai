@@ -36,7 +36,6 @@ import { activeSubagents, isActiveSubagent, mergeSubagent, mergeSubagentList, su
 import { type Project, type RunSubagent, type Thread, type ThreadMessage, type Worktree } from "../lib/workspace-types";
 import { INSPECTOR_TABS, inspectorSlug, type InspectorTab } from "./inspector-tabs";
 import { OrchestratorPanel } from "./OrchestratorPanel";
-import { PendingApprovals } from "./PendingApprovals";
 
 const TAB_ICONS: Record<InspectorTab, LucideIcon> = {
   Browser: Globe,
@@ -59,8 +58,6 @@ export function RightInspector({
   project,
   worktreeId,
   thread,
-  focusRequestId,
-  waitingCommands = 0,
   changesPart = "changes",
   onChangesPart,
   width,
@@ -76,9 +73,6 @@ export function RightInspector({
   project: Project | null;
   worktreeId?: string;
   thread: Thread | null;
-  focusRequestId?: string | null;
-  /** Commands that wait for the person. The terminal icon shows a mark. */
-  waitingCommands?: number;
   changesPart?: ChangesPart;
   onChangesPart?: (part: ChangesPart) => void;
   width: number;
@@ -163,8 +157,7 @@ export function RightInspector({
           {INSPECTOR_TABS.map((item) => {
             const Icon = TAB_ICONS[item];
             const active = tab === item;
-            const waiting = item === "Terminal" && waitingCommands > 0;
-            const name = waiting ? `Terminal, ${waitingCommands === 1 ? "a command waits" : `${waitingCommands} commands wait`} for you` : item;
+            const name = item;
             return (
               <button
                 key={item}
@@ -185,7 +178,6 @@ export function RightInspector({
               >
                 <Icon size={14} strokeWidth={1.9} aria-hidden="true" />
                 <span className="inspector-tab-label">{item}</span>
-                {waiting ? <span className="inspector-tab-mark" aria-hidden="true" /> : null}
               </button>
             );
           })}
@@ -207,7 +199,7 @@ export function RightInspector({
         {tab === "Browser" ? <BrowserPanel broker={broker} /> : null}
         {tab === "Files" ? <FilesPanel broker={broker} project={project} worktreeId={worktreeId} /> : null}
         {tab === "Changes" ? <ChangesPanel broker={broker} project={project} worktreeId={worktreeId} part={changesPart} onPart={onChangesPart} onProjectChanged={onProjectChanged} /> : null}
-        {tab === "Terminal" ? <TerminalPanel broker={broker} thread={thread} focusRequestId={focusRequestId} /> : null}
+        {tab === "Terminal" ? <TerminalPanel broker={broker} thread={thread} /> : null}
         {tab === "Workers" ? <SubagentsPanel broker={broker} thread={thread} onOpenThread={onOpenThread} /> : null}
         {tab === "Side chat" ? <SideChatPanel broker={broker} thread={thread} /> : null}
       </div>
@@ -941,7 +933,7 @@ function clampTerminalPaneRatio(value: number): number {
   return Math.min(TERMINAL_PANE_MAX, Math.max(TERMINAL_PANE_MIN, Math.round(value * 100) / 100));
 }
 
-export function TerminalPanel({ broker, thread, focusRequestId }: { broker: BrokerClient; thread: Thread | null; focusRequestId?: string | null }) {
+export function TerminalPanel({ broker, thread }: { broker: BrokerClient; thread: Thread | null }) {
   const store = useWorkspaceStore();
   const [terminals, setTerminals] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -1302,7 +1294,6 @@ export function TerminalPanel({ broker, thread, focusRequestId }: { broker: Brok
 
   return (
     <div className="inspector-stack">
-      <PendingApprovals broker={broker} focusRequestId={focusRequestId} skipRequestId={store.terminalRequest?.request_id} />
       <div className="inspector-actions">
         <Button size="sm" variant="secondary" loading={loading} onClick={load} data-testid="terminal-refresh">Refresh</Button>
         {split ? (

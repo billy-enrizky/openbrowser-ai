@@ -7949,15 +7949,6 @@ time.history-meta {
 .inspector-tabs button {
   position: relative;
 }
-.inspector-tab-mark {
-  position: absolute;
-  top: 3px;
-  right: 3px;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--warning);
-}
 .changes-parts {
   display: flex;
   gap: 2px;
@@ -7968,6 +7959,42 @@ time.history-meta {
 }
 .changes-parts button {
   flex: 1;
+}
+.thread-approvals {
+  display: grid;
+  gap: 6px;
+  width: calc(100% - clamp(20px, 4vw, 56px));
+  max-height: min(40vh, 320px);
+  margin: 0 auto 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.thread-approvals .card {
+  padding: 10px 12px;
+  border-color: color-mix(in srgb, var(--warning) 45%, var(--border));
+}
+.thread-approvals .card-header {
+  margin-bottom: 6px;
+}
+.thread-approvals .card-heading h2 {
+  font-size: 13px;
+}
+.thread-approvals .approval-command {
+  padding: 6px 8px;
+  max-height: 72px;
+  overflow-y: auto;
+}
+.thread-approvals .muted {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+.thread-approvals .button-row {
+  margin-top: 8px;
+}
+.thread-approvals [data-approval-request]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-control);
 }
 .approval-command {
   margin: 0;

@@ -44,6 +44,7 @@ import { ThreadTitle } from "./ThreadTitle";
 import { isGeneratedThreadTitle, titleFromPrompt } from "../lib/thread-title";
 import { TabMentionPicker } from "./TabMentionPicker";
 import { TabActivityPanel } from "./TabActivityPanel";
+import { PendingApprovals } from "./PendingApprovals";
 import { listDecoratedTabs } from "../lib/tab-aliases";
 import {
   buildTabMentionContext,
@@ -439,6 +440,7 @@ export function ThreadsView({
   onOpenBrowser,
   onRunChange,
   onNeedsSetup,
+  focusRequestId,
 }: {
   broker: BrokerClient;
   thread: Thread | null;
@@ -448,6 +450,8 @@ export function ThreadsView({
   onOpenBrowser?: () => void;
   onRunChange?: (run: AgentRun) => void;
   onNeedsSetup?: () => boolean;
+  /** The command that waits and that the person asked to see. */
+  focusRequestId?: string | null;
 }) {
   const store = useWorkspaceStore();
   const capabilities = store.capabilities;
@@ -1336,6 +1340,7 @@ export function ThreadsView({
       <div className="thread-empty">
         <h1 className="sr-only">Threads and Tasks</h1>
         <EmptyState title="Select a thread to open its conversation" />
+        <PendingApprovals broker={broker} threadId={null} focusRequestId={focusRequestId} />
       </div>
     );
   }
@@ -1526,6 +1531,7 @@ export function ThreadsView({
       </div>
 
       <div className="composer-dock">
+      <PendingApprovals broker={broker} threadId={thread.thread_id} focusRequestId={focusRequestId} skipRequestId={store.terminalRequest?.request_id} />
       {queueState && (queueState.queue.length > 0 || queueState.paused) ? (
         <section className="thread-queue-panel" data-testid="thread-queue-panel" data-paused={queueState.paused ? "true" : "false"} aria-label="Thread queue">
           <div className="thread-queue-head">

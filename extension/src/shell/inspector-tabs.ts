@@ -11,7 +11,6 @@ const MOVED: Record<string, InspectorTab> = {
   diff: "Changes",
   "pull-request": "Changes",
   subagents: "Workers",
-  approvals: "Terminal",
 };
 
 export function inspectorTabOf(slug: string | null): InspectorTab | null {
