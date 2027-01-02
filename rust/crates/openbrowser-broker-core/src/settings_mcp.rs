@@ -298,12 +298,11 @@ impl BrokerPreferences {
 }
 
 /// EX37: Keybinding actions accepted by `settings.patch`. Mirrors extension/src/lib/keybindings.ts.
-pub const KEYBINDING_ACTIONS: [&str; 6] = [
+pub const KEYBINDING_ACTIONS: [&str; 5] = [
     "commandPalette",
     "newThread",
     "openSettings",
     "toggleThreads",
-    "toggleTerminal",
     "showShortcuts",
 ];
 
@@ -1672,6 +1671,7 @@ mod tests {
         }
         for refused in [
             serde_json::json!({"keybindings": {"openBoards": "Mod+G"}}),
+            serde_json::json!({"keybindings": {"toggleTerminal": "Mod+J"}}),
             serde_json::json!({"keybindings": {"newThread": "Mod+Mod"}}),
             serde_json::json!({"keybindings": {"newThread": "Mod+Ctrl+P"}}),
             serde_json::json!({"keybindings": {"newThread": "Escape"}}),
@@ -1689,6 +1689,9 @@ mod tests {
         prefs
             .keybindings
             .insert("openBoards".into(), "Alt+G".into());
+        prefs
+            .keybindings
+            .insert("toggleTerminal".into(), "Mod+J".into());
         prefs.keybindings.insert("newThread".into(), "Mod+U".into());
         prefs
             .apply_patch(&serde_json::json!({"keybindings": {"openSettings": "Mod+Shift+S"}}))
