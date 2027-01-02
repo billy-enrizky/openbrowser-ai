@@ -1,14 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 100 100">
-  <defs>
-    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#23905a"/>
-      <stop offset="1" stop-color="#145c37"/>
-    </linearGradient>
-  </defs>
-  <rect width="100" height="100" rx="22" fill="url(#tile)"/>
-  <rect x="0.5" y="0.5" width="99.0" height="99.0" rx="21.5" fill="none" stroke="#ffffff" stroke-opacity="0.14" stroke-width="1.0"/>
-  <g transform="translate(16 17.6) scale(2.8333333333333335)" fill="none" stroke="#0b3a22" stroke-opacity="0.35" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></g>
-  <g transform="translate(16 16) scale(2.8333333333333335)" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>
-  </g>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 100 100"><defs><linearGradient id="t" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#23905a"/><stop offset="1" stop-color="#145c37"/></linearGradient></defs><rect width="100" height="100" rx="22" fill="url(#t)"/><rect x="0.5" y="0.5" width="99" height="99" rx="21.5" fill="none" stroke="#fff" stroke-opacity="0.14"/><path d="M75.61 45.49A26 26 0 1 1 54.51 24.39" fill="none" stroke="#f4faf6" stroke-width="12" stroke-linecap="round"/><circle cx="50.00" cy="50.00" r="11" fill="#f4faf6"/></svg>

@@ -81,7 +81,7 @@ One green accent is used consistently. Status always has text or an icon in addi
 
 ## 7. Orca-informed workspace refresh
 
-The 2026-12-24 refresh adapts Orca's state ownership and interaction mechanics while preserving OpenBrowser's own brand and visual identity. The retained patterns are: a saved sidebar-open preference separate from rendered visibility, stable mounted panes, compact full-row thread targets, direct-width drag with keyboard separators, scoped live-width CSS variables, and progressive view transitions. OpenBrowser keeps its own green accent, slate surfaces, spacing scale, Lucide icons, `Activity` mark, and `ob-`/`openbrowser.` naming.
+The 2026-12-24 refresh adapts Orca's state ownership and interaction mechanics while preserving OpenBrowser's own brand and visual identity. The retained patterns are: a saved sidebar-open preference separate from rendered visibility, stable mounted panes, compact full-row thread targets, direct-width drag with keyboard separators, scoped live-width CSS variables, and progressive view transitions. OpenBrowser keeps its own green accent, slate surfaces, spacing scale, Lucide icons, ring and dot mark (`extension/icons/icon.svg`, drawn in pages by `BrandGlyph`), and `ob-`/`openbrowser.` naming.
 
 Design constraints for this refresh:
 

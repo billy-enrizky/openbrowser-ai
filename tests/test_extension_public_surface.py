@@ -253,6 +253,18 @@ def test_extension_icons_are_the_brand_tile_at_every_size() -> None:
             assert pixels[0][3] < 255, f"{relative} must have transparent rounded corners"
 
 
+def test_page_logo_is_the_same_ring_and_dot_as_the_extension_icon() -> None:
+    icon = (EXT / "icons" / "icon.svg").read_text(encoding="utf-8")
+    glyph = (EXT / "src" / "components" / "BrandGlyph.tsx").read_text(encoding="utf-8")
+    ring = re.search(r'<path d="([^"]+)"[^>]*stroke-width="([^"]+)"', icon)
+    dot = re.search(r'<circle cx="([^"]+)" cy="([^"]+)" r="([^"]+)"', icon)
+    assert ring and dot, "icon.svg must be one ring and one dot on the tile"
+    assert f'd="{ring.group(1)}"' in glyph, "BrandGlyph ring path must match icon.svg"
+    assert f'strokeWidth="{ring.group(2)}"' in glyph
+    assert f'r="{dot.group(3)}"' in glyph
+    assert icon.count("<path") == 1 and icon.count("<circle") == 1, "no leftover pulse path in icon.svg"
+
+
 def test_workspace_page_declares_the_extension_icon() -> None:
     html = (EXT / "workspace.html").read_text(encoding="utf-8")
     links = re.findall(r'<link rel="icon"[^>]*href="\./([^"]+)"', html)

@@ -1,6 +1,7 @@
-import { Activity, ChevronLeft, ChevronRight, Moon, PanelRight, Search, SlidersHorizontal, Sun } from "lucide-react";
+import { ChevronLeft, ChevronRight, Moon, PanelRight, Search, SlidersHorizontal, Sun } from "lucide-react";
 import { Component, useCallback, useEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type ErrorInfo, type ReactNode } from "react";
 import { Toaster, toast } from "sonner";
+import { BrandGlyph } from "../components/BrandGlyph";
 import { CommandPalette, type CommandAction } from "../components/CommandPalette";
 import { StarPrompt } from "../components/StarPrompt";
 import { Button, LoadingState } from "../components/ui";
@@ -1179,7 +1180,7 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
           {showStar ? <StarPrompt broker={broker} onDismiss={() => void dismissStar()} /> : null}
           <header className="topbar">
             <div className="brand">
-          <span className="brand-mark" aria-hidden="true"><Activity size={15} strokeWidth={1.75} /></span>
+          <span className="brand-mark" aria-hidden="true"><BrandGlyph size={16} /></span>
           <div><p className="brand-name">OpenBrowser</p></div>
         </div>
         <div className="topbar-actions">
