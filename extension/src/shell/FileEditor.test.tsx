@@ -210,8 +210,10 @@ describe("FilesPanel inline editor approval and recovery", () => {
     expect(container.querySelector("[data-testid=file-editor-error]")).toBeNull();
     expect(container.querySelector("[data-testid=file-editor-dirty]")).toBeNull();
     expect(container.querySelector("[data-testid=file-editor-preview]")?.textContent).toBe(updatedContent);
-    expect(container.querySelector("[data-testid=file-editor-digest]")?.textContent).toContain(updatedSha);
-    expect(container.querySelector("[data-testid=file-editor-bytes]")?.textContent).toBe(`${byteLength(updatedContent)} B`);
+    // The digest still guards the next save (base_sha256 above), but it is not shown to the person.
+    expect(container.querySelector("[data-testid=file-editor-digest]")).toBeNull();
+    expect(container.querySelector("[data-testid=file-editor-bytes]")).toBeNull();
+    expect(container.querySelector("[data-testid=file-editor]")?.textContent).not.toMatch(/SHA-256|\d+ B\b/);
     expect(container.querySelector("[data-testid=file-edit-toggle]")?.textContent).toBe("Edit");
     expect(container.querySelector("[data-testid=file-editor-footer]")?.textContent).toBe("Select Edit, New file, or Delete. Changes require explicit approval.");
     expect(toast.success).toHaveBeenCalledWith("Saved README.md");
@@ -306,7 +308,7 @@ describe("FilesPanel inline editor approval and recovery", () => {
       approved: true,
     });
     expect(container.querySelector("[data-testid=file-editor-preview]")?.textContent).toBe("merged content");
-    expect(container.querySelector("[data-testid=file-editor-digest]")?.textContent).toContain("sha-merged-444");
+    expect(container.querySelector("[data-testid=file-editor-digest]")).toBeNull();
     expect(window.confirm).not.toHaveBeenCalled();
   });
 
