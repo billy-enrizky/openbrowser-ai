@@ -118,30 +118,6 @@
           "browser_version": "Google Chrome for Testing 159.0.8154.112",
           "keychain_verified": true
         }
-      },
-      "blood-browser": {
-        "platform": "Linux-7.0.0-1020-azure-x86_64-with-glibc2.39",
-        "machine": "x86_64",
-        "binary": "$HOME/.cache/openbrowser-interactive-bench/blood-browser-0.1.12/blood-browser",
-        "version": "blood-browser 0.1.12",
-        "warmup_ms": 13.095,
-        "warmup_payload": {
-          "browser_version": "blood-browser 0.1.12",
-          "transport": "mcp-stdio",
-          "keychain_status": "blood-browser:no-chromium-engine"
-        }
-      },
-      "bareweb": {
-        "platform": "Linux-7.0.0-1020-azure-x86_64-with-glibc2.39",
-        "machine": "x86_64",
-        "binary": "$HOME/.cache/openbrowser-interactive-bench/bareweb-e1a8ffee/target/release/bareweb",
-        "version": "bareweb 0.1.0",
-        "warmup_ms": 5.35,
-        "warmup_payload": {
-          "browser_version": "bareweb 0.1.0",
-          "transport": "jsonl-agent",
-          "keychain_status": "bareweb:no-chromium-engine"
-        }
       }
     }
   },
@@ -210,26 +186,6 @@
       "errors": []
     },
     {
-      "task": "wizard",
-      "arm": "blood-browser",
-      "runs": 5,
-      "ok": 5,
-      "warm_p50_ms": 15.639427,
-      "warm_p95_ms": 27.297561,
-      "errors": []
-    },
-    {
-      "task": "wizard",
-      "arm": "bareweb",
-      "runs": 5,
-      "ok": 0,
-      "warm_p50_ms": null,
-      "warm_p95_ms": null,
-      "errors": [
-        "bareweb click failed: js_error: JS error: Error: not a function\n    at <anonymous> (<inline-script-0>:23:42)\n    at call (native)\n    at callSingleListener (bareweb:bootstrap:134:33)\n    at dispatchOnKey (bareweb:bootstrap:221:65)\n    at dispatchEvent (bareweb:bootstrap:2291:63)\n"
-      ]
-    },
-    {
       "task": "modal",
       "arm": "agent-browser",
       "runs": 5,
@@ -290,24 +246,6 @@
       "ok": 5,
       "warm_p50_ms": 340.660089,
       "warm_p95_ms": 341.292809,
-      "errors": []
-    },
-    {
-      "task": "modal",
-      "arm": "blood-browser",
-      "runs": 5,
-      "ok": 5,
-      "warm_p50_ms": 762.100038,
-      "warm_p95_ms": 762.3989,
-      "errors": []
-    },
-    {
-      "task": "modal",
-      "arm": "bareweb",
-      "runs": 5,
-      "ok": 5,
-      "warm_p50_ms": 158.6097,
-      "warm_p95_ms": 160.321806,
       "errors": []
     },
     {
@@ -374,26 +312,6 @@
       "errors": []
     },
     {
-      "task": "download",
-      "arm": "blood-browser",
-      "runs": 5,
-      "ok": 5,
-      "warm_p50_ms": 304.637607,
-      "warm_p95_ms": 304.90349,
-      "errors": []
-    },
-    {
-      "task": "download",
-      "arm": "bareweb",
-      "runs": 5,
-      "ok": 0,
-      "warm_p50_ms": null,
-      "warm_p95_ms": null,
-      "errors": [
-        "bareweb has no download destination: the click set #download-status='requested' and no file was written (its agent session is in-memory only)"
-      ]
-    },
-    {
       "task": "tabs",
       "arm": "agent-browser",
       "runs": 5,
@@ -455,28 +373,6 @@
       "warm_p50_ms": 173.401997,
       "warm_p95_ms": 183.94775,
       "errors": []
-    },
-    {
-      "task": "tabs",
-      "arm": "blood-browser",
-      "runs": 5,
-      "ok": 5,
-      "warm_p50_ms": 807.859589,
-      "warm_p95_ms": 809.047992,
-      "errors": []
-    },
-    {
-      "task": "tabs",
-      "arm": "bareweb",
-      "runs": 5,
-      "ok": 0,
-      "warm_p50_ms": null,
-      "warm_p95_ms": null,
-      "errors": [
-        "bareweb has no tab control: clicking Compare plans replaced the current document with 'http://127.0.0.1:33205/detail?item=42' instead of opening a second tab",
-        "bareweb has no tab control: clicking Compare plans replaced the current document with 'http://127.0.0.1:39651/detail?item=42' instead of opening a second tab",
-        "bareweb has no tab control: clicking Compare plans replaced the current document with 'http://127.0.0.1:40011/detail?item=42' instead of opening a second tab"
-      ]
     }
   ]
 }

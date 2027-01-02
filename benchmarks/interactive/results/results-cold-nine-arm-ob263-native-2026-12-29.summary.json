@@ -13,32 +13,6 @@
   },
   {
     "task": "wizard",
-    "arm": "bareweb",
-    "runs": 5,
-    "ok": 0,
-    "p50_ms": null,
-    "p95_ms": null,
-    "median_tool_calls": null,
-    "median_process_starts": null,
-    "median_output_bytes": null,
-    "errors": [
-      "bareweb click failed: js_error: JS error: Error: not a function\n    at <anonymous> (<inline-script-0>:23:42)\n    at call (native)\n    at callSingleListener (bareweb:bootstrap:134:33)\n    at dispatchOnKey (bareweb:bootstrap:221:65)\n    at dispatchEvent (bareweb:bootstrap:2291:63)\n"
-    ]
-  },
-  {
-    "task": "wizard",
-    "arm": "blood-browser",
-    "runs": 5,
-    "ok": 5,
-    "p50_ms": 36.280502,
-    "p95_ms": 36.42622,
-    "median_tool_calls": 16,
-    "median_process_starts": 1,
-    "median_output_bytes": 26,
-    "errors": []
-  },
-  {
-    "task": "wizard",
     "arm": "browser-use",
     "runs": 5,
     "ok": 5,
@@ -119,30 +93,6 @@
     "median_tool_calls": 13,
     "median_process_starts": 13,
     "median_output_bytes": 4841,
-    "errors": []
-  },
-  {
-    "task": "modal",
-    "arm": "bareweb",
-    "runs": 5,
-    "ok": 5,
-    "p50_ms": 163.405091,
-    "p95_ms": 163.840499,
-    "median_tool_calls": 9,
-    "median_process_starts": 1,
-    "median_output_bytes": 0,
-    "errors": []
-  },
-  {
-    "task": "modal",
-    "arm": "blood-browser",
-    "runs": 5,
-    "ok": 5,
-    "p50_ms": 781.803028,
-    "p95_ms": 782.5956,
-    "median_tool_calls": 11,
-    "median_process_starts": 1,
-    "median_output_bytes": 39,
     "errors": []
   },
   {
@@ -231,32 +181,6 @@
   },
   {
     "task": "download",
-    "arm": "bareweb",
-    "runs": 5,
-    "ok": 0,
-    "p50_ms": null,
-    "p95_ms": null,
-    "median_tool_calls": null,
-    "median_process_starts": null,
-    "median_output_bytes": null,
-    "errors": [
-      "bareweb has no download destination: the click set #download-status='requested' and no file was written (its agent session is in-memory only)"
-    ]
-  },
-  {
-    "task": "download",
-    "arm": "blood-browser",
-    "runs": 5,
-    "ok": 5,
-    "p50_ms": 325.793842,
-    "p95_ms": 326.667873,
-    "median_tool_calls": 3,
-    "median_process_starts": 1,
-    "median_output_bytes": 33,
-    "errors": []
-  },
-  {
-    "task": "download",
     "arm": "browser-use",
     "runs": 5,
     "ok": 5,
@@ -337,34 +261,6 @@
     "median_tool_calls": 13,
     "median_process_starts": 13,
     "median_output_bytes": 5224,
-    "errors": []
-  },
-  {
-    "task": "tabs",
-    "arm": "bareweb",
-    "runs": 5,
-    "ok": 0,
-    "p50_ms": null,
-    "p95_ms": null,
-    "median_tool_calls": null,
-    "median_process_starts": null,
-    "median_output_bytes": null,
-    "errors": [
-      "bareweb has no tab control: clicking Compare plans replaced the current document with 'http://127.0.0.1:35011/detail?item=42' instead of opening a second tab",
-      "bareweb has no tab control: clicking Compare plans replaced the current document with 'http://127.0.0.1:38455/detail?item=42' instead of opening a second tab",
-      "bareweb has no tab control: clicking Compare plans replaced the current document with 'http://127.0.0.1:43415/detail?item=42' instead of opening a second tab"
-    ]
-  },
-  {
-    "task": "tabs",
-    "arm": "blood-browser",
-    "runs": 5,
-    "ok": 5,
-    "p50_ms": 828.566698,
-    "p95_ms": 829.104806,
-    "median_tool_calls": 16,
-    "median_process_starts": 1,
-    "median_output_bytes": 65,
     "errors": []
   },
   {
@@ -450,34 +346,6 @@
     "median_process_starts": 11,
     "median_output_bytes": 3856,
     "errors": []
-  },
-  {
-    "task": "auth",
-    "arm": "bareweb",
-    "runs": 5,
-    "ok": 0,
-    "p50_ms": null,
-    "p95_ms": null,
-    "median_tool_calls": null,
-    "median_process_starts": null,
-    "median_output_bytes": null,
-    "errors": [
-      "auth restart: the restarted bareweb session lost its in-memory cookie (/account answered 403, secret='')"
-    ]
-  },
-  {
-    "task": "auth",
-    "arm": "blood-browser",
-    "runs": 5,
-    "ok": 0,
-    "p50_ms": null,
-    "p95_ms": null,
-    "median_tool_calls": null,
-    "median_process_starts": null,
-    "median_output_bytes": null,
-    "errors": [
-      "auth restart: the second blood-browser run reached /account without the session cookie"
-    ]
   },
   {
     "task": "auth",

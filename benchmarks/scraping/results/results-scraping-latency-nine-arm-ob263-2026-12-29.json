@@ -8,9 +8,7 @@
     "firecrawl-local",
     "lightpanda",
     "playwright-cli",
-    "playwright-mcp",
-    "blood-browser",
-    "bareweb"
+    "playwright-mcp"
   ],
   "tasks": [
     "static_article",
@@ -51,19 +49,6 @@
         "resources": "Lightpanda fetch default, no subresources"
       }
     },
-    "blood_browser": {
-      "version": "blood-browser 0.1.12",
-      "binary": "/home/runner/.cache/openbrowser-interactive-bench/blood-browser-0.1.12/blood-browser",
-      "binary_sha256": "d524402e482037fadcc42c19e8c83285f8bb3b5443ee7105deafb7d771e08c08",
-      "engine": "built-in"
-    },
-    "bareweb": {
-      "version": "bareweb 0.1.0",
-      "binary": "/home/runner/.cache/openbrowser-interactive-bench/bareweb-e1a8ffee/target/release/bareweb",
-      "binary_sha256": "437b7c6210992a0a442bdd933b50b01e616978133d51d8b0cbd4d19a0c27a07f",
-      "engine": "quickjs",
-      "flags": "--headless --js --dump <format> <url>"
-    },
     "load_average": [
       1.23486328125,
       1.6787109375,
@@ -83,46 +68,6 @@
     ]
   },
   "groups": [
-    {
-      "task": "asset_heavy",
-      "arm": "bareweb",
-      "successes": 5,
-      "runs": 5,
-      "ok": true,
-      "latency": {
-        "count": 5,
-        "p50_ms": 6.227,
-        "p95_ms": 6.411,
-        "mean_ms": 6.237
-      },
-      "mean_output_bytes": 325.0,
-      "mean_requests": 3.0,
-      "mean_response_bytes": 1327.0,
-      "engines": [
-        "bareweb"
-      ],
-      "errors": []
-    },
-    {
-      "task": "asset_heavy",
-      "arm": "blood-browser",
-      "successes": 5,
-      "runs": 5,
-      "ok": true,
-      "latency": {
-        "count": 5,
-        "p50_ms": 7.703,
-        "p95_ms": 8.015,
-        "mean_ms": 7.55
-      },
-      "mean_output_bytes": 1227.0,
-      "mean_requests": 3.0,
-      "mean_response_bytes": 1327.0,
-      "engines": [
-        "blood-browser"
-      ],
-      "errors": []
-    },
     {
       "task": "asset_heavy",
       "arm": "firecrawl-local",
@@ -260,46 +205,6 @@
       "mean_response_bytes": 2899.0,
       "engines": [
         "browser"
-      ],
-      "errors": []
-    },
-    {
-      "task": "js_list",
-      "arm": "bareweb",
-      "successes": 5,
-      "runs": 5,
-      "ok": true,
-      "latency": {
-        "count": 5,
-        "p50_ms": 6.049,
-        "p95_ms": 6.131,
-        "mean_ms": 5.963
-      },
-      "mean_output_bytes": 410.0,
-      "mean_requests": 2.0,
-      "mean_response_bytes": 2091.0,
-      "engines": [
-        "bareweb"
-      ],
-      "errors": []
-    },
-    {
-      "task": "js_list",
-      "arm": "blood-browser",
-      "successes": 5,
-      "runs": 5,
-      "ok": true,
-      "latency": {
-        "count": 5,
-        "p50_ms": 7.538,
-        "p95_ms": 7.68,
-        "mean_ms": 7.339
-      },
-      "mean_output_bytes": 2496.0,
-      "mean_requests": 2.0,
-      "mean_response_bytes": 2091.0,
-      "engines": [
-        "blood-browser"
       ],
       "errors": []
     },
@@ -445,46 +350,6 @@
     },
     {
       "task": "pagination",
-      "arm": "bareweb",
-      "successes": 5,
-      "runs": 5,
-      "ok": true,
-      "latency": {
-        "count": 5,
-        "p50_ms": 12.098,
-        "p95_ms": 12.849,
-        "mean_ms": 12.209
-      },
-      "mean_output_bytes": 1364.0,
-      "mean_requests": 5.0,
-      "mean_response_bytes": 6923.0,
-      "engines": [
-        "bareweb"
-      ],
-      "errors": []
-    },
-    {
-      "task": "pagination",
-      "arm": "blood-browser",
-      "successes": 5,
-      "runs": 5,
-      "ok": true,
-      "latency": {
-        "count": 5,
-        "p50_ms": 19.535,
-        "p95_ms": 19.893,
-        "mean_ms": 19.239
-      },
-      "mean_output_bytes": 6922.0,
-      "mean_requests": 5.0,
-      "mean_response_bytes": 6923.0,
-      "engines": [
-        "blood-browser"
-      ],
-      "errors": []
-    },
-    {
-      "task": "pagination",
       "arm": "firecrawl-local",
       "successes": 5,
       "runs": 5,
@@ -625,46 +490,6 @@
     },
     {
       "task": "static_article",
-      "arm": "bareweb",
-      "successes": 5,
-      "runs": 5,
-      "ok": true,
-      "latency": {
-        "count": 5,
-        "p50_ms": 5.577,
-        "p95_ms": 8.038,
-        "mean_ms": 6.151
-      },
-      "mean_output_bytes": 1213.0,
-      "mean_requests": 1.0,
-      "mean_response_bytes": 3631.0,
-      "engines": [
-        "bareweb"
-      ],
-      "errors": []
-    },
-    {
-      "task": "static_article",
-      "arm": "blood-browser",
-      "successes": 5,
-      "runs": 5,
-      "ok": true,
-      "latency": {
-        "count": 5,
-        "p50_ms": 8.231,
-        "p95_ms": 10.786,
-        "mean_ms": 8.037
-      },
-      "mean_output_bytes": 1213.0,
-      "mean_requests": 1.0,
-      "mean_response_bytes": 3631.0,
-      "engines": [
-        "blood-browser"
-      ],
-      "errors": []
-    },
-    {
-      "task": "static_article",
       "arm": "firecrawl-local",
       "successes": 5,
       "runs": 5,
@@ -800,46 +625,6 @@
       "mean_response_bytes": 3631.0,
       "engines": [
         "browser"
-      ],
-      "errors": []
-    },
-    {
-      "task": "table",
-      "arm": "bareweb",
-      "successes": 5,
-      "runs": 5,
-      "ok": true,
-      "latency": {
-        "count": 5,
-        "p50_ms": 3.825,
-        "p95_ms": 4.545,
-        "mean_ms": 3.889
-      },
-      "mean_output_bytes": 5285.0,
-      "mean_requests": 1.0,
-      "mean_response_bytes": 13067.0,
-      "engines": [
-        "bareweb"
-      ],
-      "errors": []
-    },
-    {
-      "task": "table",
-      "arm": "blood-browser",
-      "successes": 5,
-      "runs": 5,
-      "ok": true,
-      "latency": {
-        "count": 5,
-        "p50_ms": 5.785,
-        "p95_ms": 5.944,
-        "mean_ms": 5.515
-      },
-      "mean_output_bytes": 13066.0,
-      "mean_requests": 1.0,
-      "mean_response_bytes": 13067.0,
-      "engines": [
-        "blood-browser"
       ],
       "errors": []
     },
