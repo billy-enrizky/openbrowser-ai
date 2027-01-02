@@ -187,6 +187,16 @@ pub struct BrokerState {
     pub sign_ins: HashMap<String, Arc<Notify>>,
 }
 
+/// What this program can do, for the page to check. The page and the program are installed apart, so a
+/// new page can meet an old program, and a program from before this list sends none. Names are sorted.
+/// Add a name when the page starts to depend on something new in the program. The page keeps the names
+/// it needs in extension/src/lib/program-features.ts.
+///
+/// agent_tabs     agents that the program starts get the tab tools (`agent_tools::TOOLS`)
+/// shell_bash     a typed command runs in bash when bash is on the PATH
+/// typed_command  a message that starts with ! runs as a command (`thread.command`)
+pub const PROGRAM_FEATURES: [&str; 3] = ["agent_tabs", "shell_bash", "typed_command"];
+
 impl BrokerState {
     /// The page that answers the tab tools of agents: the one that connected last.
     /// The address that the tool process of an agent connects to.
@@ -612,6 +622,7 @@ impl BrokerState {
     pub fn capabilities_payload(&self) -> Value {
         json!({
             "protocol": PROTOCOL_VERSION,
+            "features": PROGRAM_FEATURES,
             "host": self.host_payload(),
             "environment": self.shell_env.sanitized_summary(),
             "harnesses": self.registry.capabilities(),

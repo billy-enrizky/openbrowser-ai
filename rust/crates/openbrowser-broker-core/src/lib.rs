@@ -1,3 +1,5 @@
+#[cfg(not(target_arch = "wasm32"))]
+pub mod broker_process;
 pub mod capabilities;
 pub mod git_policy;
 pub mod mention_context;

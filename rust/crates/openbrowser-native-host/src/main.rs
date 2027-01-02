@@ -9,6 +9,7 @@
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use clap::Parser;
+use openbrowser_broker_core::broker_process::{stop_broker, tcp_loopback_listening};
 use openbrowser_broker_core::native_manifest::{
     build_native_manifest_for_ids, install_user_manifests, NATIVE_HOST_NAME,
 };
@@ -21,7 +22,6 @@ use rand::RngCore;
 use serde_json::{json, Value};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -180,18 +180,6 @@ pub fn write_native_message<W: Write>(writer: &mut W, value: &Value) -> io::Resu
     writer.flush()
 }
 
-fn tcp_loopback_listening(host: &str, port: u16) -> bool {
-    let addr_host = if host == "localhost" {
-        "127.0.0.1"
-    } else {
-        host
-    };
-    let Ok(addr) = format!("{addr_host}:{port}").parse::<SocketAddr>() else {
-        return false;
-    };
-    TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok()
-}
-
 #[cfg(unix)]
 fn is_executable_file(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -262,73 +250,6 @@ fn read_runtime_json(data_dir: &Path) -> Option<Value> {
     parsed.get("data").cloned().or(Some(parsed))
 }
 
-/// True when the pid recorded in `runtime.json` is still our broker binary, so a recycled
-/// pid is never signalled.
-fn pid_is_openbrowser_broker(pid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        let Ok(output) = Command::new("ps")
-            .args(["-p", &pid.to_string(), "-o", "command="])
-            .output()
-        else {
-            return false;
-        };
-        let command = String::from_utf8_lossy(&output.stdout).to_lowercase();
-        command.contains("openbrowser-broker")
-    }
-    #[cfg(windows)]
-    {
-        let Ok(output) = Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-            .output()
-        else {
-            return false;
-        };
-        String::from_utf8_lossy(&output.stdout)
-            .to_lowercase()
-            .contains("openbrowser-broker")
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = pid;
-        false
-    }
-}
-
-fn signal_broker_stop(pid: u32) {
-    #[cfg(unix)]
-    unsafe {
-        libc::kill(pid as i32, libc::SIGTERM);
-    }
-    #[cfg(windows)]
-    {
-        let _ = Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .status();
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = pid;
-    }
-}
-
-fn signal_broker_kill(pid: u32) {
-    #[cfg(unix)]
-    unsafe {
-        libc::kill(pid as i32, libc::SIGKILL);
-    }
-    #[cfg(windows)]
-    {
-        let _ = Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .status();
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = pid;
-    }
-}
-
 /// Stops a broker that was started for a different Chrome extension id. Its WebSocket
 /// origin allowlist rejects this extension with 403, so reusing it would keep the setup
 /// page on "OpenBrowser could not start." after the extension id changed (new unpacked
@@ -341,26 +262,7 @@ fn stop_stale_broker(runtime: &Value, host: &str, port: u16) -> bool {
     else {
         return false;
     };
-    if !pid_is_openbrowser_broker(pid) {
-        return false;
-    }
-    signal_broker_stop(pid);
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < deadline {
-        if !tcp_loopback_listening(host, port) {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    signal_broker_kill(pid);
-    let deadline = Instant::now() + Duration::from_secs(1);
-    while Instant::now() < deadline {
-        if !tcp_loopback_listening(host, port) {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    false
+    stop_broker(pid, host, port)
 }
 
 fn ensure_runtime(payload: &Value, caller_ext_id: Option<&str>) -> Result<Value, RuntimeError> {
@@ -808,28 +710,6 @@ mod tests {
         assert!(
             build_native_manifest_for_ids(&bad, "/usr/local/bin/openbrowser-native-host").is_err()
         );
-    }
-
-    #[test]
-    fn pid_check_rejects_a_foreign_process() {
-        assert!(!pid_is_openbrowser_broker(std::process::id()));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn pid_check_matches_a_broker_command_line() {
-        let dir = tempfile::tempdir().unwrap();
-        let fake = dir.path().join("openbrowser-broker");
-        // Run the fake pathname through sh so no file is executed right after a
-        // write (ETXTBSY under a multithreaded test runner) and the command line
-        // keeps the broker pathname on Linux and macOS alike.
-        fs::write(&fake, "while true; do sleep 1; done\n").unwrap();
-        let mut child = Command::new("/bin/sh").arg(&fake).spawn().unwrap();
-        std::thread::sleep(Duration::from_millis(200));
-        let matched = pid_is_openbrowser_broker(child.id());
-        let _ = child.kill();
-        let _ = child.wait();
-        assert!(matched);
     }
 
     #[test]

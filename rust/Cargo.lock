@@ -864,6 +864,7 @@ name = "openbrowser-broker-core"
 version = "0.2.0"
 dependencies = [
  "hex",
+ "libc",
  "regex",
  "serde",
  "serde_json",
