@@ -1930,3 +1930,126 @@ async fn a_one_time_run_turns_itself_off_after_it_ran() {
     assert_eq!(done["enabled"], false, "{done}");
     assert_eq!(done["next_run_at_ms"], Value::Null, "{done}");
 }
+
+/// Sends a command typed after "!" and waits for its result message.
+async fn typed(ws: &mut Ws, thread: &Value, operation: &str, command: &str) {
+    let payload = json!({"thread_id": thread, "operation_id": operation, "command": command});
+    ok(ws, "thread.command", payload).await;
+    wait_until(20, "the command result", async || {
+        let got = ok(ws, "thread.get", json!({"thread_id": thread})).await;
+        let messages = got["messages"].as_array().unwrap();
+        let done = messages
+            .iter()
+            .any(|m| m["kind"] == "command_output" && m["metadata"]["command_id"] != Value::Null);
+        let all_done = messages.iter().filter(|m| m["kind"] == "command").count()
+            == messages
+                .iter()
+                .filter(|m| m["kind"] == "command_output")
+                .count();
+        (done && all_done).then_some(())
+    })
+    .await;
+}
+
+fn word_command(word: &str, code: u32) -> String {
+    format!("echo {word}; exit {code}")
+}
+
+#[tokio::test]
+async fn a_session_that_continues_reads_the_commands_typed_since_its_last_reply() {
+    let home = Home::new(&[
+        json!({"type": "thread.started", "thread_id": "session-two"}),
+        says("Answer."),
+        json!({"type": "turn.completed"}),
+    ]);
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let thread = new_thread(&mut ws).await;
+
+    // A command typed before the first message belongs to the first message.
+    typed(&mut ws, &thread, "c0", &word_command("before-first", 0)).await;
+    let first = start(&mut ws, &thread, "first message").await;
+    end(&mut ws, &first).await;
+    let prompt = home.prompt_for("codex");
+    assert!(
+        prompt.starts_with("Earlier messages in this conversation:"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("The person ran a command on their computer: echo before-first"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("Result of that command (exit code 0):\nbefore-first"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("New message from the user:\nfirst message"),
+        "{prompt}"
+    );
+
+    typed(&mut ws, &thread, "c1", &word_command("after-first", 7)).await;
+    typed(&mut ws, &thread, "c2", &word_command("second-command", 0)).await;
+    let second = start(&mut ws, &thread, "second message").await;
+    let second_run = end(&mut ws, &second).await;
+    assert_eq!(second_run["harness_session_id"], "session-two");
+    let args = home.args_for("codex");
+    assert!(
+        args.windows(2)
+            .any(|pair| pair[0] == "resume" && pair[1] == "session-two"),
+        "{args:?}"
+    );
+    let prompt = home.prompt_for("codex");
+    assert!(
+        prompt.starts_with("The person ran these commands since your last reply:"),
+        "{prompt}"
+    );
+    assert!(prompt.contains(&word_command("after-first", 7)), "{prompt}");
+    assert!(prompt.contains("exit code 7"), "{prompt}");
+    assert!(prompt.contains("second-command"), "{prompt}");
+    assert!(
+        prompt.contains("New message from the person:\nsecond message"),
+        "{prompt}"
+    );
+    // The agent saw the first command already, so it is not sent again.
+    assert!(!prompt.contains("before-first"), "{prompt}");
+
+    // With no new command the message goes as typed.
+    let third = start(&mut ws, &thread, "third message").await;
+    end(&mut ws, &third).await;
+    assert!(
+        home.prompt_for("codex").starts_with("third message"),
+        "{}",
+        home.prompt_for("codex")
+    );
+    assert!(!home.prompt_for("codex").contains("second-command"));
+}
+
+#[tokio::test]
+async fn an_agent_without_a_session_reads_the_earlier_commands_with_the_chat() {
+    let home = Home::new(&[says("Answer."), json!({"type": "turn.completed"})]);
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let thread = new_thread(&mut ws).await;
+
+    typed(&mut ws, &thread, "c1", &word_command("earlier-output", 0)).await;
+    let run = start(&mut ws, &thread, "what did that print?").await;
+    end(&mut ws, &run).await;
+    let prompt = home.prompt_for("codex");
+    assert!(
+        prompt.starts_with("Earlier messages in this conversation:"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("The person ran a command on their computer: echo earlier-output"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("Result of that command (exit code 0):\nearlier-output"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("New message from the user:\nwhat did that print?"),
+        "{prompt}"
+    );
+}
