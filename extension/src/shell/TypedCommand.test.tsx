@@ -64,18 +64,6 @@ function makeThread(overrides: Partial<WorkspaceThread> = {}): WorkspaceThread {
   };
 }
 
-const pending = {
-  request_id: "req-1",
-  command_hash: "hash-1",
-  argv: ["/bin/sh", "-c", "ls -la"],
-  cwd: "/Users/a/code/shop",
-  env_keys: [],
-  permission_mode: "supervised",
-  provenance: { kind: "user", surface: "thread-composer" },
-  timeout_seconds: 60,
-  requires_approval: true,
-};
-
 function installChrome() {
   const values: Record<string, unknown> = {};
   vi.stubGlobal("chrome", {
@@ -92,12 +80,19 @@ function installChrome() {
   });
 }
 
+const commandMessage = (id: string, text: string) => ({
+  message_id: `m-${id}`, thread_id: "t-1", role: "user", kind: "command", content: text, metadata: { command_id: id }, ts: 1,
+});
+const resultMessage = (id: string, text: string, extra: Record<string, unknown> = {}) => ({
+  message_id: `r-${id}`, thread_id: "t-1", role: "user", kind: "command_output", content: text, metadata: { command_id: id, exit_code: 0, ...extra }, ts: 2,
+});
+
 describe("a command typed with an exclamation mark", () => {
   let container: HTMLDivElement;
   let root: Root;
   let calls: Call[];
-  let onRunTerminal: ReturnType<typeof vi.fn<() => void>>;
-  let terminalReply: () => Record<string, unknown>;
+  let saved: Array<Record<string, unknown>>;
+  let commandReply: () => Record<string, unknown>;
 
   beforeEach(() => {
     (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -117,8 +112,8 @@ describe("a command typed with an exclamation mark", () => {
     });
     installChrome();
     calls = [];
-    onRunTerminal = vi.fn<() => void>();
-    terminalReply = () => pending;
+    saved = [];
+    commandReply = () => ({ command_id: "c-1" });
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -131,12 +126,13 @@ describe("a command typed with an exclamation mark", () => {
     vi.restoreAllMocks();
   });
 
-  async function mount(thread: WorkspaceThread, options: { running?: boolean } = {}) {
+  async function mount(thread: WorkspaceThread, options: { running?: boolean; messages?: Array<Record<string, unknown>> } = {}) {
+    saved = options.messages ?? [];
     const broker = {
       status: "connected",
       request: vi.fn(async (method: string, params?: Record<string, unknown>) => {
         calls.push({ method, params });
-        if (method === "thread.get") return { messages: [], queue: null, has_more: false };
+        if (method === "thread.get") return { messages: saved, queue: null, has_more: false };
         if (method === "run.list") {
           return options.running
             ? { runs: [{ run_id: "r-1", thread_id: thread.thread_id, status: "running", created_at_ms: 1, updated_at_ms: 2, started_at_ms: 1 }] }
@@ -144,14 +140,14 @@ describe("a command typed with an exclamation mark", () => {
         }
         if (method === "audit.list") return { events: [] };
         if (method === "thread.queue.list") return { queue: null };
-        if (method === "terminal.request") return terminalReply();
+        if (method === "thread.command") return commandReply();
         return {};
       }),
       requestWithOperation: vi.fn(async () => ({})),
       onEvent: vi.fn(() => () => undefined),
     } as unknown as BrokerClient;
     act(() => {
-      root.render(<ThreadsView broker={broker} thread={thread} onRefresh={vi.fn()} onRunTerminal={onRunTerminal} onOpenWorkers={vi.fn()} />);
+      root.render(<ThreadsView broker={broker} thread={thread} onRefresh={vi.fn()} onRunTerminal={vi.fn()} onOpenWorkers={vi.fn()} />);
     });
     await settle();
     return broker;
@@ -159,7 +155,7 @@ describe("a command typed with an exclamation mark", () => {
 
   const box = () => container.querySelector("#thread-composer") as HTMLTextAreaElement;
   const sendButton = () => container.querySelector("[data-testid=send-message]") as HTMLButtonElement | null;
-  const asked = () => calls.filter((call) => call.method === "terminal.request");
+  const sent = () => calls.filter((call) => call.method === "thread.command");
 
   async function type(text: string) {
     await act(async () => setNativeValue(box(), text));
@@ -171,20 +167,17 @@ describe("a command typed with an exclamation mark", () => {
     await settle(40);
   }
 
-  it("asks the broker to run the command and opens the Terminal tab for the approval", async () => {
+  it("runs the command at once, with no approval and no Terminal tab", async () => {
     await mount(makeThread());
     await type("!ls -la");
     await press();
-    expect(asked()).toHaveLength(1);
-    expect(asked()[0]!.params).toEqual({
-      argv: ["/bin/sh", "-c", "ls -la"],
-      env_keys: [],
-      thread_id: "t-1",
-      permission_mode: "supervised",
-      provenance: { kind: "user", surface: "thread-composer" },
-    });
-    expect(onRunTerminal).toHaveBeenCalledTimes(1);
-    expect(useWorkspaceStore.getState().terminalRequest?.request_id).toBe("req-1");
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0]!.params).toMatchObject({ thread_id: "t-1", command: "ls -la" });
+    expect(typeof sent()[0]!.params?.operation_id).toBe("string");
+    const methods = calls.map((call) => call.method);
+    expect(methods).not.toContain("terminal.request");
+    expect(methods).not.toContain("terminal.start");
+    expect(useWorkspaceStore.getState().terminalRequest).toBeNull();
     expect(box().value).toBe("");
   });
 
@@ -196,24 +189,26 @@ describe("a command typed with an exclamation mark", () => {
     expect(methods).not.toContain("run.start");
     expect(methods).not.toContain("thread.message");
     expect(methods).not.toContain("thread.update");
-    expect(methods).not.toContain("terminal.start");
   });
 
-  it("asks for approval even when the agent has full access", async () => {
-    await mount(makeThread({ permission_mode: "full-access" }));
-    expect(useWorkspaceStore.getState().selection?.permission_mode).toBe("full-access");
-    await type("!rm -rf build");
-    await press();
-    expect(useWorkspaceStore.getState().selection?.permission_mode).toBe("full-access");
-    expect(asked()[0]!.params?.permission_mode).toBe("supervised");
-  });
-
-  it("uses the PowerShell command line on Windows", async () => {
+  it("sends the command as typed, and the broker picks the shell of its own computer", async () => {
     useWorkspaceStore.setState({ host: { ...host, platform: "windows" } });
     await mount(makeThread());
     await type("!dir");
     await press();
-    expect(asked()[0]!.params?.argv).toEqual(["powershell.exe", "-NoProfile", "-Command", "dir"]);
+    expect(sent()[0]!.params?.command).toBe("dir");
+    expect(sent()[0]!.params).not.toHaveProperty("argv");
+  });
+
+  it("uses a new operation id for each send", async () => {
+    await mount(makeThread());
+    await type("!ls");
+    await press();
+    await type("!ls");
+    await press();
+    const ids = sent().map((call) => call.params?.operation_id);
+    expect(ids).toHaveLength(2);
+    expect(ids[0]).not.toBe(ids[1]);
   });
 
   it("works when no agent is installed", async () => {
@@ -221,8 +216,7 @@ describe("a command typed with an exclamation mark", () => {
     await mount(makeThread({ harness_id: "" }));
     await type("!git status");
     await press();
-    expect(asked()).toHaveLength(1);
-    expect(onRunTerminal).toHaveBeenCalledTimes(1);
+    expect(sent()).toHaveLength(1);
   });
 
   it("works while an agent is running and does not become a queued follow-up", async () => {
@@ -232,7 +226,7 @@ describe("a command typed with an exclamation mark", () => {
       box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     });
     await settle(40);
-    expect(asked()).toHaveLength(1);
+    expect(sent()).toHaveLength(1);
     expect(calls.map((call) => call.method)).not.toContain("thread.queue.add");
   });
 
@@ -243,7 +237,7 @@ describe("a command typed with an exclamation mark", () => {
       box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     });
     await settle(40);
-    expect(asked()).toHaveLength(1);
+    expect(sent()).toHaveLength(1);
   });
 
   it("does nothing for a bare exclamation mark and leaves it in the box", async () => {
@@ -254,76 +248,89 @@ describe("a command typed with an exclamation mark", () => {
       box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     });
     await settle(40);
-    expect(asked()).toHaveLength(0);
-    expect(calls.map((call) => call.method)).not.toContain("thread.message");
+    expect(sent()).toHaveLength(0);
     expect(box().value).toBe("!");
   });
 
-  it("says where the command runs while it is being typed", async () => {
+  it("says what happens while the command is being typed", async () => {
     await mount(makeThread());
     expect(container.querySelector("[data-testid=command-note]")).toBeNull();
     await type("!ls");
-    expect(container.querySelector("[data-testid=command-note]")?.textContent).toBe("Runs in the Terminal tab after you approve it.");
-    expect(sendButton()!.getAttribute("aria-label")).toBe("Ask to run");
+    expect(container.querySelector("[data-testid=command-note]")?.textContent).toBe("Runs now on your computer. The agent reads what it prints.");
+    expect(sendButton()!.getAttribute("aria-label")).toBe("Run command");
     await type("ls");
     expect(container.querySelector("[data-testid=command-note]")).toBeNull();
     expect(sendButton()!.getAttribute("aria-label")).toBe("Send message");
   });
 
   it("gives the text back and says so when the broker refuses", async () => {
-    terminalReply = () => {
+    commandReply = () => {
       throw new Error("That folder is not there anymore");
     };
     await mount(makeThread());
     await type("!ls");
     await press();
-    expect(onRunTerminal).not.toHaveBeenCalled();
-    expect(useWorkspaceStore.getState().terminalRequest).toBeNull();
     expect(box().value).toBe("!ls");
   });
 
-  it("does not replace a command that waits for approval", async () => {
-    await mount(makeThread());
-    await type("!ls");
-    await press();
-    expect(asked()).toHaveLength(1);
+  it("shows the command and what it printed as two cards", async () => {
+    await mount(makeThread(), { messages: [commandMessage("a", "echo hi"), resultMessage("a", "hi\n")] });
+    const turn = container.querySelector("[data-testid=command-turn]");
+    expect(turn?.textContent).toContain("echo hi");
+    const result = container.querySelector("[data-testid=command-result]");
+    expect(result?.getAttribute("data-state")).toBe("done");
+    expect(result?.textContent).toContain("Done");
+    expect(result?.querySelector("pre")?.textContent).toBe("hi");
+    // A result never shows twice.
+    expect(container.querySelectorAll("[data-testid=command-result]")).toHaveLength(1);
+  });
+
+  it("shows a failed command in plain words", async () => {
+    await mount(makeThread(), { messages: [commandMessage("a", "false"), resultMessage("a", "", { exit_code: 1 })] });
+    const result = container.querySelector("[data-testid=command-result]");
+    expect(result?.getAttribute("data-state")).toBe("failed");
+    expect(result?.textContent).toContain("Failed with code 1");
+    expect(result?.querySelector("pre")?.textContent).toBe("No output");
+  });
+
+  it("shows a spinner while the command runs, and a way to stop it", async () => {
+    await mount(makeThread(), { messages: [commandMessage("a", "sleep 60")] });
+    const result = container.querySelector("[data-testid=command-result]");
+    expect(result?.getAttribute("data-state")).toBe("running");
+    expect(result?.querySelector(".spin")).not.toBeNull();
+    expect(result?.querySelector("pre")).toBeNull();
+    const stop = container.querySelector("[data-testid=stop-command]") as HTMLButtonElement;
+    expect(stop).not.toBeNull();
+    await act(async () => stop.click());
+    await settle(40);
+    expect(calls.filter((call) => call.method === "thread.command.stop")).toHaveLength(1);
+    expect(calls.find((call) => call.method === "thread.command.stop")?.params).toEqual({ thread_id: "t-1" });
+  });
+
+  it("does not start a second command while one runs", async () => {
+    await mount(makeThread(), { messages: [commandMessage("a", "sleep 60")] });
     await type("!pwd");
     expect(sendButton()!.disabled).toBe(true);
-    expect(container.querySelector("[data-testid=command-note]")?.textContent).toBe("A command is waiting for approval in the Terminal tab.");
+    expect(container.querySelector("[data-testid=command-note]")?.textContent).toBe("A command is running. Stop it first.");
     await press();
-    expect(asked()).toHaveLength(1);
-    expect(useWorkspaceStore.getState().terminalRequest?.request_id).toBe("req-1");
+    expect(sent()).toHaveLength(0);
     expect(box().value).toBe("!pwd");
   });
 
-  it("does not forget a command that is running, so it can still be stopped", async () => {
-    useWorkspaceStore.setState({ terminal: { terminal_id: "term-1", pid: 42, pgid: 42, started_at_ms: 1 } });
-    await mount(makeThread());
-    await type("!ls");
-    expect(sendButton()!.disabled).toBe(true);
-    expect(container.querySelector("[data-testid=command-note]")?.textContent).toBe("A command is running in the Terminal tab. Stop it first.");
-    await press();
-    expect(asked()).toHaveLength(0);
-    expect(useWorkspaceStore.getState().terminal?.terminal_id).toBe("term-1");
-  });
-
-  it("can ask again after the earlier command is finished", async () => {
-    await mount(makeThread());
-    await type("!ls");
-    await press();
-    act(() => useWorkspaceStore.getState().setTerminalRequest(null));
-    await settle();
+  it("can run again once the result has come", async () => {
+    await mount(makeThread(), { messages: [commandMessage("a", "ls"), resultMessage("a", "x")] });
+    expect(container.querySelector("[data-testid=stop-command]")).toBeNull();
     await type("!pwd");
     expect(sendButton()!.disabled).toBe(false);
     await press();
-    expect(asked()).toHaveLength(2);
+    expect(sent()).toHaveLength(1);
   });
 
   it("keeps a question that only contains an exclamation mark as a question", async () => {
     await mount(makeThread());
     await type("why does the build fail!");
     await press();
-    expect(asked()).toHaveLength(0);
+    expect(sent()).toHaveLength(0);
     expect(calls.map((call) => call.method)).toContain("run.start");
   });
 });

@@ -5,7 +5,7 @@ import { BrandGlyph } from "../components/BrandGlyph";
 import { CommandPalette, type CommandAction } from "../components/CommandPalette";
 import { StarPrompt } from "../components/StarPrompt";
 import { Button, LoadingState } from "../components/ui";
-import { endedByItself } from "../lib/typed-command";
+import { belongsToTerminalTab, endedByItself } from "../lib/typed-command";
 import { BrokerClient, MAX_ATTACHMENT_CONTENT_CHARS, startSelection, usageBreakdown, userErrorMessage, type Capabilities, type UsageBreakdown } from "../lib/protocol";
 import { captureTab, focusTab, listTabsAndWindows, readTab, type BrowserTab } from "../lib/chrome";
 import { createAuditedTab } from "../lib/tab-actions";
@@ -730,7 +730,7 @@ export function WorkspaceShell({ brokerNamespace, broker: externalBroker }: { br
         }
       } else if (event.event === "terminal.started") {
         const provenance = event.payload.provenance as Record<string, unknown> | undefined;
-        if (provenance?.kind !== "agent-run") {
+        if (belongsToTerminalTab(provenance)) {
           useWorkspaceStore.getState().setTerminal({
             terminal_id: String(event.payload.terminal_id ?? ""),
             pid: Number(event.payload.pid),

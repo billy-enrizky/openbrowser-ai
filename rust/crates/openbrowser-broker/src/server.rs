@@ -162,6 +162,8 @@ pub struct BrokerState {
     pub auto_prepare: bool,
     pub registry: HarnessRegistry,
     pub tab_audits: TabActionAuditLedger,
+    /// The command that each thread runs after a "!".
+    pub thread_commands: crate::thread_commands::ThreadCommands,
     pub threads: ThreadAndQueueStore,
     pub projects: ProjectManager,
     pub imports: HarnessImportManager,
@@ -294,6 +296,7 @@ impl BrokerState {
         }
 
         let mut threads = ThreadAndQueueStore::open(&config.data_dir)?;
+        close_unfinished_commands(&mut threads, &mut events, &redactor);
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let projects = ProjectManager::open(cwd, &config.data_dir)?;
         let imports = HarnessImportManager::open(
@@ -430,6 +433,7 @@ impl BrokerState {
             auto_prepare,
             registry,
             tab_audits,
+            thread_commands: Default::default(),
             threads,
             projects,
             imports,
@@ -628,6 +632,46 @@ impl BrokerState {
         entry.retain(|t| now - *t < 60_000);
         entry.push(now);
         entry.len() >= 10
+    }
+}
+
+/// A command that a thread was running when the broker stopped has no result and never will.
+/// Each one gets a result that says so, so the thread and the agent are told the truth.
+fn close_unfinished_commands(
+    threads: &mut ThreadAndQueueStore,
+    events: &mut EventStore,
+    redactor: &Redactor,
+) {
+    use crate::thread_commands as typed;
+    let open: Vec<(String, String)> = threads
+        .threads
+        .iter()
+        .flat_map(|(thread_id, thread)| {
+            typed::unfinished(&thread.messages)
+                .into_iter()
+                .map(move |command_id| (thread_id.clone(), command_id))
+        })
+        .collect();
+    for (thread_id, command_id) in open {
+        let metadata = typed::failure_metadata(&command_id, typed::RESTARTED);
+        match threads.append_message(
+            &thread_id,
+            "user",
+            typed::KIND_RESULT,
+            "",
+            metadata,
+            redactor,
+        ) {
+            Ok(message) => {
+                let payload = json!({"thread_id": thread_id, "message": message});
+                if let Err(reason) =
+                    events.append("thread.message", redactor.redact_value(&payload))
+                {
+                    eprintln!("a command that ended with a restart was not recorded: {reason}");
+                }
+            }
+            Err(reason) => eprintln!("a command that ended with a restart was not saved: {reason}"),
+        }
     }
 }
 
@@ -3422,7 +3466,8 @@ fn prompt_with_earlier_messages(
     let mut chars_used = 0usize;
     let mut bytes_used = 0usize;
     for message in messages.iter().rev() {
-        if message.kind != "chat" {
+        let typed = crate::thread_commands::memory_parts(message);
+        if message.kind != "chat" && typed.is_none() {
             continue;
         }
         if let Some(run_id) = skip_run_id {
@@ -3431,7 +3476,7 @@ fn prompt_with_earlier_messages(
             }
         }
         let text = message.content.trim();
-        if text.is_empty() {
+        if text.is_empty() && typed.is_none() {
             continue;
         }
         let speaker = if message.role == "assistant" {
@@ -3439,7 +3484,10 @@ fn prompt_with_earlier_messages(
         } else {
             "User"
         };
-        let line = format!("{speaker}: {text}");
+        let line = match &typed {
+            Some((head, body)) => format!("{speaker}: {head}{body}"),
+            None => format!("{speaker}: {text}"),
+        };
         let count = line.chars().count();
         let bytes = line.len();
         if chars_used + count > MAX_REMEMBERED_CHARS || bytes_used + bytes > room_bytes {
@@ -3692,8 +3740,21 @@ fn spawn_thread_run(
                     ),
                 ));
             }
-            let mut turn_prompt = if continue_session.is_some() || side {
+            let mut turn_prompt = if side {
                 prompt.clone()
+            } else if continue_session.is_some() {
+                let messages = s
+                    .threads
+                    .threads
+                    .get(&tid)
+                    .map(|thread| thread.messages.as_slice())
+                    .unwrap_or(&[]);
+                crate::thread_commands::prompt_with_unseen_commands(
+                    messages,
+                    &prompt,
+                    MAX_RUN_PROMPT_BYTES.saturating_sub(mention_reserved),
+                    MAX_REMEMBERED_CHARS,
+                )
             } else {
                 let messages = s
                     .threads
@@ -5505,8 +5566,12 @@ async fn start_command(
         Arc::new(move |record| {
             let state = state.clone();
             Box::pin(async move {
-                let mut s = state.lock().await;
-                s.emit_event("terminal.exited", json!(record)).map(|_| ())
+                {
+                    let mut s = state.lock().await;
+                    s.emit_event("terminal.exited", json!(record)).map(|_| ())?;
+                }
+                finish_typed_command(&state, &record).await;
+                Ok(())
             })
         })
     };
@@ -5516,6 +5581,152 @@ async fn start_command(
     let mut s = state.lock().await;
     let _ = s.emit_event("terminal.started", serde_json::to_value(&rec).unwrap());
     named_reply("terminal", &rec)
+}
+
+/// Saves a message of a typed command in its thread and tells the pages about it.
+fn save_command_message(
+    s: &mut BrokerState,
+    thread_id: &str,
+    kind: &str,
+    content: &str,
+    metadata: Value,
+) -> Result<Value, String> {
+    let redactor = s.redactor.clone();
+    let message = s
+        .threads
+        .append_message(thread_id, "user", kind, content, metadata, &redactor)?;
+    let _ = s.emit_event(
+        "thread.message",
+        json!({"thread_id": thread_id, "message": message}),
+    );
+    Ok(json!(message))
+}
+
+/// Runs a command that the person typed after "!" in a thread. It needs no approval: the person
+/// typed it. The thread gets the command now and its result when the program has ended.
+async fn run_typed_command(
+    state: &Arc<Mutex<BrokerState>>,
+    terminals: &Arc<Mutex<TerminalManager>>,
+    thread_id: &str,
+    text: &str,
+) -> Result<Value, (String, String)> {
+    use crate::thread_commands as typed;
+    let command =
+        typed::checked_command(text).map_err(|reason| ("invalid_request".into(), reason))?;
+    let argv = typed::shell_argv(&command);
+    let command_id = new_id();
+    let (cwd, permission_mode, command_message) = {
+        let mut s = state.lock().await;
+        if !s.threads.threads.contains_key(thread_id) {
+            return Err(("invalid_request".into(), "unknown thread".into()));
+        }
+        let cwd = run_folder(&s, thread_id, None)?;
+        check_program(&argv[0], &s.shell_env.resolved_path()).map_err(map_err)?;
+        s.thread_commands
+            .apply(
+                thread_id,
+                &typed::Event::Begin {
+                    command_id: command_id.clone(),
+                },
+            )
+            .map_err(|reason| ("invalid_request".to_string(), reason))?;
+        let saved = save_command_message(
+            &mut s,
+            thread_id,
+            typed::KIND_COMMAND,
+            &command,
+            typed::command_metadata(&command_id, &cwd),
+        );
+        match saved {
+            Ok(message) => (cwd, "full-access".to_string(), message),
+            Err(reason) => {
+                let _ = s.thread_commands.apply(
+                    thread_id,
+                    &typed::Event::Ended {
+                        command_id: command_id.clone(),
+                    },
+                );
+                return Err(map_err(reason));
+            }
+        }
+    };
+    let request = {
+        let mut tm = terminals.lock().await;
+        tm.request_command(
+            argv,
+            cwd,
+            Vec::new(),
+            permission_mode,
+            typed::provenance(thread_id, &command_id),
+            typed::TIMEOUT_SECONDS,
+            Some(thread_id.to_string()),
+        )
+    };
+    let started = match request {
+        Ok(request) => {
+            let request_id = request.request_id;
+            start_command(state, terminals.clone(), &request_id, None).await
+        }
+        Err(reason) => Err(map_err(reason)),
+    };
+    let mut s = state.lock().await;
+    match started {
+        Ok(reply) => {
+            let terminal_id = reply["terminal"]["terminal_id"]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
+            let _ = s.thread_commands.apply(
+                thread_id,
+                &typed::Event::Started {
+                    command_id: command_id.clone(),
+                    terminal_id,
+                },
+            );
+            Ok(
+                json!({"command_id": command_id, "message": command_message, "terminal": reply["terminal"]}),
+            )
+        }
+        Err((code, reason)) => {
+            // The program did not start, so the thread still gets the end of the story.
+            let _ = save_command_message(
+                &mut s,
+                thread_id,
+                typed::KIND_RESULT,
+                "",
+                typed::failure_metadata(&command_id, &reason),
+            );
+            let _ = s
+                .thread_commands
+                .apply(thread_id, &typed::Event::Ended { command_id });
+            Err((code, reason))
+        }
+    }
+}
+
+/// Saves the result of a typed command when its program has ended.
+async fn finish_typed_command(
+    state: &Arc<Mutex<BrokerState>>,
+    record: &crate::terminal::TerminalRecord,
+) {
+    use crate::thread_commands as typed;
+    let Some((thread_id, command_id)) = typed::owner(&record.provenance) else {
+        return;
+    };
+    let (text, cut) = typed::result_text(record);
+    let mut s = state.lock().await;
+    if s.threads.threads.contains_key(&thread_id) {
+        let _ = save_command_message(
+            &mut s,
+            &thread_id,
+            typed::KIND_RESULT,
+            &text,
+            typed::result_metadata(&command_id, record, cut),
+        );
+    }
+    let _ = s
+        .thread_commands
+        .apply(&thread_id, &typed::Event::Ended { command_id });
 }
 
 /// Asks the extension for a browser action. The journal knows about it before and after.
@@ -5569,6 +5780,7 @@ async fn browser_action(
 const WORKS_WITHOUT_JOURNAL: &[&str] = &[
     "ping",
     "terminal.stop",
+    "thread.command.stop",
     "run.stop",
     "orchestrator.stop",
     "sessions.revoke",
@@ -6467,6 +6679,8 @@ async fn dispatch_rpc(
             let before = number("before_index");
             let side = payload["side"].as_bool();
             let mut reply = thread_payload(&s.threads, tid)?;
+            reply["command_running"] =
+                json!(s.thread_commands.phase(tid) != crate::thread_commands::Phase::Idle);
             let page = s.threads.page(tid, limit, before, side).map_err(map_err)?;
             for name in ["messages", "has_more", "next_before_index"] {
                 reply[name] = page[name].clone();
@@ -6558,6 +6772,45 @@ async fn dispatch_rpc(
                 .map_err(map_err)?;
             let _ = s.emit_event("thread.message", json!({"thread_id": tid, "message": msg}));
             Ok(json!({"message": msg}))
+        }
+        "thread.command" => {
+            let thread_id = payload["thread_id"].as_str().unwrap_or("").to_string();
+            let text = payload["command"].as_str().unwrap_or("").to_string();
+            let operation_id = payload["operation_id"].as_str().unwrap_or("").to_string();
+            if operation_id.is_empty() || operation_id.len() > 128 {
+                return Err((
+                    "invalid_request".into(),
+                    "thread.command requires a caller-stable operation_id".into(),
+                ));
+            }
+            // A repeated send of the same command returns the first answer and runs nothing.
+            let key = format!("thread.command:{operation_id}");
+            let intent =
+                json!({"operation_id": operation_id, "thread_id": thread_id, "command": text});
+            let earlier = state
+                .lock()
+                .await
+                .begin_effect("thread.command", &key, intent)?;
+            if let Some(earlier) = earlier {
+                return Ok(earlier);
+            }
+            let started = run_typed_command(&state, &terminals, &thread_id, &text).await;
+            state.lock().await.end_effect(&key, started)
+        }
+        "thread.command.stop" => {
+            let thread_id = payload["thread_id"].as_str().unwrap_or("");
+            let terminal_id = state
+                .lock()
+                .await
+                .thread_commands
+                .terminal_to_stop(thread_id)
+                .map_err(|reason| ("invalid_request".to_string(), reason))?;
+            let rec = TerminalManager::stop(&terminals, &terminal_id)
+                .await
+                .map_err(map_err)?;
+            let mut s = state.lock().await;
+            let _ = s.emit_event("terminal.stopped", serde_json::to_value(&rec).unwrap());
+            named_reply("terminal", &rec)
         }
         "thread.draft.save" => {
             let mut s = state.lock().await;
