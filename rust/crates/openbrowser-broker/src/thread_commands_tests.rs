@@ -204,9 +204,28 @@ fn the_command_is_trimmed_and_checked() {
     assert!(checked_command(&"x".repeat(MAX_COMMAND_BYTES + 1)).is_err());
 }
 
+/// A folder with a program of this name in it, as a PATH value.
+fn path_with(program: &str) -> (tempfile::TempDir, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(if cfg!(windows) {
+        format!("{program}.exe")
+    } else {
+        program.to_string()
+    });
+    std::fs::write(&file, b"#!/bin/sh\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = dir.path().to_string_lossy().into_owned();
+    (dir, path)
+}
+
 #[test]
 fn the_shell_runs_the_whole_command_as_one_argument() {
-    let argv = shell_argv("echo a; echo b");
+    let empty = tempfile::tempdir().unwrap();
+    let argv = shell_argv("echo a; echo b", &empty.path().to_string_lossy());
     assert_eq!(argv.last().unwrap(), "echo a; echo b");
     if cfg!(windows) {
         assert_eq!(
@@ -216,6 +235,56 @@ fn the_shell_runs_the_whole_command_as_one_argument() {
     } else {
         assert_eq!(argv, ["/bin/sh", "-c", "echo a; echo b"]);
     }
+}
+
+#[test]
+fn a_computer_with_bash_on_its_path_runs_the_command_in_bash() {
+    let (_dir, path) = path_with("bash");
+    let argv = shell_argv("[[ -n a ]] && echo ok", &path);
+    assert_eq!(argv, ["bash", "-c", "[[ -n a ]] && echo ok"]);
+}
+
+#[test]
+fn bash_found_later_on_the_path_is_still_found() {
+    let empty = tempfile::tempdir().unwrap();
+    let (_dir, with_bash) = path_with("bash");
+    let joined = std::env::join_paths([empty.path(), std::path::Path::new(&with_bash)])
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(shell_argv("ls", &joined)[0], "bash");
+}
+
+#[test]
+fn a_path_with_no_bash_keeps_the_shell_of_the_system() {
+    let (_dir, path) = path_with("zsh");
+    let argv = shell_argv("ls", &path);
+    assert_eq!(
+        argv[0],
+        if cfg!(windows) {
+            "powershell.exe"
+        } else {
+            "/bin/sh"
+        }
+    );
+}
+
+#[test]
+fn an_empty_path_keeps_the_shell_of_the_system() {
+    assert_eq!(
+        shell_argv("ls", "")[0],
+        if cfg!(windows) {
+            "powershell.exe"
+        } else {
+            "/bin/sh"
+        }
+    );
+}
+
+#[test]
+fn the_chat_shows_only_the_typed_text_for_every_shell() {
+    let with_bash = approval(&["bash", "-c", "ls -la"], Some("t1"), json!({}));
+    assert_eq!(command_line(&with_bash), "ls -la");
 }
 
 #[test]

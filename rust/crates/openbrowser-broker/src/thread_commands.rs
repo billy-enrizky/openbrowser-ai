@@ -30,9 +30,16 @@ const MAX_SAVED_OUTPUT_BYTES: usize = 32 * 1024;
 /// The end of an output that an agent reads.
 const MAX_MODEL_OUTPUT_CHARS: usize = 4096;
 
-/// The program and arguments that run a typed command in the shell of this computer.
-pub fn shell_argv(command: &str) -> Vec<String> {
-    let parts: &[&str] = if cfg!(windows) {
+/// The program and arguments that run a typed command. A computer with `bash` on its `PATH` runs
+/// it in bash, on Mac, Linux and Windows (Git Bash or WSL), so `[[ ]]`, arrays and `source` work
+/// everywhere. A computer without bash keeps the shell that the system always has: `/bin/sh` on
+/// Mac and Linux, PowerShell on Windows. The lookup is the one that `check_program` uses, so a
+/// shell that is chosen here is a shell that starts.
+pub fn shell_argv(command: &str, path: &str) -> Vec<String> {
+    let bash_found = crate::platform::find_program("bash", &crate::platform::path_dirs(path));
+    let parts: &[&str] = if bash_found.is_some() {
+        &["bash", "-c"]
+    } else if cfg!(windows) {
         &["powershell.exe", "-NoProfile", "-Command"]
     } else {
         &["/bin/sh", "-c"]
@@ -188,10 +195,14 @@ pub fn approved_in(request: &crate::terminal::ApprovalRequest) -> Option<&str> {
 /// The text that the chat shows as the command: the words the person would read.
 pub fn command_line(request: &crate::terminal::ApprovalRequest) -> String {
     let argv = &request.display_argv;
-    // A command typed in a shell is `sh -c <text>` or `powershell.exe -NoProfile -Command <text>`:
-    // the chat shows the text, not the shell in front of it.
+    // A command typed in a shell is `bash -c <text>`, `/bin/sh -c <text>` or
+    // `powershell.exe -NoProfile -Command <text>`: the chat shows the text, not the shell in front of it.
     let shell_text = match argv.as_slice() {
-        [program, flag, text] if program.ends_with("/sh") && flag == "-c" => Some(text),
+        [program, flag, text]
+            if (program == "bash" || program.ends_with("/sh")) && flag == "-c" =>
+        {
+            Some(text)
+        }
         [program, _, flag, text]
             if program.eq_ignore_ascii_case("powershell.exe") && flag == "-Command" =>
         {

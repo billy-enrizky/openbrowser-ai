@@ -535,3 +535,58 @@ async fn a_command_that_went_back_to_waiting_can_be_declined() {
         "a declined command never runs"
     );
 }
+
+/// True when a `bash` is on the PATH of this machine, as the program would find it.
+fn bash_is_here() -> bool {
+    std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path)
+            .any(|dir| dir.join("bash").is_file() || dir.join("bash.exe").is_file())
+    })
+}
+
+#[tokio::test]
+async fn a_command_with_bash_only_words_runs_in_bash_when_bash_is_here() {
+    if !bash_is_here() {
+        return;
+    }
+    let home = TempDir::new().unwrap();
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let thread = new_thread(&mut ws, home.path()).await;
+
+    // An array, `[[ ]]` and a brace list: dash and PowerShell cannot read this, bash can.
+    let command = "items=(one two three); [[ ${#items[@]} -eq 3 ]] && echo count-${items[1]}";
+    let started = send(&mut ws, &thread, "op-bash", command).await;
+    assert_eq!(started["type"], "thread.command.ok", "{started}");
+
+    let all = wait_for_result(&mut ws, &thread, 1).await;
+    let result = &all[1];
+    assert_eq!(result["metadata"]["exit_code"], 0, "{result}");
+    assert!(
+        result["content"].as_str().unwrap().contains("count-two"),
+        "{result}"
+    );
+    // The chat shows what the person typed, not the shell in front of it.
+    assert_eq!(all[0]["content"], command);
+}
+
+#[tokio::test]
+async fn a_program_on_the_path_runs_from_the_folder_of_the_thread() {
+    let home = TempDir::new().unwrap();
+    std::fs::write(home.path().join("found-me.txt"), "x").unwrap();
+    let broker = start_broker(home.path()).await;
+    let mut ws = pair(&broker).await;
+    let thread = new_thread(&mut ws, home.path()).await;
+
+    let listing = if cfg!(windows) { "dir" } else { "ls" };
+    let started = send(&mut ws, &thread, "op-ls", listing).await;
+    assert_eq!(started["type"], "thread.command.ok", "{started}");
+
+    let all = wait_for_result(&mut ws, &thread, 1).await;
+    let result = &all[1];
+    assert_eq!(result["metadata"]["exit_code"], 0, "{result}");
+    assert!(
+        result["content"].as_str().unwrap().contains("found-me.txt"),
+        "{result}"
+    );
+}
