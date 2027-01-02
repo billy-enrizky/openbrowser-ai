@@ -52,8 +52,8 @@ describe("commands that wait for the person", () => {
     timeout_seconds: 60, command_hash: `hash-${id}`, requires_approval: true, status: "pending", ...more,
   });
 
-  it("shows only waiting ones, without the person's own command", async () => {
-    await show(<PendingApprovals threadId="t1" broker={broker(() => ({ approvals: [request("a"), request("b", { status: "declined" }), request("own")] }))} skipRequestId="own" />);
+  it("shows only the ones that wait", async () => {
+    await show(<PendingApprovals threadId="t1" broker={broker(() => ({ approvals: [request("a"), request("b", { status: "declined" })] }))} />);
     expect([...container.querySelectorAll("[data-approval-request]")].map((item) => item.getAttribute("data-approval-request"))).toEqual(["a"]);
     expect(container.textContent).toContain("/bin/sleep 30");
     expect(container.textContent).toContain("It runs in /tmp");
@@ -100,6 +100,25 @@ describe("commands that wait for the person", () => {
     expect(query("approval-retry-a")).toBeNull();
     await click("approval-close-a");
     expect(container.innerHTML).toBe("");
+  });
+
+  it("shows the command again, with both buttons, when a busy chat sent it back to waiting", async () => {
+    let waiting = [request("a", { thread_id: "t1" })];
+    const client = broker((method) => {
+      if (method === "approval.decide") waiting = [];
+      if (method === "terminal.start") {
+        waiting = [request("a", { thread_id: "t1" })];
+        throw new Error("A command is already running in this thread. Stop it first.");
+      }
+      return { approvals: waiting };
+    });
+    await show(<PendingApprovals threadId="t1" broker={client} />);
+    await click("approval-approve-a");
+    expect(query("approval-failed-a")).toBeNull();
+    expect(query("approval-pending-a")).not.toBeNull();
+    expect(query("approval-approve-a")).not.toBeNull();
+    expect(query("approval-decline-a")).not.toBeNull();
+    expect(container.querySelectorAll("[data-approval-request=a]")).toHaveLength(1);
   });
 
   it("shows the did-not-start card only in its own chat", async () => {
